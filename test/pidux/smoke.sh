@@ -45,6 +45,27 @@ cp "$HERE/extensions/pidux-hub/package.json" "$SMOKE/ext/pidux-hub/"
 cp -r "$HERE/extensions/pidux-hub/out" "$SMOKE/ext/pidux-hub/out"
 cp "$HERE/test/pidux/fakels.mjs" "$SMOKE/fakels.mjs"
 
+# The fixture the checks assume, created rather than trusted to exist. Two of
+# them are only meaningful because of this: "the listing has no .env" is true
+# when nobody ever made one, so the secrets are put on disk deliberately and the
+# smoke then proves the daemon keeps them out of sight. Litter from earlier runs
+# goes too — the language document is named by timestamp so a language server
+# pooled from a previous run cannot answer for a didOpen that never happened.
+# (This writes the root with plain fs, so the runner has to be on the box the
+# root is on; a --root it cannot write makes these lines no-op and the smoke
+# says so rather than passing on a vacuity.)
+mkdir -p "$ROOT_ABS/src" "$ROOT_ABS/.ssh" "$ROOT_ABS/sub" 2>/dev/null
+printf 'line1\nline2\nalpha_word=1\n' > "$ROOT_ABS/notes.txt" 2>/dev/null
+printf '#!/bin/sh\necho hi\n' > "$ROOT_ABS/src/main.sh" 2>/dev/null
+for secret in .env .git-credentials id_rsa .ssh/id_ed25519 sub/.git-credentials sub/id_rsa; do
+  printf 'do-not-list-me\n' > "$ROOT_ABS/$secret" 2>/dev/null
+done
+rm -f "$ROOT_ABS"/smoke-lang*.sh 2>/dev/null
+rm -rf "$ROOT_ABS"/smoke-dir-A "$ROOT_ABS"/smoke-dir-B "$ROOT_ABS"/pidux-smoke-tmp 2>/dev/null
+for required in notes.txt .env id_rsa sub/.git-credentials; do
+  [ -e "$ROOT_ABS/$required" ] || echo "smoke: WARNING — cannot seed $ROOT_ABS/$required; the checks that depend on it will say so" >&2
+done
+
 cat > "$SMOKE/data/User/settings.json" <<EOJ
 {
   "pidux.servers": [
@@ -75,6 +96,10 @@ EOJ
 
 export DISPLAY=${DISPLAY:-:99}
 export PIDUX_SMOKE=1 PIDUX_SMOKE_OUT="$SMOKE/results.txt"
+# The extension host must talk to the SAME daemon this script was pointed at.
+# These used to be hardcoded in smoke.ts, so --daemon/--token changed only the
+# settings.json while the checks themselves kept hitting localhost.
+export PIDUX_SMOKE_URL="$DAEMON" PIDUX_SMOKE_TOKEN="$TOKEN" PIDUX_SMOKE_ROOT="$ROOT_ABS"
 cd "$HERE" || exit 1
 ( timeout "${SMOKE_TIMEOUT:-180}" ./scripts/code.sh \
     --no-sandbox --disable-gpu --disable-workspace-trust \

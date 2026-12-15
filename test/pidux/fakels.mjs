@@ -7,14 +7,23 @@
  * network, no toolchain and no flake: the answers are deterministic, and two of
  * them are deliberately about the plumbing rather than the language —
  *
- *   "opened:<n>"   only appears if textDocument/didOpen reached the server
+ *   "opened:<n>"   only appears if textDocument/didOpen reached the server, and
+ *                  counts opens OF THAT DOCUMENT — the smoke names its document
+ *                  uniquely per run so a server pooled from an earlier run
+ *                  cannot answer for a didOpen that never happened
  *   "uri:<scheme>" reports the scheme the server was told the document lives at,
  *                  which must be the daemon-side file:// path, not pidux://
+ *   "cwd:<dir>"    where the daemon actually started this process. Every
+ *                  language feature dies silently if the client sends an ensure
+ *                  cwd that is not the exported root, and nothing else in the
+ *                  chain would ever say so
+ *   "rootUri:<u>"  the workspace root the client claimed in initialize
  *
  * Run by the daemon as `node fakels.mjs`; speaks LSP on stdin/stdout.
  */
 let buf = Buffer.alloc(0);
 const opened = new Map(); // uri -> { text, opens }
+let initRootUri = ""; // what the client claimed the workspace is
 
 function send(msg) {
 	const body = Buffer.from(JSON.stringify(msg), "utf8");
@@ -29,8 +38,10 @@ function handle(msg) {
 	const { id, method, params } = msg;
 	switch (method) {
 		case "initialize":
-			// `rootUri` is what the daemon claims the workspace is; echo nothing
-			// back but keep the capability list honest about what we answer below.
+			// `rootUri` is what the client claims the workspace is; the smoke reads
+			// it back out of the completion list, because a client that hands the
+			// daemon a path it invented is invisible everywhere else.
+			initRootUri = params?.rootUri ?? "";
 			reply(id, {
 				capabilities: {
 					completionProvider: { triggerCharacters: [" ", "."] },
@@ -59,6 +70,8 @@ function handle(msg) {
 			// rather than silently passing on the word list.
 			items.push({ label: `opened:${doc ? doc.opens : 0}`, kind: 1 });
 			items.push({ label: `uri:${params.textDocument.uri.split(":")[0]}`, kind: 1 });
+			items.push({ label: `cwd:${process.cwd()}`, kind: 1 });
+			items.push({ label: `rootUri:${initRootUri}`, kind: 1 });
 			const words = new Set((doc?.text ?? "").match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []);
 			for (const w of words) items.push({ label: w, kind: 6 });
 			reply(id, { isIncomplete: false, items });

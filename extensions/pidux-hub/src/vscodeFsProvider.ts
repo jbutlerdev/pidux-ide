@@ -10,6 +10,7 @@ import * as vscode from "vscode";
 import type { Entry } from "./types.js";
 import {
 	ConflictError,
+	PermissionError,
 	buildPiduxUri,
 	listRoots,
 	mkdir as fsMkdir,
@@ -95,6 +96,8 @@ export interface FsProviderDeps {
 	fetch: (url: string, opts?: unknown) => Promise<Response>;
 	/** Injectable for the watch socket; defaults to the global WebSocket. */
 	WebSocketCtor?: new (url: string) => WatchSocket;
+	/** Non-fatal trouble worth showing the user (a watch that stopped). */
+	onError?: (message: string, err?: unknown) => void;
 }
 
 function toFileType(entry: Entry): vscode.FileType {
@@ -177,6 +180,14 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 		try {
 			rooted = splitUnderRoot(parsed.root, await this.deps.roots.of(parsed.serverId));
 		} catch (err) {
+			// A refusal here almost always means the operator changed the export
+			// list while the window was open. Dropping the cached answer makes the
+			// NEXT call re-read it; keeping it meant "no configured root contains
+			// …" until the user reloaded the window, with no hint that a refresh
+			// command exists.
+			if (err instanceof PermissionError || /403|forbidden/i.test(err instanceof Error ? err.message : String(err))) {
+				this.deps.roots.forget(parsed.serverId);
+			}
 			const msg = err instanceof Error ? err.message : String(err);
 			throw vscode.FileSystemError.Unavailable(`pidux: ${uri.toString(true)}: ${msg}`);
 		}
@@ -309,9 +320,17 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 		}
 		try {
 			let base = this.shaCache.get(oldUri.toString());
+			// Only regular files carry a sha256 in an Entry, so a cached base means
+			// "regular file — move it under CAS". Anything else has to be looked at
+			// before the call: the daemon demands a base only for regular files (it
+			// stats the source itself), so a directory moves without one. Assuming
+			// otherwise made renaming a FOLDER always fail, blaming the user for
+			// skipping a conflict check the server never asks a directory for.
+			let notARegularFile = false;
 			if (base === undefined) {
 				const e = await fsStat(this.deps.fetch, from.srv.baseUrl, from.srv.token, from.root, from.relpath);
 				base = e.sha256;
+				notARegularFile = e.type !== "file";
 			}
 			if (options.overwrite) {
 				// The daemon never replaces a destination (O_EXCL) — by design, so
@@ -321,7 +340,7 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 				await fsRm(this.deps.fetch, to.srv.baseUrl, to.srv.token, to.root, to.relpath, true);
 				this.forgetTree(newUri);
 			}
-			await fsRename(this.deps.fetch, from.srv.baseUrl, from.srv.token, from.root, from.relpath, to.relpath, base);
+			await fsRename(this.deps.fetch, from.srv.baseUrl, from.srv.token, from.root, from.relpath, to.relpath, base, notARegularFile);
 			this.shaCache.delete(oldUri.toString());
 		} catch (err) {
 			throw toFsError(err, newUri);
@@ -355,8 +374,15 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 			socket = ws;
 			ws.onmessage = (ev) => this.emitFsEvent(root, uri, ev.data);
 			// No reconnect here: the explorer refreshes on demand, and the hub
-			// socket owns reconnection for everything that needs to be live.
-			ws.onclose = () => { /* nothing sensible to do */ };
+			// socket owns reconnection for everything that needs to be live. But a
+			// socket that died (403 after the root went away, a daemon without the
+			// route, Access in front of it) has to be SAID, because the only thing
+			// it takes away is "someone else edited this file" — a silent absence
+			// nobody can distinguish from a daemon that saw nothing.
+			ws.onclose = () => {
+				if (disposed) return; // our own dispose() closed it
+				this.deps.onError?.(`pidux: live change notifications for ${root} stopped`);
+			};
 			ws.onerror = () => { /* onclose follows */ };
 		}, () => { /* no roots reachable, nothing to watch */ });
 		return new vscode.Disposable(() => {

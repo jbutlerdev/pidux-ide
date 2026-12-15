@@ -10,14 +10,25 @@
  * daemon and prints one line per check; the exit code is the failure count.
  *
  * It expects a user settings.json containing:
- *   {"pidux.servers":[{"id":"test","baseUrl":"http://127.0.0.1:8899","token":"…"}]}
- * and a workspace whose root is exported by that daemon.
+ *   {"pidux.servers":[{"id":"test","baseUrl":"…","token":"…"}]}
+ * and a workspace whose root is exported by that daemon. Which daemon, which
+ * token and which root are the runner's, handed down by test/pidux/smoke.sh as
+ * PIDUX_SMOKE_URL / PIDUX_SMOKE_TOKEN / PIDUX_SMOKE_ROOT — a check that talks to
+ * a different server than the provider does tests nothing.
  */
 import * as vscode from "vscode";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import * as http from "node:http";
 
 const TAG = "PIDUX-SMOKE";
+// Read from the runner rather than hardcoded: `smoke.sh --daemon X --token Y`
+// used to change only the settings.json, so the provider saved to X while every
+// seeding call and every "someone else changed it" write hit localhost — the
+// CAS check then contended against a different server than it tested.
+const DAEMON_URL = (process.env["PIDUX_SMOKE_URL"] ?? "http://127.0.0.1:8899").replace(/\/+$/, "");
+const DAEMON_TOKEN = process.env["PIDUX_SMOKE_TOKEN"] ?? "testtoken123";
+const EXPECT_ROOT = process.env["PIDUX_SMOKE_ROOT"] ?? "";
 let failures = 0;
 const results: string[] = [];
 
@@ -80,10 +91,10 @@ async function startFimEndpoint(port = 8891): Promise<{ server: http.Server; see
 }
 
 /** Raw REST against the daemon — the "someone else changed the file" actor. */
-async function daemon(path: string, body?: unknown): Promise<any> {
-	const res = await fetch(`http://127.0.0.1:8899${path}`, {
+async function daemon(p: string, body?: unknown): Promise<any> {
+	const res = await fetch(`${DAEMON_URL}${p}`, {
 		method: body === undefined ? "GET" : "POST",
-		headers: { Authorization: "Bearer testtoken123", "Content-Type": "application/json" },
+		headers: { Authorization: `Bearer ${DAEMON_TOKEN}`, "Content-Type": "application/json" },
 		body: body === undefined ? undefined : JSON.stringify(body),
 	});
 	const text = await res.text();
@@ -91,12 +102,29 @@ async function daemon(path: string, body?: unknown): Promise<any> {
 }
 
 export async function run(): Promise<number> {
-	// Which directory to drive is the daemon's answer, not this file's guess: the
-	// first configured root is the fixture the checks below assume (a text file
-	// named notes.txt at its top level).
-	const announced = await daemon("/api/fs/roots");
-	const ROOT_ABS: string = (announced.json.roots ?? [])[0]?.path ?? "/home/jbutler/pidux-test/repo";
+	// Which directory to drive is the daemon's answer, not this file's guess, and
+	// it is asked for the way the provider asks: through listRoots, so a
+	// regression in the client's own roots path fails here instead of in the
+	// field. The first root is the fixture the checks below assume (notes.txt,
+	// src/, and the seeded secrets at its top level).
+	const { listRoots } = await import("./remoteFsProvider.js");
+	const roots = await listRoots(fetch as never, DAEMON_URL, DAEMON_TOKEN);
+	const ROOT_ABS = roots[0] ?? "";
 	const ROOT_URI_PATH = ROOT_ABS.replace(/^\/+/, "");
+	// One stamp per run: the daemon pools a language server per (cmd, cwd) for
+	// five minutes, so a second run inside that window talks to a process that
+	// already saw the first run's document (see the completion check).
+	const STAMP = Date.now();
+	const LANG_NAME = `smoke-lang-${STAMP}.sh`;
+	const LANG_REL = `${ROOT_URI_PATH}/${LANG_NAME}`;
+
+	if (!ROOT_ABS) {
+		fail("daemon exports a root", new Error("/api/fs/roots returned no root — nothing to test"));
+		const summary0 = `${TAG} FAIL 0/1 checks`;
+		console.log(results.join("\n"));
+		console.log(summary0);
+		return 1;
+	}
 
 	// ── activation ───────────────────────────────────────────────────────────
 	// Stated up front because three features (presence, fs watch, language
@@ -120,12 +148,15 @@ export async function run(): Promise<number> {
 
 	// ── the pidux:// filesystem ──────────────────────────────────────────────
 	await check("roots resolve through /api/fs/roots", async () => {
-		const res = await daemon("/api/fs/roots");
-		assert(res.status === 200, `daemon roots call returned ${res.status}`);
-		assert((res.json.roots ?? []).length > 0, "the daemon exports nothing, so there is nothing to test");
-		const paths: string[] = (res.json.roots ?? []).map((r: any) => r.path);
-		assert(paths.includes(ROOT_ABS), `daemon does not export ${ROOT_ABS}: ${paths.join(", ")}`);
-		return paths.join(", ");
+		assert(roots.length > 0, "the daemon exports nothing, so there is nothing to test");
+		// Compared against something the runner owns. Reading a value out of the
+		// list and then asserting the list contains it can only fail when the list
+		// is empty, which is not a check of anything.
+		if (EXPECT_ROOT) {
+			assert(roots.includes(EXPECT_ROOT),
+				`the daemon does not export the root this run was handed (${EXPECT_ROOT}); it says ${roots.join(", ")}`);
+		}
+		return roots.join(", ");
 	});
 
 	await check("stat on the root says Directory", async () => {
@@ -144,12 +175,27 @@ export async function run(): Promise<number> {
 	});
 
 	await check("a sensitive name is not offered by the explorer", async () => {
+		// smoke.sh puts these on disk on purpose. Without them this check is
+		// vacuous — "the listing has no .env" is trivially true when nobody ever
+		// made one, and deleting the daemon's sensitive-name filter would keep it
+		// green — so the seed is verified first with node's fs, which the daemon
+		// cannot filter. That also means this runner must sit on the box the root
+		// is on; smoke.sh writes the fixture itself.
+		const seeds = [".env", "id_rsa", ".ssh", "sub/.git-credentials"];
+		for (const s of seeds) {
+			assert(fs.existsSync(path.join(ROOT_ABS, s)),
+				`fixture is missing ${s}: this check would pass without it (smoke.sh seeds it)`);
+		}
 		// The daemon never lists .env; the provider must not invent it either,
 		// because a FileProvider that guessed would let the user "open" a
 		// credential the daemon deliberately keeps out of sight.
-		const entries = await vscode.workspace.fs.readDirectory(piduxUri(ROOT_URI_PATH));
-		const names = entries.map(([n]) => n);
-		assert(!names.includes(".env"), `.env leaked into the listing: ${names.join(", ")}`);
+		const names = (await vscode.workspace.fs.readDirectory(piduxUri(ROOT_URI_PATH))).map(([n]) => n);
+		for (const leak of [".env", "id_rsa", ".ssh"]) {
+			assert(!names.includes(leak), `${leak} leaked into the listing: ${names.join(", ")}`);
+		}
+		const subNames = (await vscode.workspace.fs.readDirectory(piduxUri(`${ROOT_URI_PATH}/sub`))).map(([n]) => n);
+		assert(!subNames.includes(".git-credentials"),
+			`.git-credentials leaked from a nested directory: ${subNames.join(", ")}`);
 		let threw = false;
 		try {
 			await vscode.workspace.fs.readFile(piduxUri(`${ROOT_URI_PATH}/.env`));
@@ -157,6 +203,7 @@ export async function run(): Promise<number> {
 			threw = true;
 		}
 		assert(threw, "reading .env directly must not succeed");
+		return `${seeds.length} secrets on disk, none listed`;
 	});
 
 	await check("readFile returns the daemon's bytes", async () => {
@@ -259,6 +306,27 @@ export async function run(): Promise<number> {
 		assert(moved === "src\n", `destination holds ${JSON.stringify(moved)} after overwrite`);
 	});
 
+	await check("renaming a directory moves it (a directory has no hash to carry)", async () => {
+		// Only regular files get a sha256 in an Entry, so a folder arrives unhashed
+		// and the client-side guard that refuses to move what it cannot conflict-
+		// check used to refuse folders as well: renaming one failed every time,
+		// with a message blaming the user for skipping a check the server never
+		// asks a directory for. Nothing but a real folder rename can see this.
+		const a = piduxUri(`${ROOT_URI_PATH}/smoke-dir-A`);
+		const b = piduxUri(`${ROOT_URI_PATH}/smoke-dir-B`);
+		for (const u of [a, b]) {
+			try { await vscode.workspace.fs.delete(u, { recursive: true }); } catch { /* starting clean */ }
+		}
+		await vscode.workspace.fs.createDirectory(a);
+		await vscode.workspace.fs.writeFile(piduxUri(`${ROOT_URI_PATH}/smoke-dir-A/inside.txt`), new TextEncoder().encode("inside\n"));
+		await vscode.workspace.fs.rename(a, b, { overwrite: false });
+		const names = (await vscode.workspace.fs.readDirectory(piduxUri(ROOT_URI_PATH))).map(([n]) => n);
+		assert(names.includes("smoke-dir-B"), `the folder did not move: ${names.join(", ")}`);
+		assert(!names.includes("smoke-dir-A"), `the old folder is still listed after the move: ${names.join(", ")}`);
+		const inner = (await vscode.workspace.fs.readDirectory(b)).map(([n]) => n);
+		assert(inner.includes("inside.txt"), `the moved folder lost its contents: ${inner.join(", ")}`);
+	});
+
 	await check("a remote file opens in the real editor", async () => {
 		const uri = piduxUri(`${ROOT_URI_PATH}/notes.txt`);
 		const ed = await vscode.window.showTextDocument(uri, { preview: false });
@@ -273,29 +341,40 @@ export async function run(): Promise<number> {
 
 	// ── language features: extension host → daemon /api/lsp → spawned server ─
 	await check("completions come from a server the daemon spawned", async () => {
-		const rel = `${ROOT_URI_PATH}/smoke-lang.sh`;
+		// The document name and its content are unique to this run, and that is
+		// load-bearing: the daemon pools a server per (cmd, cwd) for five minutes,
+		// so a rerun inside that window reuses a process that already holds last
+		// run's document. With a fixed name the cached opens and the cached text
+		// answer these assertions for a didOpen that never happened.
 		await daemon("/api/fs/write", {
 			root: ROOT_ABS,
-			path: "smoke-lang.sh",
-			text: "#!/bin/sh\nalpha_word=1\necho alpha_word\n",
+			path: LANG_NAME,
+			text: `#!/bin/sh\nalpha_word=${STAMP}\necho alpha_word\n`,
 		});
-		const uri = piduxUri(rel);
+		const uri = piduxUri(LANG_REL);
 		await vscode.workspace.openTextDocument(uri);
 		const list: vscode.CompletionList = await vscode.commands.executeCommand(
 			"vscode.executeCompletionItemProvider", uri, new vscode.Position(2, 12));
 		const labels = (list?.items ?? []).map((i) => (typeof i.label === "string" ? i.label : i.label.label));
-		// These two labels exist only if the request travelled the whole way:
-		// didOpen delivered, and the document named by its daemon-side path.
+		// These items exist only if the request travelled the whole way: didOpen
+		// delivered, and the document named by its daemon-side path.
 		const opens = Number(labels.find((l) => l.startsWith("opened:"))?.slice(7) ?? -1);
-		assert(opens >= 1, `the server never saw textDocument/didOpen (labels: ${labels.join(", ") || "none"}; `
-			+ `a hub/lsp socket needs a WebSocket, this host has ${typeof (globalThis as any).WebSocket})`);
+		assert(opens === 1, `expected exactly one didOpen for this run's document, saw ${opens} `
+			+ `(labels: ${labels.join(", ") || "none"}; a hub/lsp socket needs a WebSocket, this host has ${typeof (globalThis as any).WebSocket})`);
 		assert(labels.includes("uri:file"), `the server was handed a non-daemon URI (labels: ${labels.join(", ")})`);
+		// The one thing a wrong ensure cwd breaks, and the only place it is visible:
+		// a real server started anywhere but the exported root finds no project and
+		// answers nothing, forever, without an error.
+		const cwd = labels.find((l) => l.startsWith("cwd:"))?.slice(4) ?? "";
+		assert(cwd === ROOT_ABS, `the daemon started the server in ${JSON.stringify(cwd)}, not the exported root ${ROOT_ABS}`);
+		assert(labels.includes(`rootUri:file://${ROOT_ABS}`),
+			`initialize claimed ${labels.find((l) => l.startsWith("rootUri:")) ?? "no workspace root"}, expected file://${ROOT_ABS}`);
 		assert(labels.includes("alpha_word"), `no completions came back: ${labels.join(", ")}`);
-		return `${labels.length} items, didOpen x${opens}`;
+		return `${labels.length} items, didOpen x${opens}, cwd ${cwd}`;
 	});
 
 	await check("hover is answered by that same server", async () => {
-		const uri = piduxUri(`${ROOT_URI_PATH}/smoke-lang.sh`);
+		const uri = piduxUri(LANG_REL);
 		const hovers: vscode.Hover[] = await vscode.commands.executeCommand(
 			"vscode.executeHoverProvider", uri, new vscode.Position(2, 12));
 		const text = (hovers ?? [])

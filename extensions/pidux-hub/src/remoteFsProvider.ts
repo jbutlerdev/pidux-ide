@@ -23,8 +23,18 @@ import { ConflictError, PermissionError } from "./types.js";
  */
 export function isMissingError(err: unknown): boolean {
   if (err instanceof ConflictError || err instanceof PermissionError) return false;
+  // The status is the only part of an error that is not somebody's prose. Go's
+  // mux answers an unknown route with a body reading "404 page not found", and
+  // so does any proxy in front of the daemon: matched on wording alone it looks
+  // exactly like ENOENT, and a save that believes it is sent with no base sha —
+  // a blind create, which against a daemon too old to have the CAS routes means
+  // the file someone else wrote is simply gone. So: 404 only, and only the
+  // phrasing this daemon actually produces (os.Lstat's, or fsx's own), never the
+  // bare "not found" a router emits.
+  const status = (err as { status?: unknown } | null | undefined)?.status;
+  if (typeof status === "number" && status !== 404) return false;
   const msg = err instanceof Error ? err.message : String(err);
-  return /not found|does not exist|no such file|enoent|not a directory|enotdir/i.test(msg);
+  return /no such file|does not exist|enoent|not a directory|enotdir/i.test(msg);
 }
 
 export interface ParsedUri {

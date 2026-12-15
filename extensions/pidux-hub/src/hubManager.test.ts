@@ -130,28 +130,76 @@ describe("HubManager", () => {
     mgr.stop();
   });
 
-  it("reconnects on close with backoff", async () => {
-    const now = [0, 0, 2000, 2000, 5000];
-    let i = 0;
+  it("backs off exponentially, with jitter, capped at 30s", async () => {
+    // The previous version of this test passed `clock:` (an option HubManager
+    // does not have), `baseBackoffMs: 0` (so doubling 0 is still 0) and asserted
+    // `>= 2` sockets: deleting the backoff maths, the cap and the jitter all left
+    // it green. This one reads the delays actually handed to setTimeout.
     FakeWS.instances = [];
+    const delays: number[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    (globalThis as any).setTimeout = (fn: () => void, ms?: number) => {
+      if (ms && ms > 0) delays.push(ms);
+      // Run it on the spot: the point of the test is the delay, not the queue,
+      // and deferring it puts the next connect two macrotasks behind a tick().
+      try { fn(); } catch { /* torn down mid-fire */ }
+      return 0 as any;
+    };
+    try {
+      const mgr = new HubManager({
+        servers: [makeServer()],
+        WebSocketCtor: FakeWS as any,
+        fetch: async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" }) as any,
+        baseBackoffMs: 1000,
+      });
+      // The liveness watchdog shares setTimeout; this test is only about reconnect
+      // delays, so shadow it rather than filter its numbers out of the array.
+      (mgr as any).armLiveness = () => {};
+      mgr.start();
+      await tick();
+      for (let round = 0; round < 4; round++) {
+        FakeWS.instances[FakeWS.instances.length - 1].close();
+        await tick();
+      }
+      mgr.stop();
+      // Jitter multiplies the backoff by 0.5–1.0, so round n falls in
+      // [base·2^(n-1)/2, base·2^(n-1)]: a flat delay fails round 2, an
+      // unjittered scheduler cannot satisfy both ends of any band, and a missing
+      // cap would have to fail the last row.
+      const bands: Array<[number, number]> = [[500, 1000], [1000, 2000], [2000, 4000], [4000, 8000]];
+      for (let n = 0; n < bands.length; n++) {
+        const d = delays[n];
+        assert.ok(d !== undefined, `round ${n} scheduled nothing (delays ${JSON.stringify(delays)})`);
+        assert.ok(d >= bands[n][0] && d <= bands[n][1], `round ${n}: ${d}ms outside [${bands[n][0]}, ${bands[n][1]}]`);
+      }
+      assert.ok(delays.every((d) => d <= 30_000), `a delay exceeded the 30s cap: ${JSON.stringify(delays)}`);
+      assert.equal(FakeWS.instances.length, 5, "one socket per close, including the first connect");
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+  });
+
+  it("keeps reconnecting when the socket constructor throws", async () => {
+    // A throwing constructor escapes from a timer callback, and connect() is the
+    // only thing that ever schedules the next attempt: without the guard the
+    // badge sits on "reconnecting" for the rest of the session.
+    let attempts = 0;
     const mgr = new HubManager({
       servers: [makeServer()],
-      WebSocketCtor: FakeWS as any,
+      // A `function`, not an arrow: the class is invoked with `new`, and `new`
+      // on an arrow throws before its body runs — the test would count nothing
+      // while still passing.
+      WebSocketCtor: (function () { attempts++; throw new Error("no WebSocket in this host"); }) as any,
       fetch: async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" }) as any,
-      clock: () => now[Math.min(i++, now.length - 1)],
-      baseBackoffMs: 0,
+      baseBackoffMs: 10,
     });
     mgr.start();
-    await tick();
-    assert.equal(FakeWS.instances.length, 1);
-    // simulate disconnect
-    FakeWS.instances[0].close();
-    // advance past backoff
-    i = 2; // clock returns 2000
-    await new Promise((r) => setTimeout(r, 10));
-    // should have reconnected
-    assert.ok(FakeWS.instances.length >= 2, `expected reconnect, got ${FakeWS.instances.length} instances`);
+    await new Promise((r) => setTimeout(r, 200));
     mgr.stop();
+    // Counting the constructor rather than the state changes: setState only
+    // reports transitions, so a badge frozen at "reconnecting" looks identical
+    // to a healthy retry loop from the outside.
+    assert.ok(attempts >= 5, `stopped retrying after ${attempts} attempts`);
   });
 
   it("sends auth headers on REST calls via rest()", async () => {

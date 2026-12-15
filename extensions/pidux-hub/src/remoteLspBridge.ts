@@ -167,14 +167,28 @@ export async function ensureAndAttach(
   const ws = new opts.WebSocketCtor(wsUrl, protocols.length ? protocols : undefined);
 
   return new Promise<LspSession>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("LSP WS connect timeout")), 10_000);
+    const drop = () => {
+      // A socket whose handshake finishes after we gave up is still attached to
+      // the daemon's pooled server, and any attach cancels the 5-minute idle reap
+      // (§2). Abandoning it there means the language server lives for the rest of
+      // the daemon's life with nobody reading its pipe.
+      try { (ws as unknown as { close?: () => void }).close?.(); } catch { /* already gone */ }
+    };
+    let settled = false;
+    const fail = (why: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      drop();
+      reject(new Error(why));
+    };
+    const timer = setTimeout(() => fail("LSP WS connect timeout"), 10_000);
     ws.onopen = () => {
+      if (settled) { drop(); return; } // timed out/errored already; do not hand back a dead session
+      settled = true;
       clearTimeout(timer);
       resolve({ lspId: lsp_id, ws, attached: true });
     };
-    ws.onerror = (e: any) => {
-      clearTimeout(timer);
-      reject(new Error(`LSP WS error: ${e?.message ?? "unknown"}`));
-    };
+    ws.onerror = (e: any) => fail(`LSP WS error: ${e?.message ?? "unknown"}`);
   });
 }

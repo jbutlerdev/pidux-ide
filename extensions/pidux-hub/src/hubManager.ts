@@ -1,6 +1,9 @@
 /**
  * hubManager — multi-server WebSocket aggregator + REST helpers.
- * Pure, vscode-free. Constructor-injected fetch/WebSocket/clock for testability.
+ * Pure, vscode-free. Constructor-injected fetch/WebSocket for testability; the
+ * backoff is asserted by watching what it hands setTimeout (see the test), not
+ * through a fake clock — there is no clock seam, and a "clock" option passed to
+ * a class that ignores it proves nothing.
  */
 
 // One home for the shared shapes is types.ts (§1–§4 wire types are declared
@@ -23,12 +26,16 @@ export interface HubManagerOpts {
 
 const DEFAULT_BASE_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30_000;
+/** The daemon pings every 30s; nothing for over two intervals means the socket lies. */
+const LIVENESS_TIMEOUT_MS = 70_000;
 
 interface ServerStateEntry {
   state: ServerState;
   ws: any | null;
   reconnectTimer: any | null;
   backoffMs: number;
+  /** Fires when a connection has gone a full keepalive interval without a frame. */
+  livenessTimer: any | null;
 }
 
 export class HubManager {
@@ -51,7 +58,7 @@ export class HubManager {
     this.baseBackoffMs = opts.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
     this.onState = opts.onState;
     for (const s of opts.servers) {
-      this.states.set(s.id, { state: "idle", ws: null, reconnectTimer: null, backoffMs: this.baseBackoffMs });
+      this.states.set(s.id, { state: "idle", ws: null, reconnectTimer: null, backoffMs: this.baseBackoffMs, livenessTimer: null });
     }
   }
 
@@ -72,6 +79,10 @@ export class HubManager {
       if (entry.reconnectTimer) {
         clearTimeout(entry.reconnectTimer);
         entry.reconnectTimer = null;
+      }
+      if (entry.livenessTimer) {
+        clearTimeout(entry.livenessTimer);
+        entry.livenessTimer = null;
       }
       if (entry.ws) {
         entry.ws.onclose = null;
@@ -145,11 +156,25 @@ export class HubManager {
     // behind Access *service tokens* authenticates REST and leaves /ws at
     // "reconnecting". Upgrade needs a ticket/subprotocol path or a cookie —
     // upgrade this when the IDE really sits behind Access, not before.
-    const ws = new this.WebSocketCtor(wsUrl);
+    // A constructor that throws (a malformed baseUrl, a WebSocket global that
+    // went away) must not end reconnection for the session: this call is the
+    // only thing that ever schedules the next one, and an exception here escapes
+    // from a timer callback, leaving the badge frozen at "reconnecting" with no
+    // presence and no proposed_change events until the window reloads.
+    let ws: any;
+    try {
+      ws = new this.WebSocketCtor(wsUrl);
+    } catch (err) {
+      entry.ws = null;
+      this.setState(srv.id, "reconnecting");
+      this.scheduleReconnect(srv, entry);
+      return;
+    }
     entry.ws = ws;
 
     ws.onopen = () => {
       this.setState(srv.id, "connected");
+      this.armLiveness(entry);
       // The backoff is NOT reset here: a daemon behind a load balancer that
       // accepts the upgrade and then dies (crash loop) would otherwise pin
       // reconnects at baseBackoffMs forever. It resets on the first frame,
@@ -159,6 +184,7 @@ export class HubManager {
     ws.onmessage = (ev: { data: string }) => {
       // First frame from the daemon: this connection earned a fresh backoff.
       entry.backoffMs = this.baseBackoffMs;
+      this.armLiveness(entry);
       let frame: HubEvent;
       try {
         frame = JSON.parse(ev.data);
@@ -175,18 +201,39 @@ export class HubManager {
     ws.onclose = () => {
       if (!this.running) return;
       entry.ws = null;
+      if (entry.livenessTimer) { clearTimeout(entry.livenessTimer); entry.livenessTimer = null; }
       this.setState(srv.id, "reconnecting");
-      // Jitter: a daemon restart drops every window of every user at once, and
-      // an unjittered backoff brings them all back on the same tick.
-      const delay = Math.round(entry.backoffMs * (0.5 + Math.random() * 0.5));
-      entry.backoffMs = Math.min(entry.backoffMs * 2, MAX_BACKOFF_MS);
-      entry.reconnectTimer = setTimeout(() => {
-        this.connect(srv);
-      }, delay);
+      this.scheduleReconnect(srv, entry);
     };
 
     ws.onerror = () => {
       // onclose will follow; nothing to do here
     };
+  }
+
+  /**
+   * A socket can complete the upgrade and then go half-open — a VPN re-attach,
+   * a Cloudflare tunnel torn down — and stay "connected" forever, because TCP
+   * never errors and nothing here ever sends. The daemon keeps a 30s ping, so
+   * one full interval plus slack without a frame means the pipe is dead: close
+   * it and let onclose reconnect.
+   */
+  private armLiveness(entry: ServerStateEntry): void {
+    if (entry.livenessTimer) clearTimeout(entry.livenessTimer);
+    entry.livenessTimer = setTimeout(() => {
+      entry.livenessTimer = null;
+      try { entry.ws?.close(); } catch { /* onclose has already fired or will */ }
+    }, LIVENESS_TIMEOUT_MS);
+  }
+
+  /** Backoff + jitter, shared by the close path and the failed-constructor path. */
+  private scheduleReconnect(srv: Server, entry: ServerStateEntry): void {
+    // Jitter: a daemon restart drops every window of every user at once, and
+    // an unjittered backoff brings them all back on the same tick.
+    const delay = Math.round(entry.backoffMs * (0.5 + Math.random() * 0.5));
+    entry.backoffMs = Math.min(entry.backoffMs * 2, MAX_BACKOFF_MS);
+    entry.reconnectTimer = setTimeout(() => {
+      this.connect(srv);
+    }, delay);
   }
 }

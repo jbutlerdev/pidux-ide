@@ -39,10 +39,18 @@ export interface LspDeps {
 
 /** One remote language server, lazily started, shared by every document of its languages. */
 class RemoteLanguageServer {
+	/** How long to leave a server that failed to start alone (see connect). */
+	private static readonly FAIL_COOLDOWN_MS = 15_000;
 	private channel: LspChannel | undefined;
 	private opening: Promise<LspChannel> | undefined;
 	private readonly openedDocuments = new Set<string>();
-	private initializeResult: unknown;
+	/** True once initialize came back. A server may legally answer `result: null`
+	 * (LSP 3.17), which a "did we get a result?" test read as never initialized —
+	 * and the smoke trusts this flag to mean the server is talking to us. */
+	private ready = false;
+	/** When ensure/initialize last failed, so a server that cannot start is not
+	 * re-spawned on every keystroke (see connect). */
+	private failedAt = 0;
 
 	constructor(
 		private readonly srv: PiduxServerRef,
@@ -76,8 +84,22 @@ class RemoteLanguageServer {
 	async connect(): Promise<LspChannel> {
 		if (this.channel && !this.channel.isClosed) return this.channel;
 		if (this.opening) return this.opening;
+		// A server whose cmd does not exist, or whose cwd the daemon cannot spawn
+		// in, fails here — and every provider call funnels through connect(). With
+		// no memory of that, each completion/hover/symbol while the user types is a
+		// fresh POST /api/lsp/ensure plus a websocket plus an initialize: against a
+		// remote daemon that is a self-inflicted pile-up, and the daemon can only
+		// reuse a pool entry that a successful spawn created. One quiet cooldown per
+		// server, then a single retry that can succeed.
+		const since = Date.now() - this.failedAt;
+		if (this.failedAt !== 0 && since < RemoteLanguageServer.FAIL_COOLDOWN_MS) {
+			throw new Error(`language server ${this.spec.cmd} failed to start ${Math.round(since / 1000)}s ago; retrying in ${Math.ceil((RemoteLanguageServer.FAIL_COOLDOWN_MS - since) / 1000)}s`);
+		}
 		this.opening = (async () => {
-			const session = await ensureAndAttach(
+			let session: Awaited<ReturnType<typeof ensureAndAttach>> | undefined;
+			let ch: LspChannel | undefined;
+			try {
+				session = await ensureAndAttach(
 				{
 					fetch: this.deps.fetch as never,
 					WebSocketCtor: (this.deps.WebSocketCtor
@@ -89,12 +111,12 @@ class RemoteLanguageServer {
 				},
 				{ cmd: this.spec.cmd, args: this.spec.args ?? [], cwd: this.cwd, languages: this.spec.languages },
 			);
-			const ch = new LspChannel(session.ws as never);
+			ch = new LspChannel(session.ws as never);
 			const rootUri = "file://" + this.cwd.split("/").map(encodeURIComponent).join("/");
 			// §2: exactly one initialize reaches the child; the daemon caches the
 			// answer for anyone who races us, so sending ours is still required —
 			// servers refuse every other request until it arrives.
-			this.initializeResult = await ch.request("initialize", {
+			await ch.request("initialize", {
 				processId: null,
 				clientInfo: { name: "pidux-ide", version: "0.1.0" },
 				rootUri,
@@ -111,11 +133,23 @@ class RemoteLanguageServer {
 				},
 				workspaceFolders: [{ uri: rootUri, name: this.cwd.split("/").pop() ?? this.cwd }],
 			});
+			this.ready = true;
 			ch.notify("initialized", {});
 			// Documents opened while we were connecting must be re-announced.
 			this.openedDocuments.clear();
 			this.channel = ch;
+			this.failedAt = 0;
 			return ch;
+			} catch (err) {
+				// Nobody else holds this socket. Left open it stays attached to the
+				// daemon's pooled server — and any attach cancels the 5-minute idle
+				// reap (§2), so the child outlives us with no reader on the pipe.
+				this.ready = false;
+				this.failedAt = Date.now();
+				try { ch?.close(); } catch { /* already gone */ }
+				try { (session?.ws as { close?: () => void } | undefined)?.close?.(); } catch { /* already gone */ }
+				throw err;
+			}
 		})().finally(() => { this.opening = undefined; });
 		return this.opening;
 	}
@@ -164,7 +198,7 @@ class RemoteLanguageServer {
 			// needs the saved bytes to answer navigation, and incremental ranges
 			// would have to be translated twice for no user-visible gain.
 			ch.notify("textDocument/didChange", translateOutgoing({
-				textDocument: { uri, version: Date.now() % 1_000_000 },
+				textDocument: { uri, version: Date.now() },
 				contentChanges: [{ text: doc.getText() }],
 			}, this.map));
 		} catch (err) {
@@ -193,7 +227,7 @@ class RemoteLanguageServer {
 
 	/** Exposed for the smoke test: proves initialize completed without a dialog. */
 	get initialized(): boolean {
-		return this.initializeResult !== undefined;
+		return this.ready;
 	}
 }
 

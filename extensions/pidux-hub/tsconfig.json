@@ -14,7 +14,8 @@
 	"exclude": [
 		// The *.test.ts files are the contract suite for the pure half of this
 		// extension; they run from source with
-		//   node --experimental-strip-types --test src/*.test.ts
+		//   node --experimental-strip-types --import ../../test/pidux/registerTsHooks.mjs \
+		//        --test src/*.test.ts
 		// and must never be compiled into the shipped bundle (pi/vscode would
 		// try to load them, and node:test is not in the extension host).
 		"src/**/*.test.ts"

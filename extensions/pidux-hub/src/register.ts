@@ -89,7 +89,14 @@ export function activate(context: vscode.ExtensionContext): void {
   const roots = new PiduxRoots(lookup, fetchImpl, (serverId, err) =>
     log(`server ${serverId} does not answer /api/fs/roots (piduxd too old?)`, err));
 
-  const fsProvider = new PiduxFileSystemProvider({ lookup, roots, fetch: fetchImpl });
+  const fsProvider = new PiduxFileSystemProvider({
+    lookup,
+    roots,
+    fetch: fetchImpl,
+    // A watch socket that dies takes exactly one feature with it — "someone else
+    // edited this file" — and leaves no other trace, so say so.
+    onError: (what, err) => log(what, err),
+  });
   context.subscriptions.push(
     vscode.workspace.registerFileSystemProvider(SCHEME, fsProvider, {
       // The daemon canonicalises and matches case on the server; treating the
@@ -99,7 +106,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   );
 
-  const languageFeatures = new PiduxLanguageFeatures(
+  // Built by a factory because pidux.lsp.servers is read live (see reload).
+  const makeLanguageFeatures = () => new PiduxLanguageFeatures(
     {
       lookup,
       fetch: fetchImpl,
@@ -112,7 +120,9 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     readLspServers(cfg()),
   );
-  context.subscriptions.push(languageFeatures.register());
+  let languageFeatures = makeLanguageFeatures();
+  let languageFeaturesSub = languageFeatures.register();
+  context.subscriptions.push(languageFeaturesSub);
 
   const fimProvider = new PiduxInlineCompletionProvider({
     fetch: fetchImpl,
@@ -195,6 +205,13 @@ export function activate(context: vscode.ExtensionContext): void {
       // and surface a bad URL now rather than on the first save.
       void roots.of(id).catch((err) => log(`roots for ${id}`, err));
     }
+    // Which languages get a completion provider, and which command backs each
+    // one, both come from pidux.lsp.servers — reading them only at activation
+    // meant editing a server's cmd needed a window reload with no hint why.
+    languageFeaturesSub.dispose();
+    languageFeatures = makeLanguageFeatures();
+    languageFeaturesSub = languageFeatures.register();
+    context.subscriptions.push(languageFeaturesSub);
     startHub();
   };
 

@@ -314,9 +314,16 @@ describe("isMissingError — which refusals mean 'not there'", () => {
   const cases: Array<[string, unknown, boolean]> = [
     ["Go lstat ENOENT", new Error("lstat /srv/repo/new.txt: no such file or directory"), true],
     ["Go EvalSymlinks ENOENT", new Error("lstat /srv/repo/missing/deep: no such file or directory"), true],
-    ["plain not found", new Error("path not found"), true],
     ["does not exist", new Error("/srv/repo/x: does not exist"), true],
     ["ENOTDIR", new Error("not a directory"), true],
+    // Go's mux answers an unknown route with exactly this body. A daemon older
+    // than the fs routes, a proxy, or a wrong baseUrl prefix all produce it, and
+    // a save that believed it would be sent with no base sha — a blind create.
+    ["bare 'not found' is not the daemon's ENOENT", new Error("path not found"), false],
+    ["mux 404 page", Object.assign(new Error("404 page not found"), { status: 404 }), false],
+    // The status is what a proxy cannot counterfeit: a 403 quoting ENOENT wording
+    // is a refusal, not an absent file.
+    ["a 403 that quotes ENOENT wording", Object.assign(new Error("lstat /srv/repo/x: no such file or directory"), { status: 403 }), false],
     ["auth refusal", new Error("403 forbidden by policy"), false],
     ["server down", new Error("fetch failed: ECONNREFUSED"), false],
     ["a real conflict", new Error("sha mismatch"), false],
@@ -333,5 +340,21 @@ describe("isMissingError — which refusals mean 'not there'", () => {
     const { ConflictError } = await import("./types.ts");
     const { isMissingError } = await import("./remoteFsProvider.ts");
     assert.equal(isMissingError(new ConflictError("file went missing", "abc", "now")), false);
+  });
+
+  // These two classes are built from up to 200 chars of an arbitrary response
+  // body (listRoots does), so a PermissionError really can read like ENOENT.
+  // Deleting the instanceof guard from isMissingError used to leave this whole
+  // suite green; these rows are what make that guard load-bearing.
+  it("a PermissionError quoting ENOENT wording is still a refusal", async () => {
+    const { PermissionError } = await import("./types.ts");
+    const { isMissingError } = await import("./remoteFsProvider.ts");
+    assert.equal(isMissingError(new PermissionError("lstat /srv/repo/x: no such file or directory", 403)), false);
+  });
+
+  it("a ConflictError quoting ENOENT wording is still a conflict", async () => {
+    const { ConflictError } = await import("./types.ts");
+    const { isMissingError } = await import("./remoteFsProvider.ts");
+    assert.equal(isMissingError(new ConflictError("source does not exist", "abc", "now")), false);
   });
 });
