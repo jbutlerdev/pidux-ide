@@ -247,9 +247,7 @@
 	],
 	"sessionsWindowAllowedExtensions": [],
 	"voiceWsUrl": "wss://falcon-caas.mai.microsoft.com/voice-code/api/v1/realtime/voice",
-	// pidux-ide: Code - OSS ships with no gallery at all, which makes the
-	// extension UI useless. Open VSX is the only gallery a clean-room fork
-	// may point at (the MS Marketplace terms forbid non-VS-Code clients).
+	"_piduxNote:gallery": "Code - OSS ships no gallery at all, which leaves the extension UI useless. Open VSX is the only gallery a clean-room fork may point at: the Visual Studio Marketplace terms forbid non-VS-Code clients. Unknown product.json keys are ignored by the build and the workbench.",
 	"extensionsGallery": {
 		"serviceUrl": "https://open-vsx.org/vscode/gallery",
 		"itemUrl": "https://open-vsx.org/vscode/item",
