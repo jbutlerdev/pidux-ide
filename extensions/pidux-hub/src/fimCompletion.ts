@@ -171,7 +171,6 @@ export async function streamCompletion(
 
 export interface FimProviderOpts {
   fetch: (url: string, opts?: any) => Promise<Response>;
-  clock: () => number;
   readFile: (path: string) => Promise<string>;
   baseUrl: string;
   token: string;
@@ -184,7 +183,6 @@ export interface FimProviderOpts {
 
 export class FimProvider {
   private fetchFn: (url: string, opts?: any) => Promise<Response>;
-  private clock: () => number;
   private readFile: (path: string) => Promise<string>;
   private baseUrl: string;
   private token: string;
@@ -200,7 +198,6 @@ export class FimProvider {
 
   constructor(opts: FimProviderOpts) {
     this.fetchFn = opts.fetch;
-    this.clock = opts.clock;
     this.readFile = opts.readFile;
     this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
     this.token = opts.token;
@@ -245,7 +242,7 @@ export class FimProvider {
             this.fetchFn,
             this.baseUrl + "/v1/completions",
             this.token,
-            { model: this.model, prompt, stop: ["\n\n", "<|", "<|end|>"], signal: ac.signal },
+            { model: this.model, prompt, stop: ["\n\n", "<|", "<|end|>"], signal: ac.signal, maxTokens: this.maxTokens },
           );
           for (const r of resolvers) r.resolve(result);
         } catch (err) {

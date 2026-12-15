@@ -20,13 +20,30 @@ jobs:
           node-version: '22' # --experimental-strip-types needs >= 22.6
       - name: pidux-hub extension logic (hubManager, remote fs, lsp bridge, fim)
         working-directory: extensions/pidux-hub
-        run: node --experimental-strip-types --test $(find src -name '*.test.ts' | sort)
+        # --import registers the ".js" -> ".ts" resolver: sources import with
+        # .js specifiers because that is what the compiler and the workbench
+        # loader want; plain node needs the mapping spelled out.
+        run: node --experimental-strip-types --import ../../test/pidux/registerTsHooks.mjs --test $(find src -name '*.test.ts' | sort)
       - name: workbench contribution logic (mission control, hunk review, presence)
-        working-directory: src/vs/workbench/contrib/pidux
-        run: node --experimental-strip-types --test $(find . -name '*.test.ts' | sort)
+        run: node --experimental-strip-types --import ./test/pidux/registerTsHooks.mjs --test $(find test/pidux/unit -name '*.test.ts' | sort)
 
-  # Deliberately NOT here yet: `pnpm install` + `compile`, which is the only
-  # real gate on the vscode adapters. It needs the fork's full node_modules and
-  # the node version in .nvmrc, and the adapters do not exist — extensions/
-  # pidux-hub/README.md and contrib/pidux/README.md name that gap, and a green
-  # check that proves nothing would hide it.
+  # The only real gate on the vscode adapters (FileSystemProvider, language
+  # features, inline completion) is a tree that compiles: those files import
+  # "vscode", so nothing in the unit job above can catch a wrong API signature.
+  # This job has already paid for itself — it caught // comments in
+  # product.json, a type-only import of a module that never resolved, six wrong
+  # API usages in the adapters, and two settings that were silently ignored.
+  build:
+    name: compile (client + extensions)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3' # the fork's .nvmrc
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0 # package.json's packageManager
+      - run: pnpm install --frozen-lockfile
+      - run: npm run compile-client

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   parsePiduxUri,
   buildPiduxUri,
+  splitUnderRoot,
   ConflictError,
   PermissionError,
 } from "./remoteFsProvider.ts";
@@ -240,5 +241,97 @@ describe("fs REST helpers", () => {
     const res = await search(fetch as any, "http://x", "tok", "/root", "foo");
     assert.equal(res.result.length, 1);
     assert.equal(res.result[0].path, "a.ts");
+  });
+});
+
+// ─── root resolution (§1: "the URI carries one path, every request needs two")
+
+describe("splitUnderRoot", () => {
+  it("takes the longest configured root that contains the path", () => {
+    const r = splitUnderRoot("home/me/repo/src/app.ts", ["/home/me", "/home/me/repo"]);
+    assert.deepEqual(r, { root: "/home/me/repo", relpath: "src/app.ts" });
+  });
+
+  it("matches on a segment boundary, so /repo cannot claim /repo-evil", () => {
+    // The classic prefix bug: string-prefix matching would happily serve
+    // /repo-evil out of a tree the operator never exported.
+    assert.throws(
+      () => splitUnderRoot("repo-evil/secrets.env", ["/repo"]),
+      /no configured root/,
+    );
+  });
+
+  it("the root itself is \".\"", () => {
+    const r = splitUnderRoot("srv/repo", ["/srv/repo"]);
+    assert.deepEqual(r, { root: "/srv/repo", relpath: "." });
+  });
+
+  it("tolerates a trailing slash in the configured root", () => {
+    const r = splitUnderRoot("srv/repo/x.ts", ["/srv/repo/"]);
+    assert.deepEqual(r, { root: "/srv/repo", relpath: "x.ts" });
+  });
+
+  it("a path outside every root is an error, not a guess", () => {
+    assert.throws(() => splitUnderRoot("etc/passwd", ["/srv/repo"]), /no configured root/);
+    assert.throws(() => splitUnderRoot("srv/repo/../../etc/passwd", ["/srv/repo"]), /outside/);
+  });
+
+  it("no roots configured cannot silently mean \"everything\"", () => {
+    assert.throws(() => splitUnderRoot("srv/repo/x", []), /no configured root/);
+  });
+});
+
+describe("listRoots", () => {
+  it("returns the daemon's canonical roots", async () => {
+    const { listRoots } = await import("./remoteFsProvider.ts");
+    const calls: string[] = [];
+    const fetch = async (url: string, _opts?: any) => {
+      calls.push(url);
+      return {
+        ok: true, status: 200,
+        json: async () => ({ roots: [{ path: "/srv/repo", name: "repo" }, { path: "/srv/other", name: "other" }] }),
+        text: async () => "",
+      } as any;
+    };
+    const roots = await listRoots(fetch as any, "http://h", "t");
+    assert.deepEqual(roots, ["/srv/repo", "/srv/other"]);
+    assert.ok(calls[0].endsWith("/api/fs/roots"), calls[0]);
+  });
+
+  it("a failed roots call throws rather than returning an empty allow-list", async () => {
+    const { listRoots } = await import("./remoteFsProvider.ts");
+    const fetch = async () => ({ ok: false, status: 403, json: async () => ({}), text: async () => "denied" }) as any;
+    await assert.rejects(() => listRoots(fetch as any, "http://h", "t"), /roots/);
+  });
+});
+
+describe("isMissingError — which refusals mean 'not there'", () => {
+  // Save-as-new depends on this predicate: the provider stats a file before
+  // writing, and "the file is not there" must not stop the save. os.Lstat's
+  // ENOENT text matches neither "not found" nor "does not exist", which is how
+  // a first version could not save a new file at all (the extension-host smoke
+  // caught it; no mock ever would).
+  const cases: Array<[string, unknown, boolean]> = [
+    ["Go lstat ENOENT", new Error("lstat /srv/repo/new.txt: no such file or directory"), true],
+    ["Go EvalSymlinks ENOENT", new Error("lstat /srv/repo/missing/deep: no such file or directory"), true],
+    ["plain not found", new Error("path not found"), true],
+    ["does not exist", new Error("/srv/repo/x: does not exist"), true],
+    ["ENOTDIR", new Error("not a directory"), true],
+    ["auth refusal", new Error("403 forbidden by policy"), false],
+    ["server down", new Error("fetch failed: ECONNREFUSED"), false],
+    ["a real conflict", new Error("sha mismatch"), false],
+    ["junk", "boom", false],
+  ];
+  for (const [name, err, want] of cases) {
+    it(`says ${want ? "missing" : "not missing"} for ${name}`, async () => {
+      const { isMissingError } = await import("./remoteFsProvider.ts");
+      assert.equal(isMissingError(err), want);
+    });
+  }
+
+  it("a ConflictError is never 'missing', whatever its text", async () => {
+    const { ConflictError } = await import("./types.ts");
+    const { isMissingError } = await import("./remoteFsProvider.ts");
+    assert.equal(isMissingError(new ConflictError("file went missing", "abc", "now")), false);
   });
 });

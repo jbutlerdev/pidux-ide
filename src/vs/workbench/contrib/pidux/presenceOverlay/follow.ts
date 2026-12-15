@@ -20,7 +20,7 @@
  * once the user stops touching the mouse.
  */
 
-import type { TextPos } from "../../protocol.ts";
+import type { TextPos } from "../protocol.js";
 
 export interface FollowViewport {
 	/** 1-based, inclusive. */

@@ -11,8 +11,8 @@ import {
 	buildRejectRequest,
 	buildSteerPrompt,
 	buildSteerRequest,
-} from "./steer.ts";
-import type { Hunk, ProposedChange } from "../../protocol.ts";
+} from "../../../src/vs/workbench/contrib/pidux/diffWorkbench/steer.js";
+import type { Hunk, ProposedChange } from "../../../src/vs/workbench/contrib/pidux/protocol.js";
 
 const HUNKS: Hunk[] = [
 	{ id: 0, old_start: 2, old_lines: 1, new_start: 2, new_lines: 1, lines: ["-two", "+TWO"] },

@@ -34,9 +34,9 @@ import type {
 	SessionRow,
 	SessionUiData,
 	UserPromptData,
-} from "../../protocol.ts";
-import { emptyPresence, evictStale, reducePresence } from "../presenceOverlay/actorMap.ts";
-import type { ActorState, PresenceBook } from "../presenceOverlay/actorMap.ts";
+} from "../protocol.js";
+import { emptyPresence, evictStale, reducePresence } from "../presenceOverlay/actorMap.js";
+import type { ActorState, PresenceBook } from "../presenceOverlay/actorMap.js";
 
 export type ServerId = string;
 export type SessionKey = string;
@@ -643,7 +643,7 @@ export function applyServerLink(
 export function removeServer(state: MissionState, id: ServerId): MissionState {
 	const servers = { ...state.servers };
 	delete servers[id];
-	const sessions = {};
+	const sessions: Record<SessionKey, SessionState> = {};
 	for (const [key, s] of Object.entries(state.sessions)) {
 		if (s.serverId !== id) {
 			sessions[key] = s;

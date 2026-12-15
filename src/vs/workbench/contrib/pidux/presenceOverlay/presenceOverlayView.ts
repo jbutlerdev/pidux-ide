@@ -8,12 +8,12 @@
  * only forwards the result to Monaco.
  */
 
-import type { PresenceBook } from "./actorMap.ts";
-import { cursorDecorations, groupByFile } from "./actorMap.ts";
-import type { FollowState } from "./follow.ts";
-import { computeFollowScroll } from "./follow.ts";
-import type { EditorSnapshot, PresencePaint } from "./presenceOverlayContribution.ts";
-import type { TextPos } from "../../protocol.ts";
+import type { PresenceBook } from "./actorMap.js";
+import { cursorDecorations, groupByFile } from "./actorMap.js";
+import type { FollowState } from "./follow.js";
+import { computeFollowScroll } from "./follow.js";
+import type { EditorSnapshot, PresencePaint } from "./presenceOverlayContribution.js";
+import type { TextPos } from "../protocol.js";
 
 export interface PaintInput {
 	/** the session's folded presence book (from Mission Control's state) */

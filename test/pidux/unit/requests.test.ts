@@ -15,8 +15,8 @@ import {
 	buildModeToggleRequest,
 	buildPromptRequest,
 	buildSteerRequest,
-} from "./requests.ts";
-import type { SlashCommand } from "../../protocol.ts";
+} from "../../../src/vs/workbench/contrib/pidux/missionControl/requests.js";
+import type { SlashCommand } from "../../../src/vs/workbench/contrib/pidux/protocol.js";
 
 describe("mode toggle (protocol-v2 §4)", () => {
 	it("always sends both axes", () => {

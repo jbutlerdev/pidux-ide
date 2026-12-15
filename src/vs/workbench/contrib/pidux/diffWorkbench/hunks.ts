@@ -24,7 +24,7 @@
  *    copied verbatim from the base, never from the proposal.
  */
 
-import type { ChangeOp, Hunk, ProposedChange } from "../../protocol.ts";
+import type { ChangeOp, Hunk, ProposedChange } from "../protocol.js";
 
 export type HunkLineKind = "add" | "del" | "ctx";
 

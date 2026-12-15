@@ -13,8 +13,9 @@ import {
 	notePointerMove,
 	startFollowing,
 	stopFollowing,
-} from "./follow.ts";
-import type { FollowViewport, TextPos } from "../../protocol.ts";
+	type FollowViewport,
+} from "../../../src/vs/workbench/contrib/pidux/presenceOverlay/follow.js";
+import type { TextPos } from "../../../src/vs/workbench/contrib/pidux/protocol.js";
 
 const T0 = 1_000_000;
 const following = startFollowing(initialFollow(), "c2", T0);

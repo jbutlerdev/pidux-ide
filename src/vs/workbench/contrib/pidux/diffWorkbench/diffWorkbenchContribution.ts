@@ -27,9 +27,9 @@
  *   - `IClipboardService` is not needed; the preview is a real model
  */
 
-import type { HunkReviewModel, HunkViewModel } from "./hunks.ts";
-import type { ApplyFailure } from "./hunks.ts";
-import type { HttpRequest } from "../../protocol.ts";
+import type { HunkReviewModel, HunkViewModel } from "./hunks.js";
+import type { ApplyFailure } from "./hunks.js";
+import type { HttpRequest } from "../protocol.js";
 
 export interface IDiffWorkbenchHost {
 	/** Show the base buffer (left) and the preview (right); returns once shown. */

@@ -10,10 +10,10 @@
  * so the card cannot show a state the daemon would not produce.
  */
 
-import type { ProposedChange } from "../../protocol.ts";
-import { applyHunks, buildReviewModel } from "./hunks.ts";
-import type { ApplyResult, HunkReviewModel } from "./hunks.ts";
-import type { HunkPaint } from "./diffWorkbenchContribution.ts";
+import type { ProposedChange } from "../protocol.js";
+import { applyHunks, buildReviewModel } from "./hunks.js";
+import type { ApplyResult, HunkReviewModel } from "./hunks.js";
+import type { HunkPaint } from "./diffWorkbenchContribution.js";
 
 export interface ReviewCard {
 	changeId: string;

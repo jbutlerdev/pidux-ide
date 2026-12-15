@@ -38,8 +38,8 @@
  *     not the theme, so this only refreshes the label chip background)
  */
 
-import type { RemoteCursor } from "./actorMap.ts";
-import type { FollowTarget } from "./follow.ts";
+import type { RemoteCursor } from "./actorMap.js";
+import type { FollowTarget } from "./follow.js";
 
 export interface IPresenceHost {
 	/** Replace all remote-cursor decorations for one visible editor. */

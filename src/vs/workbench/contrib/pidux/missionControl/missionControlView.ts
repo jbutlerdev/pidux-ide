@@ -10,9 +10,9 @@
  * here is what makes the strip's ordering testable without the workbench.
  */
 
-import type { MissionState } from "./reducer.ts";
-import { foldSubagents, orderServers, orderSessions, pendingChanges, serverBadge } from "./reducer.ts";
-import type { StripRow } from "./missionControlContribution.ts";
+import type { MissionState } from "./reducer.js";
+import { foldSubagents, orderServers, orderSessions, pendingChanges, serverBadge } from "./reducer.js";
+import type { StripRow } from "./missionControlContribution.js";
 
 const LIFE_TONE: Record<string, StripRow["tone"]> = {
 	running: "ok",

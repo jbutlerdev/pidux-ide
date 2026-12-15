@@ -18,9 +18,9 @@ import {
 	groupByFile,
 	reducePresence,
 	ttlFor,
-} from "./actorMap.ts";
-import type { PresenceBook } from "./actorMap.ts";
-import type { PresenceActor } from "../../protocol.ts";
+} from "../../../src/vs/workbench/contrib/pidux/presenceOverlay/actorMap.js";
+import type { PresenceBook } from "../../../src/vs/workbench/contrib/pidux/presenceOverlay/actorMap.js";
+import type { PresenceActor } from "../../../src/vs/workbench/contrib/pidux/protocol.js";
 
 const T0 = 1_000_000;
 

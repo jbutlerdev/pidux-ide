@@ -16,8 +16,9 @@ export interface HubManagerOpts {
   servers: Server[];
   WebSocketCtor: new (url: string, protocols?: string | string[]) => any;
   fetch: (url: string, opts?: any) => Promise<Response>;
-  clock: () => number;
   baseBackoffMs?: number;
+  /** Called whenever a server's connection state changes (see setState). */
+  onState?: (serverId: string, state: ServerState) => void;
 }
 
 const DEFAULT_BASE_BACKOFF_MS = 1000;
@@ -36,10 +37,10 @@ export class HubManager {
   private subscribers: Set<Subscriber>;
   private WebSocketCtor: new (url: string, protocols?: string | string[]) => any;
   private fetchFn: (url: string, opts?: any) => Promise<Response>;
-  private clock: () => number;
   private running = false;
 
   private baseBackoffMs: number;
+  private readonly onState: HubManagerOpts["onState"];
 
   constructor(opts: HubManagerOpts) {
     this.servers = new Map(opts.servers.map((s) => [s.id, s]));
@@ -47,8 +48,8 @@ export class HubManager {
     this.subscribers = new Set();
     this.WebSocketCtor = opts.WebSocketCtor;
     this.fetchFn = opts.fetch;
-    this.clock = opts.clock;
     this.baseBackoffMs = opts.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
+    this.onState = opts.onState;
     for (const s of opts.servers) {
       this.states.set(s.id, { state: "idle", ws: null, reconnectTimer: null, backoffMs: this.baseBackoffMs });
     }
@@ -79,8 +80,21 @@ export class HubManager {
         entry.ws.close();
         entry.ws = null;
       }
-      entry.state = "disconnected";
+      this.setState(id, "disconnected");
     }
+  }
+
+  /**
+   * Report a connection-state change. The hub is silent while nothing happens,
+   * so a UI that only repaints on incoming frames would keep saying "0
+   * connected" after a successful connect — the transition, not the frame, is
+   * the news the status bar needs.
+   */
+  private setState(srvId: string, state: ServerState): void {
+    const entry = this.states.get(srvId);
+    if (!entry || entry.state === state) return;
+    entry.state = state;
+    this.onState?.(srvId, state);
   }
 
   getState(serverId: string): ServerState {
@@ -125,7 +139,7 @@ export class HubManager {
     const base = srv.baseUrl.replace(/^http/, "ws").replace(/\/+$/, "");
     const wsUrl = `${base}/ws?token=${encodeURIComponent(srv.token)}`;
 
-    entry.state = "reconnecting";
+    this.setState(srv.id, "reconnecting");
     // shortcut: no CF-Access headers on the socket. rest() sends them, but a
     // browser/Electron WebSocket cannot set request headers, so a daemon
     // behind Access *service tokens* authenticates REST and leaves /ws at
@@ -135,7 +149,7 @@ export class HubManager {
     entry.ws = ws;
 
     ws.onopen = () => {
-      entry.state = "connected";
+      this.setState(srv.id, "connected");
       // The backoff is NOT reset here: a daemon behind a load balancer that
       // accepts the upgrade and then dies (crash loop) would otherwise pin
       // reconnects at baseBackoffMs forever. It resets on the first frame,
@@ -161,7 +175,7 @@ export class HubManager {
     ws.onclose = () => {
       if (!this.running) return;
       entry.ws = null;
-      entry.state = "reconnecting";
+      this.setState(srv.id, "reconnecting");
       // Jitter: a daemon restart drops every window of every user at once, and
       // an unjittered backoff brings them all back on the same tick.
       const delay = Math.round(entry.backoffMs * (0.5 + Math.random() * 0.5));

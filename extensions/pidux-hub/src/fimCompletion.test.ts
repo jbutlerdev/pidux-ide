@@ -194,7 +194,6 @@ describe("FimProvider debounce", () => {
     let now = 0;
     const provider = new FimProvider({
       fetch: fetch as any,
-      clock: () => now,
       readFile: async () => "",
       baseUrl: "http://api",
       token: "t",
@@ -241,7 +240,6 @@ describe("FimProvider debounce", () => {
     };
     const provider = new FimProvider({
       fetch: fetch as any,
-      clock: () => Date.now(),
       readFile: async () => "",
       baseUrl: "http://api",
       token: "t",
@@ -289,4 +287,41 @@ it("an aborted stream resolves to empty even when chunks were buffered", async (
     model: "m", prompt: "x", stop: [], signal: ac.signal,
   });
   assert.equal(result, "", "a cancelled request must not produce text");
+});
+
+describe("FimProvider request body", () => {
+  it("actually sends the configured token cap", async () => {
+    // pidux.fim.maxTokens is a user-facing setting. It was stored on the
+    // provider and never handed to streamCompletion, so the model answered
+    // with its own default no matter what the user configured — the worst
+    // kind of dead code, because the UI says it works.
+    const bodies: any[] = [];
+    const fetch = async (_url: string, opts: any) => {
+      bodies.push(JSON.parse(opts.body));
+      const encoder = new TextEncoder();
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          [Symbol.asyncIterator]: async function* () {
+            yield encoder.encode("data: " + JSON.stringify({ choices: [{ text: "ok" }] }) + "\n\n");
+            yield encoder.encode("data: [DONE]\n\n");
+          },
+        },
+      } as any;
+    };
+    const provider = new FimProvider({
+      fetch: fetch as any,
+      readFile: async () => "",
+      baseUrl: "http://api",
+      token: "t",
+      model: "codellama",
+      debounceMs: 0,
+      maxTokens: 24,
+    });
+    assert.equal(await provider.complete("cons", ";", "a.ts", []), "ok");
+    assert.equal(bodies.length, 1);
+    assert.equal(bodies[0].model, "codellama");
+    assert.equal(bodies[0].max_tokens, 24, `max_tokens = ${bodies[0].max_tokens}`);
+  });
 });

@@ -34,8 +34,8 @@
  *     probe's "open server log" link
  */
 
-import type { ServerLink } from "./reducer.ts";
-import type { HttpRequest } from "../../protocol.ts";
+import type { ServerLink } from "./reducer.js";
+import type { HttpRequest } from "../protocol.js";
 
 /** Minimum surface the contribution needs from the workbench. Everything the
  *  pure fold requires is passed in; nothing here touches `vscode`. */

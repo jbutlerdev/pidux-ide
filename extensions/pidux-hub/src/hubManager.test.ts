@@ -60,7 +60,6 @@ function makeManager(servers: Server[] = [makeServer()]) {
     servers,
     WebSocketCtor: FakeWS as any,
     fetch: async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" }) as any,
-    clock: () => 0,
   });
   return mgr;
 }
@@ -116,7 +115,6 @@ describe("HubManager", () => {
       servers: [makeServer(), makeServer({ id: "srv2" })],
       WebSocketCtor: FakeWS as any,
       fetch: async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" }) as any,
-      clock: () => 0,
     });
     mgr.start();
     mgr.start();
@@ -165,7 +163,6 @@ describe("HubManager", () => {
         calls.push({ url, opts });
         return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => "" } as any;
       },
-      clock: () => 0,
     });
     await mgr.rest("x", "GET", "/api/fs/stat?root=/r&path=a.ts");
     assert.equal(calls.length, 1);
@@ -187,7 +184,6 @@ describe("HubManager", () => {
       servers: [makeServer({ id: "cf", cfAccessClientId: "myid", cfAccessClientSecret: "mysec" })],
       WebSocketCtor: FakeWS as any,
       fetch: async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" }) as any,
-      clock: () => 0,
     });
     mgr.start();
     await tick();
@@ -237,5 +233,47 @@ describe("HubManager", () => {
     await tick();
     assert.equal(events.length, 0);
     mgr.stop();
+  });
+});
+
+describe("HubManager connection-state reporting", () => {
+  // An idle hub sends no frames, so the transition is the only news a status
+  // bar can get. Without it a window that connected successfully keeps saying
+  // "0 connected" until something unrelated happens — which is exactly how the
+  // badge looked before, and no frame-based test could see it.
+  function withStates() {
+    FakeWS.instances = [];
+    const seen: string[] = [];
+    const mgr = new HubManager({
+      servers: [makeServer({ id: "a" })],
+      WebSocketCtor: FakeWS as any,
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" }) as any,
+      onState: (id, state) => { seen.push(`${id}:${state}`); },
+    });
+    return { mgr, seen };
+  }
+
+  it("reports the trip from reconnecting to connected and back", async () => {
+    const { mgr, seen } = withStates();
+    mgr.start();
+    await tick();
+    assert.deepEqual(seen, ["a:reconnecting", "a:connected"], seen.join(","));
+    FakeWS.instances[0].close();
+    await tick();
+    assert.equal(seen.at(-1), "a:reconnecting");
+    mgr.stop();
+    await tick();
+    assert.equal(seen.at(-1), "a:disconnected");
+  });
+
+  it("says a state once, however many ways it is asked to", async () => {
+    const { mgr, seen } = withStates();
+    mgr.start();
+    await tick();
+    mgr.stop();
+    await tick();
+    mgr.stop();
+    mgr.stop();
+    assert.equal(seen.filter((s) => s === "a:disconnected").length, 1, seen.join(","));
   });
 });

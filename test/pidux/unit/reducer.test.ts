@@ -21,8 +21,8 @@ import {
 	serverBadge,
 	sessionKey,
 	upsertServer,
-} from "./reducer.ts";
-import type { HubEvent, MessageEntry, ProposedChange, SessionRow } from "../../protocol.ts";
+} from "../../../src/vs/workbench/contrib/pidux/missionControl/reducer.js";
+import type { HubEvent, MessageEntry, ProposedChange, SessionRow } from "../../../src/vs/workbench/contrib/pidux/protocol.js";
 
 const S = "srv";
 const T0 = 1_000_000;

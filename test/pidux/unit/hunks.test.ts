@@ -18,8 +18,8 @@ import {
 	buildReviewModel,
 	classifyHunkLines,
 	hunksOverlappingRange,
-} from "./hunks.ts";
-import type { Hunk, ProposedChange } from "../../protocol.ts";
+} from "../../../src/vs/workbench/contrib/pidux/diffWorkbench/hunks.js";
+import type { Hunk, ProposedChange } from "../../../src/vs/workbench/contrib/pidux/protocol.js";
 
 const BASE = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
 

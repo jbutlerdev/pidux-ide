@@ -15,7 +15,7 @@
  * caller cannot fix after the fact.
  */
 
-import type { ExecutionMode, HttpRequest, InvolvedStrategy, SlashCommand } from "../../protocol.ts";
+import type { ExecutionMode, HttpRequest, InvolvedStrategy, SlashCommand } from "../protocol.js";
 
 export const EXECUTION_MODES: readonly ExecutionMode[] = ["auto", "involved"];
 export const INVOLVED_STRATEGIES: readonly InvolvedStrategy[] = ["virtual", "worktree"];

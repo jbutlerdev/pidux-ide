@@ -16,8 +16,8 @@
  * changes API is not available on that server).
  */
 
-import type { HttpRequest, ProposedChange } from "../../protocol.ts";
-import { hunksOverlappingRange } from "./hunks.ts";
+import type { HttpRequest, ProposedChange } from "../protocol.js";
+import { hunksOverlappingRange } from "./hunks.js";
 
 function assertNonEmpty(value: string, what: string): string {
 	if (typeof value !== "string" || value.trim() === "") {
@@ -28,10 +28,6 @@ function assertNonEmpty(value: string, what: string): string {
 
 function enc(id: string, what: string): string {
 	return encodeURIComponent(assertNonEmpty(id, what));
-}
-
-function checkedChangeId(changeId: string): string {
-	return enc(changeId, "change id");
 }
 
 /**

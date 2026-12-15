@@ -7,8 +7,25 @@
 // file and types.ts each had their own copy with the same name — a caller that
 // imported ConflictError from types.ts would never catch what this file throws.
 // Structural typing forgives duplicated interfaces; it does not forgive `instanceof`.
-export { ConflictError, PermissionError } from "./types.ts";
-import { ConflictError, PermissionError } from "./types.ts";
+export { ConflictError, PermissionError } from "./types.js";
+import { ConflictError, PermissionError } from "./types.js";
+
+/**
+ * isMissingError separates "this path is not there" from "the daemon refused me
+ * or is unreachable" — the difference between creating a file and aborting a
+ * save. os.Lstat and filepath.EvalSymlinks report ENOENT as "lstat <path>: no
+ * such file or directory", which matches neither "not found" nor "does not
+ * exist", so callers that pattern-match the wording must know Go's phrasing.
+ *
+ * A conflict is never missing: its text can mention anything, and reading "the
+ * base sha is stale" as "nothing here yet" would let a stale save create the
+ * file it was supposed to be refused against.
+ */
+export function isMissingError(err: unknown): boolean {
+  if (err instanceof ConflictError || err instanceof PermissionError) return false;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /not found|does not exist|no such file|enoent|not a directory|enotdir/i.test(msg);
+}
 
 export interface ParsedUri {
   serverId: string;
@@ -98,6 +115,52 @@ function encodeSegment(seg: string): string {
   return out;
 }
 
+// ─── Root resolution ─────────────────────────────────────────────────────────
+
+export interface RootedPath {
+  /** The configured absolute root, as the daemon listed it. */
+  root: string;
+  /** Path under that root; "." means the root itself. */
+  relpath: string;
+}
+
+/**
+ * Split a pidux:// path into (configured root, path under it).
+ *
+ * The URI carries one path; every fs route needs two (§1). Only the daemon
+ * knows which roots exist, so the caller passes what `listRoots` returned and
+ * this picks the LONGEST match — nested exports must resolve to the narrower
+ * one, or a subtree exported separately would be read through the wider root
+ * and its edits would land outside the policy that governs it.
+ *
+ * Matching is per path segment: a bare string prefix would let /repo claim
+ * /repo-evil, which is how "exported my project" turns into "exported my
+ * project and its neighbour".
+ */
+export function splitUnderRoot(path: string, roots: string[]): RootedPath {
+  const clean = path.replace(/\\+/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+  if (clean.split("/").includes("..")) {
+    throw new Error(`path walks outside the root it claims: ${path}`);
+  }
+  let best: RootedPath | undefined;
+  for (const raw of roots) {
+    const trimmed = ("/" + raw.replace(/\\+/g, "/").replace(/^\/+/, "").replace(/\/+$/, "")).slice(1);
+    // A configured "/" would export the whole disk; the daemon refuses that,
+    // and a client that honoured it would render everything.
+    if (!trimmed) continue;
+    if (clean === trimmed) return { root: "/" + trimmed, relpath: "." };
+    if (clean.startsWith(trimmed + "/")) {
+      if (!best || trimmed.length > best.root.length - 1) {
+        best = { root: "/" + trimmed, relpath: clean.slice(trimmed.length + 1) };
+      }
+    }
+  }
+  if (!best) {
+    throw new Error(`no configured root contains ${path} (the daemon exports: ${roots.join(", ") || "nothing"})`);
+  }
+  return best;
+}
+
 // ─── REST helpers ────────────────────────────────────────────────────────────
 
 type FetchFn = (url: string, opts?: any) => Promise<Response>;
@@ -139,6 +202,23 @@ async function handleResponse(res: Response): Promise<any> {
     );
   }
   throw new Error((body as any).error ?? `HTTP ${res.status}: ${res.statusText}`);
+}
+
+/** The absolute directories this server will serve (§1). */
+export async function listRoots(
+  fetch: FetchFn, baseUrl: string, token: string,
+): Promise<string[]> {
+  const url = makeUrl(baseUrl, "/api/fs/roots");
+  const res = await fetch(url, { headers: authHeaders(token) });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    throw new PermissionError(`roots: http ${res.status} ${detail.slice(0, 200)}`, res.status);
+  }
+  const body = (await res.json().catch(() => ({}))) as { roots?: unknown };
+  if (!Array.isArray(body.roots)) {
+    throw new Error("roots: unexpected response from the daemon");
+  }
+  return body.roots.map((r: any) => String(r?.path ?? "")).filter((p: string) => p.length > 0);
 }
 
 export async function stat(

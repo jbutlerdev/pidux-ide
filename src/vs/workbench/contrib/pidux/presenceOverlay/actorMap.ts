@@ -18,7 +18,7 @@ import type {
 	PresenceUpdateData,
 	TextPos,
 	TextSelection,
-} from "../../protocol.ts";
+} from "../protocol.js";
 
 /** §3: an actor is evicted after 60s of silence… */
 export const PRESENCE_TTL_MS = 60_000;

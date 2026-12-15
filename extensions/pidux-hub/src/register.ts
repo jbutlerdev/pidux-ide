@@ -1,35 +1,263 @@
 /**
- * register.ts — thin vscode adapter. The ONLY file in this directory that
- * imports "vscode". All logic lives in the pure modules above.
+ * register.ts — the extension's activation seam. The only file here that
+ * imports "vscode" for wiring; every decision lives in the pure modules
+ * (hubManager, remoteFsProvider, remoteLspBridge, lspChannel, fimCompletion)
+ * and their node tests.
+ *
+ * What activation actually buys the user:
+ *   pidux://   → a real FileSystemProvider (explorer, open, save with a CAS)
+ *   language features for pidux:// documents, answered by a server the daemon owns
+ *   inline completion against a configured OpenAI-compatible endpoint
+ *   hub event subscriptions (presence/involved live in the workbench contrib)
+ *   a status bar item that says which servers are up
  */
-// shortcut: no vscode import here yet — this file is the integration seam for
-// the workbench contributor (agent E) to wire FileSystemProvider,
-// InlineCompletionItemProvider, and the LSP client to the pure logic.
-// When the fork is assembled, uncomment and fill in:
-//
-// import * as vscode from "vscode";
-// import { HubManager } from "./hubManager.js";
-// import { parsePiduxUri, buildPiduxUri, readFile, writeFile, stat, readdir, rm, rename, find, search } from "./remoteFsProvider.js";
-// import { translateOutgoing, translateIncoming, ensureAndAttach } from "./remoteLspBridge.js";
-// import { FimProvider, extractFimContext } from "./fimCompletion.js";
-//
-// export function activate(context: vscode.ExtensionContext) { ... }
+import * as vscode from "vscode";
+import { HubManager, type Server } from "./hubManager.js";
+import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from "./vscodeFsProvider.js";
+import { PiduxLanguageFeatures, type LspServerSpec } from "./vscodeLsp.js";
+import { PiduxInlineCompletionProvider, type FimSettings } from "./vscodeFim.js";
 
-export { HubManager, type Server, type HubEvent, type Subscriber } from "./hubManager.js";
-export {
-  parsePiduxUri, buildPiduxUri,
-  readFile, writeFile, stat, readdir, rm, rename, mkdir, find, search,
-  ConflictError, PermissionError,
-} from "./remoteFsProvider.js";
-export {
-  translateOutgoing, translateIncoming, ensureAndAttach,
-  type UriMap, type LspSession, type LspBridgeOpts,
-} from "./remoteLspBridge.js";
-export {
-  extractFimContext, gatherWorkspaceContext, buildPrompt, streamCompletion,
-  FimProvider, type FimProviderOpts,
-} from "./fimCompletion.js";
-export type {
-  Entry, FileBody, WriteReq, WriteRes, Hit, SearchRes, FindRes,
-  LspEnsureReq, LspEnsureRes, FimContext, FimOptions,
-} from "./types.js";
+const SCHEME = "pidux";
+const CONFIG_SECTION = "pidux";
+
+function readServers(cfg: vscode.WorkspaceConfiguration): PiduxServerRef[] {
+  const raw = cfg.get<Partial<PiduxServerRef>[]>("servers", []);
+  const out: PiduxServerRef[] = [];
+  const seen = new Set<string>();
+  for (const s of raw) {
+    const id = typeof s?.id === "string" ? s.id.trim() : "";
+    const baseUrl = typeof s?.baseUrl === "string" ? s.baseUrl.trim() : "";
+    // A half-configured server is worse than none: every request would fail
+    // with a confusing network error instead of "check your settings".
+    if (!id || !/^https?:\/\//i.test(baseUrl)) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      name: typeof s?.name === "string" && s.name ? s.name : id,
+      baseUrl: baseUrl.replace(/\/+$/, ""),
+      token: typeof s?.token === "string" ? s.token : "",
+      cfAccessClientId: s?.cfAccessClientId,
+      cfAccessClientSecret: s?.cfAccessClientSecret,
+    });
+  }
+  return out;
+}
+
+function readLspServers(cfg: vscode.WorkspaceConfiguration): LspServerSpec[] {
+  const raw = cfg.get<Record<string, Partial<LspServerSpec>>>("lsp.servers", {});
+  const specs: LspServerSpec[] = [];
+  for (const [language, spec] of Object.entries(raw ?? {})) {
+    if (!spec || typeof spec.cmd !== "string" || !spec.cmd.trim()) continue;
+    specs.push({
+      cmd: spec.cmd.trim(),
+      args: Array.isArray(spec.args) ? spec.args.filter((a): a is string => typeof a === "string") : [],
+      languages: Array.isArray(spec.languages) && spec.languages.length ? spec.languages : [language],
+    });
+  }
+  return specs;
+}
+
+function readFim(cfg: vscode.WorkspaceConfiguration): FimSettings {
+  return {
+    enabled: cfg.get<boolean>("fim.enabled", false),
+    endpoint: cfg.get<string>("fim.endpoint", "").replace(/\/+$/, ""),
+    token: cfg.get<string>("fim.token", ""),
+    model: cfg.get<string>("fim.model", ""),
+    debounceMs: cfg.get<number>("fim.debounceMs", 90),
+    maxTokens: cfg.get<number>("fim.maxTokens", 128),
+    maxDocumentBytes: cfg.get<number>("fim.maxDocumentBytes", 1_000_000),
+  };
+}
+
+export function activate(context: vscode.ExtensionContext): void {
+  const output = vscode.window.createOutputChannel("pidux");
+  context.subscriptions.push(output);
+  const log = (msg: string, err?: unknown) => {
+    output.appendLine(err ? `${msg}: ${err instanceof Error ? err.message : String(err)}` : msg);
+  };
+
+  let servers = new Map<string, PiduxServerRef>();
+  const lookup = (id: string) => servers.get(id);
+  const cfg = () => vscode.workspace.getConfiguration(CONFIG_SECTION);
+
+  const fetchImpl = (url: string, opts?: unknown) => fetch(url, opts as RequestInit);
+  const webSocketCtor = (globalThis as { WebSocket?: unknown }).WebSocket as
+    | (new (url: string, protocols?: string | string[]) => unknown)
+    | undefined;
+
+  const roots = new PiduxRoots(lookup, fetchImpl, (serverId, err) =>
+    log(`server ${serverId} does not answer /api/fs/roots (piduxd too old?)`, err));
+
+  const fsProvider = new PiduxFileSystemProvider({ lookup, roots, fetch: fetchImpl });
+  context.subscriptions.push(
+    vscode.workspace.registerFileSystemProvider(SCHEME, fsProvider, {
+      // The daemon canonicalises and matches case on the server; treating the
+      // tree as case-sensitive here is what stops the workbench merging
+      // README.md with readme.md on a case-insensitive local volume.
+      isCaseSensitive: true,
+    }),
+  );
+
+  const languageFeatures = new PiduxLanguageFeatures(
+    {
+      lookup,
+      fetch: fetchImpl,
+      WebSocketCtor: webSocketCtor,
+      // The daemon says where its own roots are; a pidux:// path is absolute on
+      // that machine, and the language server must be started in the exported
+      // root that contains it — never a path invented from the URI alone.
+      roots,
+      onError: (what, err) => log(`language features: ${what}`, err),
+    },
+    readLspServers(cfg()),
+  );
+  context.subscriptions.push(languageFeatures.register());
+
+  const fimProvider = new PiduxInlineCompletionProvider({
+    fetch: fetchImpl,
+    settings: () => readFim(cfg()),
+    readFile: async (piduxUri: string) => {
+      const bytes = await vscode.workspace.fs.readFile(vscode.Uri.parse(piduxUri));
+      return new TextDecoder().decode(bytes);
+    },
+    onError: (err) => log("inline completion failed (ignored)", err),
+  });
+  lastFimProvider = fimProvider;
+
+  context.subscriptions.push(
+    vscode.languages.registerInlineCompletionItemProvider(
+      { scheme: SCHEME },
+      fimProvider,
+    ),
+  );
+
+  // ── hub + status bar ──────────────────────────────────────────────────────
+  let hub: HubManager | undefined;
+  const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
+  status.command = "pidux.showStatus";
+  context.subscriptions.push(status);
+
+  const renderStatus = () => {
+    const list = [...servers.values()];
+    if (list.length === 0) {
+      status.text = "$(cloud) pidux: no servers";
+      status.tooltip = "Add entries to the pidux.servers setting.";
+      status.show();
+      return;
+    }
+    const up = list.filter((s) => hub?.getState(s.id) === "connected").length;
+    status.text = `$(cloud) pidux ${up}/${list.length}`;
+    status.tooltip = list
+      .map((s) => `${s.name}: ${hub?.getState(s.id) ?? "idle"}`)
+      .join("\n");
+    status.show();
+  };
+
+  const startHub = () => {
+    hub?.stop();
+    if (!webSocketCtor || servers.size === 0) {
+      hub = undefined;
+      renderStatus();
+      return;
+    }
+    const entries: Server[] = [...servers.values()].map((s) => ({
+      id: s.id,
+      name: s.name,
+      baseUrl: s.baseUrl,
+      token: s.token,
+      cfAccessClientId: s.cfAccessClientId,
+      cfAccessClientSecret: s.cfAccessClientSecret,
+    }));
+    hub = new HubManager({
+      // The daemon sends nothing while the hub is idle, so without this the
+      // badge would keep whatever it said before the socket came up.
+      onState: () => renderStatus(),
+      servers: entries,
+      WebSocketCtor: webSocketCtor as never,
+      fetch: fetchImpl,
+    });
+    // One subscriber, not one per server: subscribe() receives every server's
+    // events, so subscribing per server re-rendered the bar N times per frame.
+    hub.subscribe((event) => {
+      if (event.type === "ping" || event.type === "pong") return;
+      renderStatus();
+    });
+    hub.start();
+    renderStatus();
+  };
+
+  const reload = () => {
+    servers = new Map(readServers(cfg()).map((s) => [s.id, s]));
+    roots.forget();
+    for (const id of servers.keys()) {
+      // Warm the cache so the first click in the explorer does not pay for it,
+      // and surface a bad URL now rather than on the first save.
+      void roots.of(id).catch((err) => log(`roots for ${id}`, err));
+    }
+    startHub();
+  };
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand("pidux.refresh", async () => {
+      roots.forget();
+      for (const id of servers.keys()) {
+        try {
+          log(`${id}: ${JSON.stringify(await roots.of(id))}`);
+        } catch (err) {
+          log(`${id}: roots unavailable`, err);
+        }
+      }
+      renderStatus();
+    }),
+    vscode.commands.registerCommand("pidux.showStatus", async () => {
+      const picked = await vscode.window.showInformationMessage(
+        `pidux: ${[...servers.values()].map((s) => `${s.name} (${hub?.getState(s.id) ?? "idle"})`).join(", ") || "no servers configured"}`,
+        "Refresh roots",
+        "Open settings",
+      );
+      if (picked === "Refresh roots") await vscode.commands.executeCommand("pidux.refresh");
+      if (picked === "Open settings") await vscode.commands.executeCommand("workbench.action.openSettings", "@ext:pidux.pidux-hub");
+    }),
+  );
+
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (!e.affectsConfiguration(CONFIG_SECTION)) return;
+      fimProvider.rebuild();
+      reload();
+    }),
+  );
+
+  reload();
+  log(`activated: ${servers.size} server(s), ${readLspServers(cfg()).length} language server spec(s), fim ${fimProvider.active ? "on" : "off"}`);
+
+  // Dev-only self-check: `PIDUX_SMOKE=1` runs this extension's own assertions
+  // against the daemon in settings and writes the verdict to PIDUX_SMOKE_OUT.
+  // It is deliberately not --extensionTestsPath: that route needs vscode's
+  // smoke-driver payload, and this drives the identical paths — real
+  // activation, real provider registrations, real daemon — from the inside.
+  if (process.env["PIDUX_SMOKE"] === "1") {
+    void import("./smoke.js")
+      .then((m) => m.run())
+      .then((failed) => log(`smoke finished with ${failed} failure(s)`))
+      .catch((err) => log(`smoke could not run`, err));
+  }
+}
+
+let lastFimProvider: PiduxInlineCompletionProvider | undefined;
+
+/**
+ * The inline-completion provider the workbench was handed, for smoke.ts.
+ * This vscode has no `vscode.executeInlineCompletionItemProvider` command, so
+ * there is no way to ask the registry the question — and "the provider exists
+ * and produces what the endpoint said" is the part worth asserting. It is the
+ * same object register() handed to registerInlineCompletionItemProvider.
+ */
+export function fimProviderForSmoke(): PiduxInlineCompletionProvider | undefined {
+  return lastFimProvider;
+}
+
+export function deactivate(): void {
+  // Subscriptions own every disposable; nothing global is left behind.
+}
