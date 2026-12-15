@@ -1,0 +1,263 @@
+/**
+ * Tests for fimCompletion — debounce, abort, streaming, stop tokens, byte budget.
+ * Run: node --experimental-strip-types --test pidux-ide/extensions/pidux-hub/src/fimCompletion.test.ts
+ */
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  extractFimContext,
+  gatherWorkspaceContext,
+  buildPrompt,
+  streamCompletion,
+  FimProvider,
+} from "./fimCompletion.ts";
+
+// --- extractFimContext ---
+
+describe("extractFimContext", () => {
+  it("splits prefix/suffix at cursor position", () => {
+    const text = "line1\nline2\nline3";
+    const { prefix, suffix } = extractFimContext(text, 11);
+    assert.equal(prefix, "line1\nline2");
+    assert.equal(suffix, "\nline3");
+  });
+
+  it("splits at start of a new line", () => {
+    const text = "line1\nline2\nline3";
+    const { prefix, suffix } = extractFimContext(text, 12);
+    assert.equal(prefix, "line1\nline2\n");
+    assert.equal(suffix, "line3");
+  });
+
+  it("handles cursor at 0", () => {
+    const { prefix, suffix } = extractFimContext("hello", 0);
+    assert.equal(prefix, "");
+    assert.equal(suffix, "hello");
+  });
+
+  it("handles cursor at end", () => {
+    const { prefix, suffix } = extractFimContext("hello", 5);
+    assert.equal(prefix, "hello");
+    assert.equal(suffix, "");
+  });
+
+  it("handles empty text", () => {
+    const { prefix, suffix } = extractFimContext("", 0);
+    assert.equal(prefix, "");
+    assert.equal(suffix, "");
+  });
+});
+
+// --- gatherWorkspaceContext ---
+
+describe("gatherWorkspaceContext", () => {
+  function mkRead(contents: Record<string, string>) {
+    return async (path: string): Promise<string> => contents[path] ?? "";
+  }
+
+  it("includes current file and N neighbours by recency", async () => {
+    const read = mkRead({
+      "a.ts": "AAA",
+      "b.ts": "BBB",
+      "c.ts": "CCC",
+      "d.ts": "DDD",
+    });
+    const result = await gatherWorkspaceContext(read, "a.ts", ["b.ts", "c.ts", "d.ts"], { maxNeighbours: 2, byteBudget: 1000 });
+    assert.ok(result.includes("AAA"));
+    assert.ok(result.includes("BBB"));
+    assert.ok(result.includes("CCC"));
+    assert.ok(!result.includes("DDD"));
+  });
+
+  it("respects byte budget - trims from the end", async () => {
+    const read = mkRead({
+      "a.ts": "x".repeat(100),
+      "b.ts": "y".repeat(100),
+      "c.ts": "z".repeat(100),
+    });
+    const result = await gatherWorkspaceContext(read, "a.ts", ["b.ts", "c.ts"], { maxNeighbours: 10, byteBudget: 250 });
+    assert.ok(result.length <= 250);
+    assert.ok(result.startsWith("x".repeat(100)));
+  });
+
+  it("skips files that throw on read", async () => {
+    const read = async (path: string): Promise<string> => {
+      if (path === "b.ts") throw new Error("ENOENT");
+      return "content-" + path;
+    };
+    const result = await gatherWorkspaceContext(read, "a.ts", ["b.ts", "c.ts"], { maxNeighbours: 5, byteBudget: 1000 });
+    assert.ok(result.includes("content-a.ts"));
+    assert.ok(!result.includes("content-b.ts"));
+    assert.ok(result.includes("content-c.ts"));
+  });
+});
+
+// --- buildPrompt ---
+
+describe("buildPrompt", () => {
+  it("wraps prefix and suffix in FIM markers", () => {
+    const prompt = buildPrompt("PREFIX", "SUFFIX", "workspace ctx");
+    assert.ok(prompt.includes("PREFIX"));
+    assert.ok(prompt.includes("SUFFIX"));
+    assert.ok(prompt.includes("workspace ctx"));
+  });
+});
+
+// --- streamCompletion ---
+
+describe("streamCompletion", () => {
+  function mockFetchSSE(chunks: string[]) {
+    return async (_url: string, _opts: any) => {
+      const body = chunks
+        .map((c) => "data: " + JSON.stringify({ choices: [{ text: c }] }) + "\n\n")
+        .join("") + "data: [DONE]\n\n";
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          [Symbol.asyncIterator]: async function* () {
+            const encoder = new TextEncoder();
+            yield encoder.encode(body);
+          },
+        },
+      };
+    };
+  }
+
+  it("collects streamed text", async () => {
+    const fetch = mockFetchSSE(["hel", "lo"]);
+    const result = await streamCompletion(fetch as any, "http://api/v1/completions", "tok", {
+      model: "m", prompt: "x", stop: ["\n"],
+    });
+    assert.equal(result, "hello");
+  });
+
+  it("truncates at stop token", async () => {
+    const fetch = mockFetchSSE(["hello", "\nworld", "more"]);
+    const result = await streamCompletion(fetch as any, "http://api/v1/completions", "tok", {
+      model: "m", prompt: "x", stop: ["\n"],
+    });
+    assert.equal(result, "hello");
+  });
+
+  it("cancellation aborts mid-stream", async () => {
+    let aborted = false;
+    const fetch = async (_url: string, opts: any) => {
+      const signal = opts.signal as AbortSignal;
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          [Symbol.asyncIterator]: async function* () {
+            const encoder = new TextEncoder();
+            yield encoder.encode("data: " + JSON.stringify({ choices: [{ text: "abc" }] }) + "\n\n");
+            if (signal.aborted) { aborted = true; return; }
+            await new Promise((r) => setTimeout(r, 50));
+            if (signal.aborted) { aborted = true; return; }
+            yield encoder.encode("data: " + JSON.stringify({ choices: [{ text: "def" }] }) + "\n\n");
+            yield encoder.encode("data: [DONE]\n\n");
+          },
+        },
+      };
+    };
+    const ac = new AbortController();
+    const promise = streamCompletion(fetch as any, "http://api/v1/completions", "tok", {
+      model: "m", prompt: "x", stop: [], signal: ac.signal,
+    });
+    // cancel after 10ms
+    setTimeout(() => ac.abort(), 10);
+    const result = await promise;
+    // should be partial (just "abc") or empty
+    assert.ok(!result.includes("def"), "should not contain text after cancel");
+  });
+});
+
+// --- FimProvider debounce ---
+
+describe("FimProvider debounce", () => {
+  it("collapses 20 rapid keystrokes into 1 request", async () => {
+    let callCount = 0;
+    const fetch = async () => {
+      callCount++;
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          [Symbol.asyncIterator]: async function* () {
+            const encoder = new TextEncoder();
+            yield encoder.encode("data: " + JSON.stringify({ choices: [{ text: "x" }] }) + "\n\n");
+            yield encoder.encode("data: [DONE]\n\n");
+          },
+        },
+      } as any;
+    };
+    let now = 0;
+    const provider = new FimProvider({
+      fetch: fetch as any,
+      clock: () => now,
+      readFile: async () => "",
+      baseUrl: "http://api",
+      token: "t",
+      model: "m",
+      debounceMs: 90,
+    });
+
+    const results: string[] = [];
+    // fire 20 keystrokes in rapid succession (all within debounce window)
+    for (let i = 0; i < 20; i++) {
+      const p = provider.complete("prefix", "suffix", "file.ts", []);
+      p.then((r) => results.push(r));
+      now += 1; // 1ms per keystroke, all within 90ms window
+    }
+    // wait for debounce to fire
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(callCount, 1, `expected 1 request, got ${callCount}`);
+  });
+
+  it("in-flight request is aborted when a new one starts", async () => {
+    const signals: AbortSignal[] = [];
+    let resolveFirst: (() => void) | undefined;
+    const fetch = async (_url: string, opts: any) => {
+      const sig = opts.signal as AbortSignal | undefined;
+      signals.push(sig!);
+      if (signals.length === 1 && sig) {
+        // first request: hang until aborted
+        await new Promise<void>((r) => {
+          resolveFirst = r;
+          sig.addEventListener("abort", r);
+        });
+      }
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          [Symbol.asyncIterator]: async function* () {
+            const encoder = new TextEncoder();
+            yield encoder.encode("data: " + JSON.stringify({ choices: [{ text: "result" }] }) + "\n\n");
+            yield encoder.encode("data: [DONE]\n\n");
+          },
+        },
+      } as any;
+    };
+    const provider = new FimProvider({
+      fetch: fetch as any,
+      clock: () => Date.now(),
+      readFile: async () => "",
+      baseUrl: "http://api",
+      token: "t",
+      model: "m",
+      debounceMs: 0,
+    });
+
+    const p1 = provider.complete("a", "b", "f.ts", []);
+    // small delay so the first request fires
+    await new Promise((r) => setTimeout(r, 5));
+    const p2 = provider.complete("a2", "b2", "f.ts", []);
+    await new Promise((r) => setTimeout(r, 5));
+    // first should be aborted
+    if (resolveFirst) resolveFirst();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.ok(signals[0].aborted, "first request should be aborted");
+    assert.equal(r2, "result");
+  });
+});

@@ -1,0 +1,24 @@
+{
+  "name": "pidux-hub",
+  "displayName": "pidux",
+  "description": "Multi-server piduxd client: remote filesystem, search, LSP multiplexing and fill-in-the-middle completion.",
+  "version": "0.1.0",
+  "publisher": "pidux",
+  "license": "MIT",
+  "engines": {
+    "vscode": "*"
+  },
+  "categories": [
+    "Other",
+    "Linters",
+    "Snippets"
+  ],
+  "main": "./out/register",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": true
+  },
+  "contributes": {}
+}

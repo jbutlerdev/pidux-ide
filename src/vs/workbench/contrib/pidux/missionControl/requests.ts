@@ -1,0 +1,223 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *--------------------------------------------------------------------------------------------*/
+
+/**
+ * Request builders for Mission Control.
+ *
+ * Every one is a pure `(args) → HttpRequest`: no fetch, no vscode, no
+ * `window`. The contribution owns the socket/fetch, the token header and the
+ * retry policy; these functions own the *shape*, so the shape is testable and
+ * wrong payloads show up as red tests instead of 400s in the field.
+ *
+ * Paths are the ones the daemon registers (server.go `Handler()` plus
+ * protocol-v2 §4); ids are encoded here because a malformed path is a bug the
+ * caller cannot fix after the fact.
+ */
+
+import type { ExecutionMode, HttpRequest, InvolvedStrategy, SlashCommand } from "../../protocol.ts";
+
+export const EXECUTION_MODES: readonly ExecutionMode[] = ["auto", "involved"];
+export const INVOLVED_STRATEGIES: readonly InvolvedStrategy[] = ["virtual", "worktree"];
+export const PROMPT_DELIVER_AS: readonly ("steer" | "followUp")[] = ["steer", "followUp"];
+
+function assertNonEmpty(value: string, what: string): string {
+	if (typeof value !== "string" || value.trim() === "") {
+		throw new Error(`${what} is required`);
+	}
+	return value.trim();
+}
+
+function enc(id: string, what: string): string {
+	return encodeURIComponent(assertNonEmpty(id, what));
+}
+
+/**
+ * `PUT /api/sessions/{id}/mode` — the mode toggle.
+ *
+ * Both fields are always sent: the daemon's `SetExecutionMode` takes the pair,
+ * and sending a partial body would silently pin the other axis to whatever the
+ * row already holds (which is not what the toggle means).
+ */
+export function buildModeToggleRequest(
+	sessionId: string,
+	executionMode: ExecutionMode,
+	involvedStrategy: InvolvedStrategy
+): HttpRequest {
+	if (!EXECUTION_MODES.includes(executionMode)) {
+		throw new Error(`execution_mode must be one of ${EXECUTION_MODES.join("|")}, got ${String(executionMode)}`);
+	}
+	if (!INVOLVED_STRATEGIES.includes(involvedStrategy)) {
+		throw new Error(`involved_strategy must be one of ${INVOLVED_STRATEGIES.join("|")}, got ${String(involvedStrategy)}`);
+	}
+	return {
+		method: "PUT",
+		path: `/api/sessions/${enc(sessionId, "session id")}/mode`,
+		body: { execution_mode: executionMode, involved_strategy: involvedStrategy },
+	};
+}
+
+export interface PaletteEntry {
+	/** stable id for the command palette (never the label — labels collide). */
+	id: string;
+	/** What the palette lists. */
+	label: string;
+	description: string;
+	/** What lands in the input box when the entry is picked. */
+	insertText: string;
+	command: SlashCommand;
+}
+
+/**
+ * Slash-command palette entries from `GET /api/sessions/{id}/commands`.
+ *
+ * pi's discovered commands and the daemon-mapped built-ins arrive in one list
+ * and may repeat a name (a discovered command shadows a built-in of the same
+ * name — the daemon already lets the discovered one win, and it is the first
+ * occurrence in the response), so: first occurrence per name wins, then a
+ * deterministic alphabetical order so the palette is stable across refreshes.
+ */
+export function buildCommandPalette(
+	source: SlashCommand[] | { commands?: SlashCommand[] },
+	opts?: { query?: string; sessionId?: string }
+): PaletteEntry[] {
+	const list = Array.isArray(source) ? source : source?.commands ?? [];
+	const query = (opts?.query ?? "").trim().toLowerCase();
+	const byName = new Map<string, PaletteEntry>();
+	for (const cmd of list) {
+		const name = typeof cmd?.name === "string" ? cmd.name.trim().replace(/^\/+/, "") : "";
+		if (!name) {
+			continue; // unusable entry, not a palette row
+		}
+		const lower = name.toLowerCase();
+		if (byName.has(lower)) {
+			continue;
+		}
+		const description = typeof cmd.description === "string" && cmd.description
+			? cmd.description
+			: typeof cmd.information === "string" ? cmd.information : "";
+		if (query && !lower.includes(query) && !description.toLowerCase().includes(query)) {
+			continue;
+		}
+		byName.set(lower, {
+			id: `pidux.slash.${lower}${opts?.sessionId ? "." + opts.sessionId : ""}`,
+			label: `/${name}`,
+			description,
+			insertText: `/${name} `,
+			command: cmd,
+		});
+	}
+	return [...byName.values()].sort((a, b) => {
+		// alphabetical to the eye, so case-insensitive; the publisher's own
+		// casing stays in the label (pi matches commands case-folded).
+		const la = a.label.toLowerCase();
+		const lb = b.label.toLowerCase();
+		if (la !== lb) {
+			return la < lb ? -1 : 1;
+		}
+		return a.label < b.label ? -1 : a.label > b.label ? 1 : 0;
+	});
+}
+
+/** A palette entry is executed as a plain prompt; the daemon translates
+ *  built-ins and forwards everything else to pi. */
+export function buildCommandRequest(sessionId: string, entry: PaletteEntry | string): HttpRequest {
+	const text = typeof entry === "string" ? entry : entry.insertText;
+	return buildPromptRequest(sessionId, text.trim());
+}
+
+/**
+ * `POST /api/sessions/{id}/prompt`.
+ *
+ * `deliverAs:"steer"` is the mid-turn steer (arrives as a user message in the
+ * running turn); `"followUp"` queues behind it. Neither is sent when unset —
+ * the daemon's duplicate-submit guard only applies to the plain path, so
+ * adding the field gratuitously would defeat it.
+ */
+export function buildPromptRequest(
+	sessionId: string,
+	text: string,
+	opts?: { deliverAs?: string; images?: unknown[]; files?: unknown[] }
+): HttpRequest {
+	if (opts?.deliverAs !== undefined && !PROMPT_DELIVER_AS.includes(opts.deliverAs as "steer")) {
+		throw new Error(`deliverAs must be one of ${PROMPT_DELIVER_AS.join("|")}, got ${String(opts.deliverAs)}`);
+	}
+	const body: Record<string, unknown> = { text: assertNonEmpty(text, "prompt text") };
+	if (opts?.deliverAs) {
+		body.deliverAs = opts.deliverAs;
+	}
+	if (opts?.images?.length) {
+		body.images = opts.images;
+	}
+	if (opts?.files?.length) {
+		body.files = opts.files;
+	}
+	return { method: "POST", path: `/api/sessions/${enc(sessionId, "session id")}/prompt`, body };
+}
+
+/** Steer the turn that is running right now. */
+export function buildSteerRequest(sessionId: string, text: string): HttpRequest {
+	return buildPromptRequest(sessionId, text, { deliverAs: "steer" });
+}
+
+/** Queue a message for after the running turn settles. */
+export function buildFollowUpRequest(sessionId: string, text: string): HttpRequest {
+	return buildPromptRequest(sessionId, text, { deliverAs: "followUp" });
+}
+
+/** `POST /api/sessions/{id}/abort` — no body. */
+export function buildAbortRequest(sessionId: string): HttpRequest {
+	return { method: "POST", path: `/api/sessions/${enc(sessionId, "session id")}/abort` };
+}
+
+export type DialogAnswer =
+	| { kind: "value"; value: string }
+	| { kind: "confirm"; confirmed: boolean }
+	| { kind: "cancel" };
+
+/**
+ * Derive the answer shape from the dialog's method + what the user typed.
+ * `select`/`input`/`editor` answer with a value, `confirm` with a boolean;
+ * anything unknown falls back to a value (the extension decides what to make
+ * of it) rather than throwing the user's answer away.
+ */
+export function buildDialogAnswer(method: string, input: { value?: string; confirmed?: boolean; cancelled?: boolean }): DialogAnswer {
+	if (input.cancelled) {
+		return { kind: "cancel" };
+	}
+	const m = (method ?? "").toLowerCase();
+	if (m.includes("confirm")) {
+		return { kind: "confirm", confirmed: input.confirmed ?? !!input.value };
+	}
+	return { kind: "value", value: input.value ?? "" };
+}
+
+/**
+ * `POST /api/sessions/{id}/ui` — answer a blocked `ctx.ui` dialog.
+ *
+ * The child's stdin reader requires the dialog `id` plus **exactly one** of
+ * `value` / `confirmed` / `cancelled` (see `Manager.UiResponse`); sending two
+ * is rejected downstream in a way that looks like a hung extension, so it is
+ * rejected here.
+ */
+export function buildDialogResponseRequest(sessionId: string, dialogId: string, answer: DialogAnswer): HttpRequest {
+	const id = assertNonEmpty(dialogId, "dialog id");
+	const body: Record<string, unknown> = { id };
+	switch (answer.kind) {
+		case "value":
+			body.value = answer.value ?? "";
+			break;
+		case "confirm":
+			if (typeof answer.confirmed !== "boolean") {
+				throw new Error("confirm answer requires a boolean `confirmed`");
+			}
+			body.confirmed = answer.confirmed;
+			break;
+		case "cancel":
+			body.cancelled = true;
+			break;
+		default:
+			throw new Error(`unknown dialog answer kind: ${String((answer as DialogAnswer).kind)}`);
+	}
+	return { method: "POST", path: `/api/sessions/${enc(sessionId, "session id")}/ui`, body };
+}

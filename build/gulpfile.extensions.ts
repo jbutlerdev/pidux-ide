@@ -72,6 +72,10 @@ const compilations = [
 	'extensions/npm/tsconfig.json',
 	'extensions/pdf-preview/tsconfig.json',
 	'extensions/php-language-features/tsconfig.json',
+	// pidux: vendored, developed in github.com/jbutlerdev/pidux (docs/protocol-v2.md
+	// is the contract both sides implement). See extensions/pidux-hub/README.md
+	// for what is wired and what is still an adapter away.
+	'extensions/pidux-hub/tsconfig.json',
 	'extensions/references-view/tsconfig.json',
 	'extensions/search-result/tsconfig.json',
 	'extensions/simple-browser/tsconfig.json',
