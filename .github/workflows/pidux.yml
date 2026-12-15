@@ -1,0 +1,32 @@
+name: pidux
+
+# The client half of protocol v2 (docs/protocol-v2.md lives in the pidux repo,
+# which is the contract's source of truth). The daemon asserts the same wire
+# shapes from Go, so these tests catch the client drifting, not the contract.
+
+on:
+  push:
+    branches: [pidux-ide]
+  pull_request:
+
+jobs:
+  unit:
+    name: pidux client unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22' # --experimental-strip-types needs >= 22.6
+      - name: pidux-hub extension logic (hubManager, remote fs, lsp bridge, fim)
+        working-directory: extensions/pidux-hub
+        run: node --experimental-strip-types --test $(find src -name '*.test.ts' | sort)
+      - name: workbench contribution logic (mission control, hunk review, presence)
+        working-directory: src/vs/workbench/contrib/pidux
+        run: node --experimental-strip-types --test $(find . -name '*.test.ts' | sort)
+
+  # Deliberately NOT here yet: `pnpm install` + `compile`, which is the only
+  # real gate on the vscode adapters. It needs the fork's full node_modules and
+  # the node version in .nvmrc, and the adapters do not exist — extensions/
+  # pidux-hub/README.md and contrib/pidux/README.md name that gap, and a green
+  # check that proves nothing would hide it.
