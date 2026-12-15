@@ -57,4 +57,4 @@ jobs:
       # deleted, then these three commands in order, exit 0.
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: npm run postinstall
-- run: npm run compile-client
+      - run: npm run compile-client
