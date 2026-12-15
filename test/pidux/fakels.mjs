@@ -72,6 +72,12 @@ function handle(msg) {
 			items.push({ label: `uri:${params.textDocument.uri.split(":")[0]}`, kind: 1 });
 			items.push({ label: `cwd:${process.cwd()}`, kind: 1 });
 			items.push({ label: `rootUri:${initRootUri}`, kind: 1 });
+			// The exact document URI, not just its scheme: a client that builds
+			// the path wrongly in BOTH directions (prefixing the root on the way
+			// in, stripping it on the way out) round-trips against itself and
+			// passes a scheme-only assertion while every real server is handed a
+			// file that does not exist.
+			items.push({ label: `doc:${params.textDocument.uri}`, kind: 1 });
 			const words = new Set((doc?.text ?? "").match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []);
 			for (const w of words) items.push({ label: w, kind: 6 });
 			reply(id, { isIncomplete: false, items });

@@ -89,6 +89,12 @@ export class PiduxInlineCompletionProvider implements vscode.InlineCompletionIte
 
 		const current = document.uri.toString();
 		const neighbours = siblingUris(document, current);
+		// Wire the editor's cancellation to the request: Escape, or the cursor
+		// moving, means the answer is worthless the moment it happens, and a
+		// stream left running costs the model's time for a ghost text that is
+		// already gone. Disposed at the end because a provider lives for the whole
+		// window and these listeners are per request.
+		const cancelled = token.onCancellationRequested(() => this.fim?.cancel());
 		try {
 			const text = await this.fim.complete(prefix, suffix, current, neighbours);
 			if (token.isCancellationRequested || !text) return undefined;
@@ -98,6 +104,8 @@ export class PiduxInlineCompletionProvider implements vscode.InlineCompletionIte
 			// is down is invisible, and the reason goes to the output channel.
 			this.deps.onError?.(err);
 			return undefined;
+		} finally {
+			cancelled.dispose();
 		}
 	}
 }

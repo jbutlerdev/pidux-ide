@@ -262,8 +262,25 @@ export async function run(): Promise<number> {
 			conflicted = err;
 		}
 		assert(conflicted, "the stale save was accepted — that is silent data loss");
+		// …and the RETRY. This is where a client that asks "what does the server
+		// have now?" instead of "what did I load?" quietly lets the loser win:
+		// nothing has been read since the refusal, so this buffer is still
+		// provably the old one, and a stat from the explorer or vscode's own
+		// dirty-check would have handed the save the winner's sha.
+		let retry: unknown;
+		try {
+			await vscode.workspace.fs.writeFile(target, new TextEncoder().encode("my retry\n"));
+		} catch (err) {
+			retry = err;
+		}
+		assert(retry, "the save after a refused save went through — it used a base it never read");
 		const onDisk = new TextDecoder().decode(await vscode.workspace.fs.readFile(piduxUri(rel)));
 		assert(onDisk === winner, `the loser's save overwrote the winner: ${JSON.stringify(onDisk)}`);
+		// Reading the file is what clears the refusal: the user has the current
+		// bytes now, and a save from here is honest.
+		await vscode.workspace.fs.writeFile(target, new TextEncoder().encode("edited after reload\n"));
+		const after = new TextDecoder().decode(await vscode.workspace.fs.readFile(piduxUri(rel)));
+		assert(after === "edited after reload\n", `saving after a fresh read was blocked: ${JSON.stringify(after)}`);
 	});
 
 	await check("non-UTF-8 content is refused, not mangled", async () => {
@@ -302,7 +319,13 @@ export async function run(): Promise<number> {
 		}
 		assert(threw, "rename silently replaced an existing file");
 		await vscode.workspace.fs.rename(from, to, { overwrite: true });
-		const moved = new TextDecoder().decode(await vscode.workspace.fs.readFile(to));
+		const listing = (await vscode.workspace.fs.readDirectory(piduxUri(ROOT_URI_PATH))).map(([n]) => n).join(", ");
+		let moved: string;
+		try {
+			moved = new TextDecoder().decode(await vscode.workspace.fs.readFile(to));
+		} catch (err) {
+			throw new Error(`${err instanceof Error ? err.message : String(err)} — the root holds: ${listing}`);
+		}
 		assert(moved === "src\n", `destination holds ${JSON.stringify(moved)} after overwrite`);
 	});
 
@@ -325,6 +348,40 @@ export async function run(): Promise<number> {
 		assert(!names.includes("smoke-dir-A"), `the old folder is still listed after the move: ${names.join(", ")}`);
 		const inner = (await vscode.workspace.fs.readDirectory(b)).map(([n]) => n);
 		assert(inner.includes("inside.txt"), `the moved folder lost its contents: ${inner.join(", ")}`);
+	});
+
+	await check("an overwrite move with a stale source is refused, and the source stays put", async () => {
+		// vscode deletes the destination itself before asking a provider without
+		// the atomic-rename capability to move (fileService.doMoveCopy), so the
+		// destination is usually gone before this code runs. What the provider
+		// still owns, and what this pins: a move the daemon would refuse must not
+		// move the source, and must arrive saying it was a conflict — the
+		// alternative is a rename that "just failed" with a stale file still
+		// sitting in front of the user.
+		const src = piduxUri(`${ROOT_URI_PATH}/ovsrc.txt`);
+		const dst = piduxUri(`${ROOT_URI_PATH}/ovdst.txt`);
+		const stamp = Date.now();
+		await daemon("/api/fs/write", { root: ROOT_ABS, path: "ovsrc.txt", text: `source ${stamp}\n` });
+		await daemon("/api/fs/write", { root: ROOT_ABS, path: "ovdst.txt", text: `destination ${stamp}\n` });
+		await vscode.workspace.fs.readFile(src); // cache the source's base…
+		// …then move it behind the provider's back, so that base is provably wrong.
+		const cur = await daemon(`/api/fs/stat?root=${encodeURIComponent(ROOT_ABS)}&path=ovsrc.txt`);
+		await daemon("/api/fs/write", {
+			root: ROOT_ABS, path: "ovsrc.txt", text: `source moved on ${stamp}\n`, sha256: cur.json.sha256,
+		});
+		let why: unknown;
+		try {
+			await vscode.workspace.fs.rename(src, dst, { overwrite: true });
+		} catch (err) {
+			why = err;
+		}
+		assert(why, "a move of a provably stale source was accepted — the compare-and-swap is not applied");
+		assert(/changed on the server|conflict|reload/i.test(String(why)),
+			`the refusal did not say it was a conflict: ${String(why).slice(0, 120)}`);
+		const srcStillThere = new TextDecoder().decode(await vscode.workspace.fs.readFile(src));
+		assert(srcStillThere === `source moved on ${stamp}\n`,
+			`the refused move moved the source: ${JSON.stringify(srcStillThere)}`);
+		return String(why).slice(0, 60);
 	});
 
 	await check("a remote file opens in the real editor", async () => {
@@ -362,6 +419,13 @@ export async function run(): Promise<number> {
 		assert(opens === 1, `expected exactly one didOpen for this run's document, saw ${opens} `
 			+ `(labels: ${labels.join(", ") || "none"}; a hub/lsp socket needs a WebSocket, this host has ${typeof (globalThis as any).WebSocket})`);
 		assert(labels.includes("uri:file"), `the server was handed a non-daemon URI (labels: ${labels.join(", ")})`);
+		// The exact document URI, not merely its scheme. A map that got the path
+		// wrong in BOTH directions — prefixing the root going in, stripping it
+		// coming out — round-trips against itself, so a scheme-only assertion
+		// stays green while every real server is handed a file that does not exist.
+		const wantDoc = `file://${ROOT_ABS}/${LANG_NAME}`;
+		const sawDoc = labels.find((l) => l.startsWith("doc:"))?.slice(4) ?? "";
+		assert(sawDoc === wantDoc, `the server was told the document lives at ${JSON.stringify(sawDoc)}, expected ${wantDoc}`);
 		// The one thing a wrong ensure cwd breaks, and the only place it is visible:
 		// a real server started anywhere but the exported root finds no project and
 		// answers nothing, forever, without an error.
@@ -382,6 +446,21 @@ export async function run(): Promise<number> {
 			.join("");
 		assert(text.includes("fakels hover: alpha"), `hover said ${JSON.stringify(text.slice(0, 80))}`);
 		return text.slice(0, 40);
+	});
+
+	await check("go to definition lands back on a pidux path the workbench can open", async () => {
+		// The other direction of the same map: the server names a file:// path and
+		// the client must hand the workbench the pidux:// path it came from. A map
+		// that strips the root on the way out lands the user on /smoke-lang-N.sh —
+		// a file that does not exist — and only this round trip says so.
+		const uri = piduxUri(LANG_REL);
+		const defs: vscode.Location[] = await vscode.commands.executeCommand(
+			"vscode.executeDefinitionProvider", uri, new vscode.Position(1, 6));
+		assert(Array.isArray(defs) && defs.length === 1,
+			`expected one definition location, got ${JSON.stringify((defs ?? []).map((d) => String(d?.uri)))}`);
+		assert(defs[0].uri.toString() === uri.toString(),
+			`definition landed on ${defs[0].uri.toString(true)}, expected ${uri.toString(true)}`);
+		return defs[0].uri.toString(true);
 	});
 
 	// ── inline completion ────────────────────────────────────────────────────

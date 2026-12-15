@@ -39,17 +39,23 @@ export function isMissingError(err: unknown): boolean {
 
 export interface ParsedUri {
   serverId: string;
+  /** The path after the authority, percent-decoded: an ABSOLUTE path on the
+   * server (§1). There is deliberately no second "relpath" field — the one that
+   * used to sit here held exactly this same string under a name that promised
+   * "relative to the root", and a reader that believed the name prefixed the
+   * root a second time and handed every language server a file that does not
+   * exist. The path relative to a root comes from splitUnderRoot. */
   root: string;
-  relpath: string;
 }
 
-// ─── URI <-> (serverId, root, relpath) translation ───────────────────────────
+// ─── URI <-> (serverId, absolute server-side path) translation ───────────────
 
 /**
  * Parse a pidux:// URI into components.
- * Format: pidux://<serverId>/<root...>
- * The entire path segment after the authority is the "root" (which doubles as
- * the relpath for single-root servers). Query and fragment are stripped.
+ * Format: pidux://<serverId>/<absolute server-side path>. Query and fragment
+ * are stripped; nothing else is interpreted (no `..` resolution — §1 makes the
+ * daemon the arbiter of a path, and a client that normalizes first is a client
+ * that can be talked out of its root).
  */
 export function parsePiduxUri(uri: string): ParsedUri {
   // Manual parse to avoid URL's normalization of .. and other surprises
@@ -89,7 +95,7 @@ export function parsePiduxUri(uri: string): ParsedUri {
     root = rawPath;
   }
 
-  return { serverId, root, relpath: root };
+  return { serverId, root };
 }
 
 /**
@@ -99,7 +105,13 @@ export function parsePiduxUri(uri: string): ParsedUri {
  */
 export function buildPiduxUri(serverId: string, root: string): string {
   if (!serverId) throw new Error("serverId required");
+  // One slash, not two. Composing "pidux://srv/" + an absolute path produced
+  // pidux://srv//abs, so the same file had two spellings in one process — the
+  // workbench's own uri and the one a language server's definition came back
+  // with — and vscode opened the second as a separate (empty) document. Both
+  // parse to the same server-side path; this is the one users see in a tab.
   const encoded = root
+    .replace(/^\/+/, "")
     .split("/")
     .map(encodeSegment)
     .join("/");
@@ -200,8 +212,12 @@ async function handleResponse(res: Response): Promise<any> {
   const body = await res.json().catch(() => ({} as any));
   if (res.ok) return body;
   if (res.status === 409) {
+    // The conflict body is {error, sha256, mtime} — writeConflict is the only
+    // thing that produces it. A `hash` alias used to be accepted here for a
+    // field no daemon has ever sent, which is how a renamed field would end up
+    // silently saving with an empty base instead of failing loudly.
     throw new ConflictError(
-      (body as any).sha256 ?? (body as any).hash ?? "",
+      (body as any).sha256 ?? "",
       (body as any).mtime ?? "",
     );
   }
@@ -285,6 +301,26 @@ export async function rm(
   await handleResponse(res);
 }
 
+/**
+ * Delete a path if it is there. `rm` on a path that is already gone is an error
+ * for the caller of rm() — a delete that quietly succeeds would hide a wrong
+ * path — but not for "make sure the destination is not there" before a move:
+ * vscode's own fileService deletes the target of an overwrite rename before it
+ * ever calls the provider, so the provider's own sweep usually races its own
+ * work, and treating that as a failure made every overwrite rename error out on
+ * a healthy daemon.
+ */
+export async function ensureGone(
+  fetch: FetchFn, baseUrl: string, token: string,
+  root: string, path: string,
+): Promise<void> {
+  try {
+    await rm(fetch, baseUrl, token, root, path, false);
+  } catch (err) {
+    if (!isMissingError(err)) throw err;
+  }
+}
+
 export async function rename(
   fetch: FetchFn, baseUrl: string, token: string,
   root: string, from: string, to: string, sha256?: string,
@@ -346,4 +382,46 @@ export async function search(
   const url = makeUrl(baseUrl, "/api/fs/search", params);
   const res = await fetch(url, { headers: authHeaders(token) });
   return handleResponse(res);
+}
+
+/**
+ * The pidux:// <-> file:// translation a language server's URIs go through.
+ *
+ * It lives here rather than beside its only caller because the caller is
+ * vscode-bound and this is not: the whole contract is string arithmetic, and a
+ * version of it that prefixed `cwd` to the path (and stripped it on the way
+ * back) round-tripped against itself perfectly — every fixture stayed green
+ * while tsserver was handed /repo/repo/home/me/repo/x.ts forever.
+ *
+ * `cwd` is one of the daemon's exported roots (§1), the same value passed to
+ * /api/lsp/ensure. A pidux:// path is already absolute on that machine, so this
+ * is a scheme swap plus a containment test — the containment test is what stops
+ * /repo claiming /repo-evil.
+ */
+export function makeLspUriMap(
+  serverId: string,
+  cwd: string,
+): { toFile(piduxUri: string): string | undefined; toPidux(fileUri: string): string | undefined } {
+  const root = cwd.replace(/\/+$/, "");
+  const inRoot = (abs: string) => abs === root || abs.startsWith(root + "/");
+  // parsePiduxUri hands back whatever followed the authority's slash, so
+  // pidux://srv1/home/me/x gives "home/me/x" while buildPiduxUri's own output
+  // (pidux://srv1//home/me/x) gives "/home/me/x". Both name the same file on the
+  // server; a server only understands the absolute spelling.
+  const toAbs = (r: string) => (r.startsWith("/") ? r : `/${r}`);
+  return {
+    toFile(piduxUri: string): string | undefined {
+      const p = parsePiduxUri(piduxUri);
+      if (p.serverId !== serverId) return undefined;
+      const abs = toAbs(p.root);
+      if (!inRoot(abs)) return undefined;
+      return "file://" + abs.split("/").map(encodeURIComponent).join("/");
+    },
+    toPidux(fileUri: string): string | undefined {
+      if (!fileUri.startsWith("file://")) return undefined;
+      const abs = decodeURIComponent(fileUri.slice("file://".length));
+      if (!inRoot(abs)) return undefined;
+      return buildPiduxUri(serverId, abs);
+    },
+  };
 }

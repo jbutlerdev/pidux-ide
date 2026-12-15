@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   parsePiduxUri,
   buildPiduxUri,
+  makeLspUriMap,
   splitUnderRoot,
   ConflictError,
   PermissionError,
@@ -15,43 +16,45 @@ import {
 // --- URI translation round-trip table (>=12 cases) ---
 
 describe("URI translation round-trip", () => {
-  const cases: Array<[string, string, string, string]> = [
-    // [uri_string, expected_serverId, expected_root, expected_relpath]
-    // root/relpath are the *decoded* path that gets sent to the API.
-    ["pidux://srv1/src/a.ts", "srv1", "src/a.ts", "src/a.ts"],
-    ["pidux://srv1/", "srv1", "", ""],
-    ["pidux://srv1//", "srv1", "", ""],  // trailing slash normalized
-    ["pidux://srv1/a/b/c.txt", "srv1", "a/b/c.txt", "a/b/c.txt"],
+  const cases: Array<[string, string, string]> = [
+    // [uri_string, expected_serverId, expected_root] — root is the decoded path
+    // as sent to the API. There is no relpath column: parsePiduxUri has no
+    // relpath, because the one it used to have held this same string under a
+    // name that promised otherwise, and the code that believed it doubled the
+    // root in every file:// URI it sent to a language server.
+    ["pidux://srv1/src/a.ts", "srv1", "src/a.ts"],
+    ["pidux://srv1/", "srv1", ""],
+    ["pidux://srv1//", "srv1", ""],  // trailing slash normalized
+    ["pidux://srv1/a/b/c.txt", "srv1", "a/b/c.txt"],
     // spaces — %20 decodes to space
-    ["pidux://srv1/my%20dir/file.ts", "srv1", "my dir/file.ts", "my dir/file.ts"],
+    ["pidux://srv1/my%20dir/file.ts", "srv1", "my dir/file.ts"],
     // unicode (raw utf8 in the URI)
-    ["pidux://srv1/\u00e9\u00e8/caf\u00e9.ts", "srv1", "\u00e9\u00e8/caf\u00e9.ts", "\u00e9\u00e8/caf\u00e9.ts"],
+    ["pidux://srv1/\u00e9\u00e8/caf\u00e9.ts", "srv1", "\u00e9\u00e8/caf\u00e9.ts"],
     // %2F in a URI is semantically equivalent to "/" (RFC 3986)
-    ["pidux://srv1/a%2Fb/c", "srv1", "a/b/c", "a/b/c"],
+    ["pidux://srv1/a%2Fb/c", "srv1", "a/b/c"],
     // .. (passed through; server rejects, client does not sanitize)
-    ["pidux://srv1/../etc/passwd", "srv1", "../etc/passwd", "../etc/passwd"],
+    ["pidux://srv1/../etc/passwd", "srv1", "../etc/passwd"],
     // dot segments (passed through)
-    ["pidux://srv1/./a/./b", "srv1", "./a/./b", "./a/./b"],
+    ["pidux://srv1/./a/./b", "srv1", "./a/./b"],
     // trailing slash
-    ["pidux://srv1/dir/", "srv1", "dir/", "dir/"],
+    ["pidux://srv1/dir/", "srv1", "dir/"],
     // leading double-slash preserved (empty first segment = absolute-like)
-    ["pidux://srv1//a", "srv1", "/a", "/a"],
+    ["pidux://srv1//a", "srv1", "/a"],
     // double-slash in the middle
-    ["pidux://srv1/a//b", "srv1", "a//b", "a//b"],
+    ["pidux://srv1/a//b", "srv1", "a//b"],
     // windows separator (passed through raw — not silently converted)
-    ["pidux://srv1/a\\b\\c.ts", "srv1", "a\\b\\c.ts", "a\\b\\c.ts"],
+    ["pidux://srv1/a\\b\\c.ts", "srv1", "a\\b\\c.ts"],
     // query string — stripped
-    ["pidux://srv1/file.ts?foo=bar", "srv1", "file.ts", "file.ts"],
+    ["pidux://srv1/file.ts?foo=bar", "srv1", "file.ts"],
     // fragment — stripped
-    ["pidux://srv1/file.ts#section", "srv1", "file.ts", "file.ts"],
+    ["pidux://srv1/file.ts#section", "srv1", "file.ts"],
   ];
 
-  for (const [uri, serverId, root, relpath] of cases) {
+  for (const [uri, serverId, root] of cases) {
     it(`parse(${JSON.stringify(uri)})`, () => {
       const parsed = parsePiduxUri(uri);
       assert.equal(parsed.serverId, serverId);
       assert.equal(parsed.root, root);
-      assert.equal(parsed.relpath, relpath);
     });
   }
 
@@ -62,6 +65,10 @@ describe("URI translation round-trip", () => {
       if (uri.includes("%2F")) continue;
       // skip the normalized double-slash (pidux://srv1// ≡ pidux://srv1/)
       if (uri === "pidux://srv1//") continue;
+      // …and the leading-slash spelling: buildPiduxUri emits the canonical
+      // single-slash form, so it does not reproduce this input verbatim. The
+      // test below pins what it does emit and that both parse the same.
+      if (uri === "pidux://srv1//a") continue;
       const built = buildPiduxUri(serverId, root);
       assert.equal(built, uri, `round-trip failed for ${uri}`);
     }
@@ -116,6 +123,23 @@ describe("rename", () => {
     await rename(fetch as any, "http://h", "t", "/r", "src", "src2", undefined, true);
     const body = JSON.parse(calls.at(-1)!.opts.body);
     assert.equal("sha256" in body, false, `empty sha would mean "skip the CAS": ${calls.at(-1)!.opts.body}`);
+  });
+
+  it("ensureGone swallows a path that is already gone but not a refusal", async () => {
+    // The destination of an overwrite rename is usually deleted by vscode before
+    // the provider is asked to move, so a 404 here must not fail the rename —
+    // while a 403 must, or a move silently proceeds with the file still there.
+    const { ensureGone } = await import("./remoteFsProvider.ts");
+    const codes: number[] = [];
+    const fetchFor = (status: number) => async (url: string, opts: any) => {
+      codes.push(status);
+      return { ok: status < 400, status, statusText: "Not Found",
+        json: async () => (status === 404 ? { error: "lstat /r/x: no such file or directory" } : {}),
+        text: async () => "" } as any;
+    };
+    await ensureGone(fetchFor(404) as any, "http://h", "t", "/r", "gone.txt");
+    assert.equal(codes.length, 1);
+    await assert.rejects(() => ensureGone(fetchFor(403) as any, "http://h", "t", "/r", "mine.txt"), /403|forbidden/i);
   });
 
   it("passes the source hash through for a file", async () => {
@@ -356,5 +380,77 @@ describe("isMissingError — which refusals mean 'not there'", () => {
     const { ConflictError } = await import("./types.ts");
     const { isMissingError } = await import("./remoteFsProvider.ts");
     assert.equal(isMissingError(new ConflictError("source does not exist", "abc", "now")), false);
+  });
+});
+
+// --- the language-server URI map ------------------------------------------------
+// Every fixture in the tree keyed on the URI string, so a map that prefixed the
+// root on the way in and stripped it on the way out passed them all while real
+// servers were handed documents that do not exist. These are the assertions that
+// would have failed then.
+
+describe("makeLspUriMap — pidux:// <-> file:// for a language server", () => {
+  const ROOT = "/home/me/repo";
+  const m = () => makeLspUriMap("srv1", ROOT);
+
+  it("maps a pidux document to the daemon's absolute path, once", () => {
+    assert.equal(
+      m().toFile("pidux://srv1/home/me/repo/src/app.ts"),
+      "file:///home/me/repo/src/app.ts",
+    );
+  });
+
+  it("maps a file the server names back to the same pidux path", () => {
+    // "go to definition" in another file: strip nothing, this is a whole path.
+    assert.equal(
+      m().toPidux("file:///home/me/repo/src/other.ts"),
+      buildPiduxUri("srv1", "/home/me/repo/src/other.ts"),
+    );
+  });
+
+  it("round-trips a sibling file to itself, not to a shorter path", () => {
+    const uri = buildPiduxUri("srv1", "/home/me/repo/a/b/c.ts");
+    const back = m().toPidux(m().toFile(uri)!);
+    assert.equal(back, uri, "a map that strips the root sends the user to /a/b/c.ts");
+  });
+
+  it("accepts both spellings of the same document", () => {
+    // buildPiduxUri emits pidux://srv1//abs (authority + absolute path) while
+    // hand-written and workbench URIs arrive as pidux://srv1/abs. The server
+    // only understands one of them, so the map must recognise both.
+    assert.equal(m().toFile("pidux://srv1//home/me/repo/x.ts"), "file:///home/me/repo/x.ts");
+    assert.equal(m().toFile("pidux://srv1/home/me/repo/x.ts"), "file:///home/me/repo/x.ts");
+  });
+
+  it("refuses another server's document and a path outside the root", () => {
+    assert.equal(m().toFile("pidux://srv2/home/me/repo/x.ts"), undefined);
+    assert.equal(m().toFile("pidux://srv1/other/place/x.ts"), undefined);
+    assert.equal(m().toPidux("file:///etc/passwd"), undefined);
+    assert.equal(m().toPidux("vscode-file:///home/me/repo/x.ts"), undefined);
+  });
+
+  it("does not let /home/me/repo claim /home/me/repo-evil", () => {
+    // The same segment-boundary rule splitUnderRoot enforces, on this side too.
+    assert.equal(m().toFile("pidux://srv1/home/me/repo-evil/x.ts"), undefined);
+    assert.equal(m().toPidux("file:///home/me/repo-evil/x.ts"), undefined);
+    assert.ok(m().toFile("pidux://srv1/home/me/repo/x.ts"));
+  });
+
+  it("accepts the root itself, and a trailing-slash cwd means the same thing", () => {
+    assert.equal(m().toPidux("file:///home/me/repo"), buildPiduxUri("srv1", "/home/me/repo"));
+    assert.equal(makeLspUriMap("srv1", ROOT + "/").toFile("pidux://srv1/home/me/repo/x.ts"),
+      "file:///home/me/repo/x.ts");
+  });
+
+  it("gives one document one uri, whichever spelling came in", () => {
+    // Two URIs for one file is not a cosmetic problem: the workbench opens the
+    // second as a separate, empty buffer, and a definition coming back from a
+    // language server as pidux://srv//abs would not match the pidux://srv/abs
+    // the user had open. buildPiduxUri emits the canonical single-slash form;
+    // both spellings still resolve to the same server-side file.
+    const built = buildPiduxUri("srv1", "/home/me/repo/src/a.ts");
+    assert.equal(built, "pidux://srv1/home/me/repo/src/a.ts");
+    assert.equal(m().toFile("pidux://srv1//home/me/repo/src/a.ts"), m().toFile(built));
+    assert.equal(m().toFile(built), "file:///home/me/repo/src/a.ts");
   });
 });

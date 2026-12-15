@@ -259,4 +259,22 @@ export class FimProvider {
       }, this.debounceMs);
     });
   }
+
+  /**
+   * Give up on whatever is in flight, resolving every waiting caller with "" —
+   * the contract §3 states twice: a cancelled completion returns NOTHING.
+   *
+   * vscode's own cancellation token reaches this: without it, Escape only made
+   * the caller ignore the answer, while the request kept streaming and the model
+   * kept generating (and billing) for text nobody would ever insert.
+   */
+  cancel(): void {
+    if (this.pendingTimer) {
+      clearTimeout(this.pendingTimer);
+      this.pendingTimer = null;
+      for (const r of this.pendingResolvers.splice(0)) r.resolve("");
+    }
+    this.currentAbort?.abort();
+    this.currentAbort = null;
+  }
 }

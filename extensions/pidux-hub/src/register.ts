@@ -128,6 +128,14 @@ export function activate(context: vscode.ExtensionContext): void {
     fetch: fetchImpl,
     settings: () => readFim(cfg()),
     readFile: async (piduxUri: string) => {
+      // From the buffer when the window already holds the file. Every sibling the
+      // provider asks for is an open document by construction, and the current
+      // file is too, so this path is what makes "free context, no extra round
+      // trip" actually true — going through workspace.fs made one debounced burst
+      // up to six HTTP reads, and it described the file as the daemon has it
+      // rather than as the user is looking at it.
+      const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === piduxUri);
+      if (open) return open.getText();
       const bytes = await vscode.workspace.fs.readFile(vscode.Uri.parse(piduxUri));
       return new TextDecoder().decode(bytes);
     },

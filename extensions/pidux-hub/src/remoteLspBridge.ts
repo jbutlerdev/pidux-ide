@@ -19,7 +19,6 @@ const URI_FIELDS = new Set([
   "uri",
   "targetUri",
   "targetSelectionUri",
-  "originSelectionRange", // not a uri per se, but its children have uri
 ]);
 
 // Fields that contain a nested object with a `uri` field inside them
@@ -157,14 +156,10 @@ export async function ensureAndAttach(
   const wsHost = base.replace(/^https?:\/\//, "");
   const wsUrl = `${wsProto}//${wsHost}/api/lsp/${lsp_id}?token=${encodeURIComponent(opts.token)}`;
 
-  const protocols: string[] = [];
-  if (opts.cfAccessClientId) {
-    // CF Access via Sec-WebSocket-Protocol subprotocol hack (some deployments)
-    // shortcut: real CF Access needs a cookie; this is the header path for
-    // self-hosted cloudflared. Upgrade when we switch to Access tokens.
-  }
-
-  const ws = new opts.WebSocketCtor(wsUrl, protocols.length ? protocols : undefined);
+  const ws = new opts.WebSocketCtor(wsUrl);
+  // No subprotocol negotiation. shortcut: real Cloudflare Access needs a cookie
+  // or a ticket; cfAccessClientId/Secret are sent as headers on the REST call
+  // only. Upgrade this when the IDE really sits behind Access, not before.
 
   return new Promise<LspSession>((resolve, reject) => {
     const drop = () => {
@@ -183,6 +178,10 @@ export async function ensureAndAttach(
       reject(new Error(why));
     };
     const timer = setTimeout(() => fail("LSP WS connect timeout"), 10_000);
+    // A socket that is closed before it ever opened fires neither onopen nor
+    // onerror on every engine, and without this the caller waited the full 10 s
+    // for a timeout that had nothing to wait for.
+    ws.onclose = () => fail("LSP WS closed before it opened");
     ws.onopen = () => {
       if (settled) { drop(); return; } // timed out/errored already; do not hand back a dead session
       settled = true;

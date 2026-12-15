@@ -19,11 +19,18 @@ import {
 	readFile as fsReadFile,
 	readdir as fsReaddir,
 	rename as fsRename,
+	ensureGone,
 	rm as fsRm,
 	stat as fsStat,
 	isMissingError,
 	writeFile as fsWriteFile,
 } from "./remoteFsProvider.js";
+
+/** One `/api/fs/watch` socket and everyone listening to it (see watch()). */
+interface WatchGroup {
+	ws: WatchSocket;
+	listeners: Set<(raw: string) => void>;
+}
 
 /** The slice of WebSocket the watch uses, so tests can hand in a fake. */
 export interface WatchSocket {
@@ -161,6 +168,14 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 	 * files, but only because we made it).
 	 */
 	private readonly shaCache = new Map<string, string>();
+	/**
+	 * Files a save was refused on because the server had moved on. They stay here
+	 * until something is read from them again, which is what makes the second Save
+	 * fail instead of taking the server's current sha as its base.
+	 */
+	private readonly conflicted = new Set<string>();
+	/** Live-change sockets, shared per (server, root) — see watch(). */
+	private readonly watchGroups = new Map<string, WatchGroup>();
 	private readonly dec = new TextDecoder("utf-8", { fatal: true });
 	private readonly enc = new TextEncoder();
 
@@ -198,7 +213,11 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 		const { srv, root, relpath } = await this.server(uri);
 		try {
 			const e = await fsStat(this.deps.fetch, srv.baseUrl, srv.token, root, relpath);
-			if (e.sha256) this.shaCache.set(uri.toString(), e.sha256);
+			// Deliberately NOT this.shaCache.set(...): stat is metadata, and vscode
+			// calls it on its own — explorer refresh, focus change, its dirty-check.
+			// A cache filled here holds "whatever the server has now", not "the bytes
+			// this buffer was loaded from", and a save that sends the former passes
+			// the compare-and-swap while overwriting somebody else's edit.
 			return {
 				type: toFileType(e),
 				// The daemon reports mtime only; ctime is not something fsnotify
@@ -216,11 +235,10 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 		const { srv, root, relpath } = await this.server(uri);
 		try {
 			const entries = await fsReaddir(this.deps.fetch, srv.baseUrl, srv.token, root, relpath, true);
-			for (const e of entries) {
-				if (e.sha256) {
-					this.shaCache.set(this.childUri(uri, e.name).toString(), e.sha256);
-				}
-			}
+			// No shaCache.fill here either (see stat): a listing is the server's
+			// present state, and saving against it is exactly how a refused save
+			// becomes a silent overwrite. The cost is one stat on a save that was
+			// never preceded by a read in this window.
 			return entries.map((e) => [e.name, toFileType(e)]);
 		} catch (err) {
 			throw toFsError(err, uri);
@@ -232,6 +250,9 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 		try {
 			const body = await fsReadFile(this.deps.fetch, srv.baseUrl, srv.token, root, relpath);
 			this.shaCache.set(uri.toString(), body.sha256);
+			// Whoever asked now holds the server's own bytes, so a refusal recorded
+			// against an older buffer no longer applies.
+			this.conflicted.delete(uri.toString());
 			return this.enc.encode(body.text);
 		} catch (err) {
 			throw toFsError(err, uri);
@@ -257,6 +278,15 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 
 		// vscode's two flags decide whether the file must/may/must-not exist.
 		const mustBeNew = options.create && !options.overwrite;
+		const key = uri.toString();
+		if (this.conflicted.has(key)) {
+			// See the ConflictError branch below: this buffer is known to be stale,
+			// and nothing has been read since. Saving now would carry a base we did
+			// not load these bytes from.
+			throw vscode.FileSystemError.Unavailable(
+				`pidux: ${uri.toString(true)} changed on the server and this buffer is still the old one; reload (File: Revert) before saving`,
+			);
+		}
 		let base: string | undefined;
 		try {
 			if (!mustBeNew) {
@@ -282,9 +312,21 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 				sha256: base,
 				mkdir: true,
 			});
-			this.shaCache.set(uri.toString(), res.sha256);
+			this.shaCache.set(key, res.sha256);
+			this.conflicted.delete(key);
 		} catch (err) {
-			this.shaCache.delete(uri.toString());
+			if (err instanceof ConflictError) {
+				// The base we just sent is provably not what the server holds. Drop it
+				// and remember the refusal: with only the delete, the NEXT Save — no
+				// read in between, and vscode's own stat refilling a metadata-derived
+				// cache — would take the winner's sha, pass the CAS, and quietly
+				// replace the file the first save was refused from overwriting. That is
+				// the whole point of §1's CAS being on the bytes the client read.
+				this.shaCache.delete(key);
+				this.conflicted.add(key);
+			}
+			// Any other failure (network, unreachable) leaves the cached base alone:
+			// retrying must carry the same base, not go looking for a newer one.
 			throw toFsError(err, uri);
 		}
 	}
@@ -331,16 +373,49 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 				const e = await fsStat(this.deps.fetch, from.srv.baseUrl, from.srv.token, from.root, from.relpath);
 				base = e.sha256;
 				notARegularFile = e.type !== "file";
+			} else {
+				// The cache only ever holds a regular file's hash (directories carry
+				// none), so a hit means "this is a file, checked under CAS".
+				notARegularFile = false;
 			}
-			if (options.overwrite) {
-				// The daemon never replaces a destination (O_EXCL) — by design, so
-				// a stale tree cannot clobber someone else's file. The user has
-				// been asked "overwrite?" and said yes, so honour that intent as
-				// an explicit remove-then-move rather than failing.
-				await fsRm(this.deps.fetch, to.srv.baseUrl, to.srv.token, to.root, to.relpath, true);
+			// Who deletes the destination, and what the compare-and-swap can still
+			// buy. vscode's fileService (doMoveCopy) deletes the target itself —
+			// recursively — for a provider without the atomic-rename capability,
+			// which is any provider whose daemon has no replace primitive (§1's
+			// rename is O_EXCL on purpose). By the time this method is called with
+			// overwrite, the destination is therefore usually gone already, and a
+			// second delete must not turn that into a failed move: ensureGone is
+			// idempotent. What the source check below still buys is that a move the
+			// daemon WOULD refuse is refused here, with the server's hash in the
+			// message, instead of the source sitting untouched while the user is
+			// told the rename "failed" for reasons nobody can see.
+			//
+			// shortcut: no daemon-side atomic replace means this sequence
+			// (check, delete, move) is not atomic; a concurrent writer can still
+			// land in the window. Upgrading needs /api/fs/rename to take the base
+			// and replace in one call — a protocol change, not client cleverness.
+			if (options.overwrite && !notARegularFile) {
+				const now = await fsStat(this.deps.fetch, from.srv.baseUrl, from.srv.token, from.root, from.relpath);
+				if (now.sha256 !== base) {
+					throw new ConflictError(now.sha256 ?? "", now.mtime ?? "");
+				}
+				await ensureGone(this.deps.fetch, to.srv.baseUrl, to.srv.token, to.root, to.relpath);
 				this.forgetTree(newUri);
 			}
-			await fsRename(this.deps.fetch, from.srv.baseUrl, from.srv.token, from.root, from.relpath, to.relpath, base, notARegularFile);
+			try {
+				await fsRename(this.deps.fetch, from.srv.baseUrl, from.srv.token, from.root, from.relpath, to.relpath, base, notARegularFile);
+			} catch (err) {
+				const why = err instanceof Error ? err.message : String(err);
+				// A destination that appeared between the remove above and this call,
+				// or an overwrite of a directory (never removed above, because a
+				// recursive delete on a "yes" would be a data loss of its own).
+				if (!options.overwrite || !/exist/i.test(why) || err instanceof ConflictError) {
+					throw err;
+				}
+				await ensureGone(this.deps.fetch, to.srv.baseUrl, to.srv.token, to.root, to.relpath);
+				this.forgetTree(newUri);
+				await fsRename(this.deps.fetch, from.srv.baseUrl, from.srv.token, from.root, from.relpath, to.relpath, base, notARegularFile);
+			}
 			this.shaCache.delete(oldUri.toString());
 		} catch (err) {
 			throw toFsError(err, newUri);
@@ -348,8 +423,11 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 	}
 
 	/**
-	 * One websocket per root: `/api/fs/watch?root=` watches the whole root
-	 * (the daemon walks it and hands fsnotify to the whole tree). Frames are
+	 * One websocket per (server, root), shared by every watch() call underneath
+	 * it. `/api/fs/watch?root=` watches the whole root — the daemon walks it and
+	 * hands fsnotify to the entire tree — and vscode calls watch() once per
+	 * watched parent, so twenty open editors used to mean twenty sockets and
+	 * twenty recursive walks of the same tree. Frames are
 	 * `{type:"fs_event", root, events:[{op,path}]}`.
 	 *
 	 * shortcut: no Cloudflare Access headers — a WebSocket cannot set them, the
@@ -360,7 +438,8 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 		// watch() is synchronous by contract and the root lookup is not: start
 		// the lookup and open the socket when it lands. A watch that begins a
 		// round trip late is fine; blocking the caller is not available.
-		let socket: WatchSocket | undefined;
+		let groupKey: string | undefined;
+		let listener: ((raw: string) => void) | undefined;
 		let disposed = false;
 		void this.server(uri).then(({ srv, root }) => {
 			if (disposed) return;
@@ -369,25 +448,47 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 			// No WebSocket in this host: no live events, but reads and writes
 			// still work. Refusing to watch must never make the fs unusable.
 			if (typeof Ctor !== "function") return;
-			const wsUrl = `${srv.baseUrl.replace(/^http/, "ws")}/api/fs/watch?root=${encodeURIComponent(root)}&token=${encodeURIComponent(srv.token)}`;
-			const ws = new Ctor(wsUrl);
-			socket = ws;
-			ws.onmessage = (ev) => this.emitFsEvent(root, uri, ev.data);
-			// No reconnect here: the explorer refreshes on demand, and the hub
-			// socket owns reconnection for everything that needs to be live. But a
-			// socket that died (403 after the root went away, a daemon without the
-			// route, Access in front of it) has to be SAID, because the only thing
-			// it takes away is "someone else edited this file" — a silent absence
-			// nobody can distinguish from a daemon that saw nothing.
-			ws.onclose = () => {
-				if (disposed) return; // our own dispose() closed it
-				this.deps.onError?.(`pidux: live change notifications for ${root} stopped`);
-			};
-			ws.onerror = () => { /* onclose follows */ };
+			groupKey = `${srv.id}|${root}`;
+			let group = this.watchGroups.get(groupKey);
+			if (!group) {
+				const wsUrl = `${srv.baseUrl.replace(/^http/, "ws")}/api/fs/watch?root=${encodeURIComponent(root)}&token=${encodeURIComponent(srv.token)}`;
+				const ws = new Ctor(wsUrl);
+				const created: WatchGroup = { ws, listeners: new Set() };
+				group = created;
+				this.watchGroups.set(groupKey, created);
+				ws.onmessage = (ev) => {
+					for (const l of [...created.listeners]) l(ev.data);
+				};
+				// No reconnect here: the explorer refreshes on demand, and the hub
+				// socket owns reconnection for everything that needs to be live. But a
+				// socket that died (403 after the root went away, a daemon without the
+				// route, Access in front of it) has to be SAID, because the only thing
+				// it takes away is "someone else edited this file" — a silent absence
+				// nobody can distinguish from a daemon that saw nothing.
+				ws.onclose = () => {
+					if (this.watchGroups.get(groupKey!) !== created) return; // closed by us
+					this.watchGroups.delete(groupKey!);
+					if (created.listeners.size > 0) {
+						this.deps.onError?.(`pidux: live change notifications for ${root} stopped`);
+					}
+				};
+				ws.onerror = () => { /* onclose follows */ };
+			}
+			listener = (raw: string) => this.emitFsEvent(root, uri, raw);
+			group.listeners.add(listener);
 		}, () => { /* no roots reachable, nothing to watch */ });
 		return new vscode.Disposable(() => {
 			disposed = true;
-			try { socket?.close(); } catch { /* already gone */ }
+			if (groupKey === undefined || listener === undefined) return;
+			const group = this.watchGroups.get(groupKey);
+			if (!group) return;
+			group.listeners.delete(listener);
+			if (group.listeners.size === 0) {
+				// Drop the map entry BEFORE closing: onclose must not report a
+				// socket we retired ourselves as having stopped on its own.
+				this.watchGroups.delete(groupKey);
+				try { group.ws.close(); } catch { /* already gone */ }
+			}
 		});
 	}
 
@@ -417,10 +518,6 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 		if (changes.length) this.emitter.fire(changes);
 	}
 
-	private childUri(parent: vscode.Uri, name: string): vscode.Uri {
-		return vscode.Uri.joinPath(parent, name);
-	}
-
 	/**
 	 * A watch frame reports paths relative to the *root*, so rebuild the URI
 	 * from (root, path) rather than joining onto the watched uri — they are not
@@ -441,10 +538,17 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 		for (const key of this.shaCache.keys()) {
 			if (key === prefix || key.startsWith(prefix + "/")) this.shaCache.delete(key);
 		}
+		// A path that has been deleted or moved away is no longer a stale buffer
+		// the user must reload, and keeping the mark would block saving whatever
+		// takes its name.
+		for (const key of this.conflicted) {
+			if (key === prefix || key.startsWith(prefix + "/")) this.conflicted.delete(key);
+		}
 	}
 
 	dispose(): void {
 		this.emitter.dispose();
 		this.shaCache.clear();
+		this.conflicted.clear();
 	}
 }

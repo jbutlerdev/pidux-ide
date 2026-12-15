@@ -15,7 +15,7 @@
 import * as vscode from "vscode";
 import { ensureAndAttach, translateIncoming, translateOutgoing, type UriMap } from "./remoteLspBridge.js";
 import { LspChannel } from "./lspChannel.js";
-import { parsePiduxUri, splitUnderRoot } from "./remoteFsProvider.js";
+import { makeLspUriMap, parsePiduxUri, splitUnderRoot } from "./remoteFsProvider.js";
 import type { PiduxServerRef, ServerLookup } from "./vscodeFsProvider.js";
 
 export interface LspServerSpec {
@@ -60,24 +60,11 @@ class RemoteLanguageServer {
 	) {}
 
 	private get map(): UriMap {
-		const serverId = this.srv.id;
-		const cwd = this.cwd.replace(/\/+$/, "");
-		return {
-			toFile(piduxUri: string): string | undefined {
-				const p = parsePiduxUri(piduxUri);
-				if (p.serverId !== serverId) return undefined;
-				const rel = p.relpath.replace(/^\/+/, "");
-				const abs = rel ? `${cwd}/${rel}` : cwd;
-				return "file://" + abs.split("/").map(encodeURIComponent).join("/");
-			},
-			toPidux(fileUri: string): string | undefined {
-				if (!fileUri.startsWith("file://")) return undefined;
-				const abs = decodeURIComponent(fileUri.slice("file://".length));
-				if (abs !== cwd && !abs.startsWith(cwd + "/")) return undefined;
-				const rel = abs === cwd ? "" : abs.slice(cwd.length + 1);
-				return `pidux://${serverId}/${encodeURI(rel)}`;
-			},
-		};
+		// Lives in the vscode-free module so it can be tested: this translation is
+		// the LSP adapter's whole contract, and a version of it that joined `cwd`
+		// to a path that was already absolute was invisible to every fixture,
+		// because both directions were wrong in the same way.
+		return makeLspUriMap(this.srv.id, this.cwd);
 	}
 
 	/** Ensure the process (daemon side) and open one channel to it. */
@@ -176,14 +163,7 @@ class RemoteLanguageServer {
 			const ch = await this.connect();
 			if (this.openedDocuments.has(uri)) return;
 			this.openedDocuments.add(uri);
-			ch.notify("textDocument/didOpen", translateOutgoing({
-				textDocument: {
-					uri,
-					languageId: doc.languageId,
-					version: 1,
-					text: doc.getText(),
-				},
-			}, this.map));
+			this.announce(ch, doc);
 		} catch (err) {
 			this.deps.onError?.(`didOpen ${doc.uri.toString(true)}`, err);
 		}
@@ -191,9 +171,18 @@ class RemoteLanguageServer {
 
 	async didChange(doc: vscode.TextDocument): Promise<void> {
 		const uri = doc.uri.toString();
-		if (!this.openedDocuments.has(uri)) return this.didOpen(doc);
 		try {
+			// Ask the channel FIRST and only then whether this document is known to
+			// it: a reconnect clears the set, so a check made before connect() would
+			// let a didChange through to a server that never saw the didOpen — and
+			// nothing ever re-announces it, so navigation would answer from the bytes
+			// that were saved before the drop for the rest of the session.
 			const ch = await this.connect();
+			if (!this.openedDocuments.has(uri)) {
+				this.openedDocuments.add(uri);
+				this.announce(ch, doc);
+				return;
+			}
 			// Full-sync on save rather than incremental typing: the server only
 			// needs the saved bytes to answer navigation, and incremental ranges
 			// would have to be translated twice for no user-visible gain.
@@ -204,6 +193,18 @@ class RemoteLanguageServer {
 		} catch (err) {
 			this.deps.onError?.(`didChange ${doc.uri.toString(true)}`, err);
 		}
+	}
+
+	/** The didOpen body, shared so a reconnect cannot send a change nobody opened. */
+	private announce(ch: LspChannel, doc: vscode.TextDocument): void {
+		ch.notify("textDocument/didOpen", translateOutgoing({
+			textDocument: {
+				uri: doc.uri.toString(),
+				languageId: doc.languageId,
+				version: 1,
+				text: doc.getText(),
+			},
+		}, this.map));
 	}
 
 	async didClose(doc: vscode.TextDocument): Promise<void> {
