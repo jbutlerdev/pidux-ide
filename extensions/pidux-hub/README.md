@@ -33,6 +33,13 @@ host and no `pidux://` may enter it", debounce collapsing 20 keystrokes into
 one request, abort-on-newer-request, stop-token truncation, byte-budget
 context trimming. They are excluded from `tsconfig.json` so they never ship.
 
+An `Entry` with **no `sha256`** is not an oversight and does not mean "write
+without a conflict check": the daemon omits the hash for anything `read` would
+refuse (above the 1 MiB cap, or a dotfile), so such a path is not editable
+here and must not be written with an empty base. Contract §1 states this.
+Sensitive names (`.env`, private keys, `.ssh`, …) never appear in a listing at
+all, so the explorer cannot even offer them.
+
 ## Status — read this before you debug activation
 
 The **logic** is complete and tested. The **adapters are not**: `register.ts`
