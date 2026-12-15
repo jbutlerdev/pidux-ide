@@ -38,7 +38,12 @@ function ok(name: string, detail?: string): void {
 
 function fail(name: string, err: unknown): void {
 	failures++;
-	results.push(`${TAG} FAIL ${name} — ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`);
+	// The frame, not just the message: a check that says "UriError" from
+	// somewhere inside a provider tells you nothing about which call did it.
+	const where = err instanceof Error && err.stack
+		? ` @ ${err.stack.split("\n").slice(1, 9).filter((l) => !l.includes("/out/vs/base/common/uri")).join(" <- ").trim().slice(0, 200)}`
+		: "";
+	results.push(`${TAG} FAIL ${name} — ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}${where}`);
 }
 
 async function check(name: string, fn: () => Promise<string | void>): Promise<void> {
@@ -236,6 +241,41 @@ export async function run(): Promise<number> {
 			gone = true;
 		}
 		assert(gone, "the tree is still there after delete(recursive)");
+	});
+
+	await check("names that need encoding work: space, unicode, percent, hash, question mark", async () => {
+		// Nothing else in any suite has ever written a filename that is not
+		// [a-z0-9./-]. Three independent things have to agree on the encoding of
+		// one name: the query parameter the daemon is sent (encodeURIPath), the
+		// path parsed back out of a pidux:// URI, and the string the sha cache is
+		// keyed by — which the caller builds (vscode's own serializer) while the
+		// file watcher rebuilds it from (root, relpath) through encodeSegment. A
+		// mismatch does not merely look wrong: the second save below would find no
+		// cached base, go out on the create path, and be refused for clobbering a
+		// file the provider itself just wrote.
+		const stamp = Date.now();
+		const dir = `odd-${stamp}`;
+		const name = "sp ace/üñï—x/we%ird #1?.txt";
+		// ROOT_URI_PATH carries no leading slash (piduxUri() supplies it) and Uri.from
+		// demands one when an authority is present.
+		const made = (p: string) => vscode.Uri.from({ scheme: "pidux", authority: "test", path: `/${ROOT_URI_PATH}/${dir}/${p}` });
+		const file = made(name);
+		const text = `unicode ${stamp}\n`;
+		await vscode.workspace.fs.createDirectory(made("sp ace/üñï—x"));
+		await vscode.workspace.fs.writeFile(file, new TextEncoder().encode(text));
+		const back = new TextDecoder().decode(await vscode.workspace.fs.readFile(file));
+		assert(back === text, `the bytes that came back are not the bytes written: ${JSON.stringify(back)}`);
+		// Through the provider again: same URI, so this save must find the base the
+		// read cached under its toString(). Divergent encoders make this throw.
+		await vscode.workspace.fs.writeFile(file, new TextEncoder().encode(`edited ${stamp}\n`));
+		const listed = await vscode.workspace.fs.readDirectory(made("sp ace"));
+		assert(listed.some(([n]) => n === "üñï—x"), `the unicode directory is not listed: ${JSON.stringify(listed)}`);
+		const moved = made("sp ace/üñï—x/renamed %25 #2.txt");
+		await vscode.workspace.fs.rename(file, moved, { overwrite: false });
+		const movedBack = new TextDecoder().decode(await vscode.workspace.fs.readFile(moved));
+		assert(movedBack === `edited ${stamp}\n`, `the move changed the contents: ${JSON.stringify(movedBack)}`);
+		await vscode.workspace.fs.delete(made(dir), { recursive: true, useTrash: false });
+		return `wrote, saved, listed and moved ${JSON.stringify(name)}`;
 	});
 
 	await check("a save with a stale base is refused (the CAS is the provider's job)", async () => {

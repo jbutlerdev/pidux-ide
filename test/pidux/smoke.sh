@@ -27,14 +27,17 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+SMOKE=${SMOKE_DIR:-/tmp/pidux-smoke}
+
 # Electron leaves renderer processes behind when a run is cut short, and a
 # surviving main process turns the next launch into a no-op (the singleton
-# swallows the arguments). Anything from an earlier run goes first.
-pkill -9 -f code-oss 2>/dev/null
-pkill -9 -f "pidux-ide-fork/.build/electron" 2>/dev/null
+# swallows the arguments), so anything from an earlier run goes first. Scoped to
+# this run's --user-data-dir, which every one of its processes carries: matching
+# "code-oss" or ".build/electron" also matched whatever the developer had open
+# from the same tree, which is fine to do by hand and not fine to do from
+# scripts/integration.sh.
+pkill -9 -f "$SMOKE/data" 2>/dev/null
 sleep 2
-
-SMOKE=${SMOKE_DIR:-/tmp/pidux-smoke}
 rm -rf "$SMOKE"
 mkdir -p "$SMOKE/ext/pidux-hub" "$SMOKE/data/User" "$SMOKE/workspace"
 
