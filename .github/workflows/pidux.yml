@@ -45,12 +45,16 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 12.26.0 # package.json's packageManager
-      # kerberos (a root devDependency, pulled in for mongodb) has no prebuild
-      # for this node's ABI and its node-gyp build dies on the runner, which
-      # kills the job before it can say anything about this code. It is skipped
-      # per-package via pnpm.neverBuiltDependencies rather than with
-      # --ignore-scripts: the root postinstall (build/npm/postinstall.ts) is
-      # what installs build/'s dependencies, and skipping scripts wholesale
-      # makes the build fail on a missing 'minimatch' instead.
-      - run: pnpm install --frozen-lockfile
-      - run: npm run compile-client
+      # A full vscode install does not survive a stock runner: kerberos needs
+      # MIT Kerberos headers, native-keymap needs X11 headers, and
+      # @playwright/browser-chromium's postinstall downloads a browser from a
+      # CDN that answers 429 under GitHub's egress quota. None of that is a
+      # signal about this code, so dependency build scripts are skipped — but
+      # the repo's OWN postinstall must still run, because that script
+      # (build/npm/postinstall.ts) is what installs the `build/` folder's
+      # dependencies; without it the build dies on a missing `minimatch`.
+      # Checked from a clean tree: node_modules, build/node_modules and out/
+      # deleted, then these three commands in order, exit 0.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: npm run postinstall
+- run: npm run compile-client
