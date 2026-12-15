@@ -45,5 +45,12 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 12.26.0 # package.json's packageManager
-      - run: pnpm install --frozen-lockfile
+      # --ignore-scripts: kerberos (a transitive mongodb dep) has no prebuild
+      # for this node's ABI and its node-gyp build fails on the runner. Nothing
+      # the client compile needs depends on a lifecycle script — esbuild and
+      # @parcel/watcher ship prebuilt binaries as optional dependencies — and a
+      # build that dies in someone else's native module is not a signal about
+      # this code. Verified: rm -rf out && compile-client is clean after an
+      # --ignore-scripts install.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: npm run compile-client
