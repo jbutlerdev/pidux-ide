@@ -90,6 +90,40 @@ describe("URI translation round-trip", () => {
   });
 });
 
+describe("rename", () => {
+  const calls: any[] = [];
+  const fetch = async (url: string, opts: any) => {
+    calls.push({ url, opts });
+    return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => "" } as any;
+  };
+
+  it("refuses to move a file it cannot conflict-check", async () => {
+    const { rename } = await import("./remoteFsProvider.ts");
+    await assert.rejects(
+      () => rename(fetch as any, "http://h", "t", "/r", "a.ts", "b.ts"),
+      /without its sha256/,
+    );
+    await assert.rejects(
+      () => rename(fetch as any, "http://h", "t", "/r", "a.ts", "b.ts", ""),
+      /without its sha256/,
+    );
+    assert.equal(calls.length, 0, "the request must not go out at all");
+  });
+
+  it("sends no sha256 field for a directory (rather than an empty one)", async () => {
+    const { rename } = await import("./remoteFsProvider.ts");
+    await rename(fetch as any, "http://h", "t", "/r", "src", "src2", undefined, true);
+    const body = JSON.parse(calls.at(-1)!.opts.body);
+    assert.equal("sha256" in body, false, `empty sha would mean "skip the CAS": ${calls.at(-1)!.opts.body}`);
+  });
+
+  it("passes the source hash through for a file", async () => {
+    const { rename } = await import("./remoteFsProvider.ts");
+    await rename(fetch as any, "http://h", "t", "/r", "a.ts", "b.ts", "abc");
+    assert.equal(JSON.parse(calls.at(-1)!.opts.body).sha256, "abc");
+  });
+});
+
 // --- ConflictError / PermissionError ---
 
 describe("ConflictError", () => {

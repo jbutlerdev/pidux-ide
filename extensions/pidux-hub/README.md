@@ -38,7 +38,16 @@ without a conflict check": the daemon omits the hash for anything `read` would
 refuse (above the 1 MiB cap, or a dotfile), so such a path is not editable
 here and must not be written with an empty base. Contract §1 states this.
 Sensitive names (`.env`, private keys, `.ssh`, …) never appear in a listing at
-all, so the explorer cannot even offer them.
+all, so the explorer cannot even offer them. Moving a **file** requires its
+`sha256` — `rename()` refuses without it, and so does the daemon; pass the
+`isDirectory` flag for the case that genuinely has no hash.
+
+One known limit worth naming: REST calls send the Cloudflare Access service-token
+headers, `/ws` cannot — a browser/Electron `WebSocket` has no header path — so a
+daemon behind Access authenticates the API and leaves the socket at
+`"reconnecting"`. `hubManager.connect` carries the `shortcut:` comment; the fix
+is a ticket/subprotocol or cookie, and it is not needed until the IDE really
+sits behind Access.
 
 ## Status — read this before you debug activation
 

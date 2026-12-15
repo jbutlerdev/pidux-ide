@@ -3,20 +3,10 @@
  * Pure, vscode-free. Constructor-injected fetch/WebSocket/clock for testability.
  */
 
-export interface Server {
-  id: string;
-  name: string;
-  baseUrl: string;
-  token: string;
-  cfAccessClientId?: string;
-  cfAccessClientSecret?: string;
-}
-
-export interface HubEvent {
-  type: string;
-  session_id?: string;
-  data?: unknown;
-}
+// One home for the shared shapes is types.ts (§1–§4 wire types are declared
+// there once); re-exported so existing imports keep resolving.
+export type { Server, HubEvent } from "./types.ts";
+import type { Server, HubEvent } from "./types.ts";
 
 export type Subscriber = (event: HubEvent, serverId: string) => void;
 
@@ -65,6 +55,10 @@ export class HubManager {
   }
 
   start(): void {
+    // Idempotent. Without the guard, a second start() opened a SECOND socket
+    // per server, and the orphan's eventual onclose scheduled a reconnect —
+    // so sockets multiplied with every caller that thought it owned startup.
+    if (this.running) return;
     this.running = true;
     for (const srv of this.servers.values()) {
       this.connect(srv);
@@ -132,15 +126,25 @@ export class HubManager {
     const wsUrl = `${base}/ws?token=${encodeURIComponent(srv.token)}`;
 
     entry.state = "reconnecting";
+    // shortcut: no CF-Access headers on the socket. rest() sends them, but a
+    // browser/Electron WebSocket cannot set request headers, so a daemon
+    // behind Access *service tokens* authenticates REST and leaves /ws at
+    // "reconnecting". Upgrade needs a ticket/subprotocol path or a cookie —
+    // upgrade this when the IDE really sits behind Access, not before.
     const ws = new this.WebSocketCtor(wsUrl);
     entry.ws = ws;
 
     ws.onopen = () => {
       entry.state = "connected";
-      entry.backoffMs = this.baseBackoffMs;
+      // The backoff is NOT reset here: a daemon behind a load balancer that
+      // accepts the upgrade and then dies (crash loop) would otherwise pin
+      // reconnects at baseBackoffMs forever. It resets on the first frame,
+      // which is the first proof the server is actually alive.
     };
 
     ws.onmessage = (ev: { data: string }) => {
+      // First frame from the daemon: this connection earned a fresh backoff.
+      entry.backoffMs = this.baseBackoffMs;
       let frame: HubEvent;
       try {
         frame = JSON.parse(ev.data);
@@ -158,7 +162,9 @@ export class HubManager {
       if (!this.running) return;
       entry.ws = null;
       entry.state = "reconnecting";
-      const delay = entry.backoffMs;
+      // Jitter: a daemon restart drops every window of every user at once, and
+      // an unjittered backoff brings them all back on the same tick.
+      const delay = Math.round(entry.backoffMs * (0.5 + Math.random() * 0.5));
       entry.backoffMs = Math.min(entry.backoffMs * 2, MAX_BACKOFF_MS);
       entry.reconnectTimer = setTimeout(() => {
         this.connect(srv);

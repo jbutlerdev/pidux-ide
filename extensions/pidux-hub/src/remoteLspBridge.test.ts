@@ -249,3 +249,49 @@ describe("translateOutgoing — cross-server WorkspaceEdit", () => {
     assert.equal(changes[1].textDocument.uri, "file:///other/b.ts");
   });
 });
+
+// LSP's WorkspaceEdit has TWO shapes. `documentChanges` (covered above) puts
+// the uri in a value; `changes` puts the URIs in the OBJECT KEYS. The walker
+// only rewrote values, so a `fixAll`-style edit arrived with file:// keys that
+// the workbench resolved as *local* paths — and if the same absolute path
+// exists on the user's machine, the edit landed in an unrelated local file.
+describe("WorkspaceEdit.changes (uris are the keys)", () => {
+  const map = makeMap();
+
+  it("rewrites incoming changes-map keys file:// → pidux://", () => {
+    const msg = {
+      jsonrpc: "2.0",
+      id: 7,
+      method: "workspace/applyEdit",
+      params: {
+        edit: {
+          changes: {
+            "file:///workspace/src/a.ts": [{ range: { start: { line: 0, character: 0 } }, newText: "x" }],
+            "file:///other/b.ts": [{ range: { start: { line: 1, character: 2 } }, newText: "y" }],
+          },
+        },
+      },
+    };
+    const out: any = translateIncoming(msg, map);
+    const keys = Object.keys(out.params.edit.changes).sort();
+    assert.deepEqual(keys, ["pidux://srv1/src/a.ts", "pidux://srv2/b.ts"]);
+    // the edits themselves survive untouched
+    assert.equal(out.params.edit.changes["pidux://srv1/src/a.ts"][0].newText, "x");
+    assert.equal(out.params.edit.changes["pidux://srv2/b.ts"][0].range.start.character, 2);
+  });
+
+  it("rewrites outgoing changes-map keys pidux:// → file://", () => {
+    const msg = {
+      method: "workspace/executeCommand",
+      params: { edit: { changes: { "pidux://srv1/src/a.ts": [{ newText: "z" }] } } },
+    };
+    const out: any = translateOutgoing(msg, map);
+    assert.deepEqual(Object.keys(out.params.edit.changes), ["file:///workspace/src/a.ts"]);
+  });
+
+  it("leaves a non-uri keyed `changes` object alone", () => {
+    const msg = { params: { edit: { changes: { "not-a-uri": [1, 2], note: "keep" } } } };
+    const out: any = translateIncoming(msg, map);
+    assert.deepEqual(out.params.edit.changes, { "not-a-uri": [1, 2], note: "keep" });
+  });
+});

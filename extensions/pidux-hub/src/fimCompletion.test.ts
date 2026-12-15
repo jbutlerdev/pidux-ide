@@ -261,3 +261,32 @@ describe("FimProvider debounce", () => {
     assert.equal(r2, "result");
   });
 });
+
+// An aborted stream has two exits and they must agree: the fetch throwing
+// AbortError (→ "") and chunks already buffered when abort lands (the read
+// loop breaks and fell through to `return accumulated`, i.e. a partial
+// completion that is indistinguishable from a real one). A caller that does
+// not independently honour the token would insert text computed against a
+// prefix the user already extended.
+it("an aborted stream resolves to empty even when chunks were buffered", async () => {
+  const ac = new AbortController();
+  const fetch = async () => ({
+    ok: true,
+    body: {
+      [Symbol.asyncIterator]: async function* () {
+        const enc = new TextEncoder();
+        // one chunk lands BEFORE the abort and is accumulated; the next only
+        // becomes available after it. The loop breaks on the abort and used to
+        // fall through to `return accumulated` — handing back "ghost".
+        yield enc.encode("data: " + JSON.stringify({ choices: [{ text: "ghost" }] }) + "\n\n");
+        await new Promise((r) => setTimeout(r, 30));
+        yield enc.encode("data: " + JSON.stringify({ choices: [{ text: "more" }] }) + "\n\n");
+      },
+    },
+  });
+  setTimeout(() => ac.abort(), 5);
+  const result = await streamCompletion(fetch as any, "http://api/v1/completions", "tok", {
+    model: "m", prompt: "x", stop: [], signal: ac.signal,
+  });
+  assert.equal(result, "", "a cancelled request must not produce text");
+});

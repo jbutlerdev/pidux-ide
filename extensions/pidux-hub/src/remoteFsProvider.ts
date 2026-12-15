@@ -3,25 +3,12 @@
  * Pure, vscode-free. Tests import this directly.
  */
 
-export class ConflictError extends Error {
-  readonly serverSha256: string;
-  readonly serverMtime: string;
-  constructor(sha256: string, mtime: string) {
-    super("conflict: file changed on server");
-    this.name = "ConflictError";
-    this.serverSha256 = sha256;
-    this.serverMtime = mtime;
-  }
-}
-
-export class PermissionError extends Error {
-  readonly status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = "PermissionError";
-    this.status = status;
-  }
-}
+// Re-exported rather than re-declared. These are CLASSES, and until now this
+// file and types.ts each had their own copy with the same name — a caller that
+// imported ConflictError from types.ts would never catch what this file throws.
+// Structural typing forgives duplicated interfaces; it does not forgive `instanceof`.
+export { ConflictError, PermissionError } from "./types.ts";
+import { ConflictError, PermissionError } from "./types.ts";
 
 export interface ParsedUri {
   serverId: string;
@@ -210,13 +197,22 @@ export async function rm(
 
 export async function rename(
   fetch: FetchFn, baseUrl: string, token: string,
-  root: string, from: string, to: string, sha256: string,
+  root: string, from: string, to: string, sha256?: string,
+  isDirectory = false,
 ): Promise<void> {
+  // §1 makes rename a CAS on the source, and the daemon reads an absent/empty
+  // sha as "no check needed" for a regular file. Directories legitimately have
+  // no buffer to hash, hence the explicit flag — without it, an adapter
+  // holding a dot-prefixed FILE entry (which §1 lists unhashed) would make the
+  // same call a directory does and move a file nobody conflict-checked.
+  if (!isDirectory && !sha256) {
+    throw new PermissionError(`refusing to move ${from} without its sha256: the server would skip the conflict check`, 428);
+  }
   const url = makeUrl(baseUrl, "/api/fs/rename");
   const res = await fetch(url, {
     method: "POST",
     headers: authHeaders(token),
-    body: JSON.stringify({ root, from, to, sha256 }),
+    body: JSON.stringify({ root, from, to, ...(sha256 ? { sha256 } : {}) }),
   });
   await handleResponse(res);
 }

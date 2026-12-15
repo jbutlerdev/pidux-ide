@@ -57,7 +57,19 @@ function walkAndRewrite(obj: unknown, map: UriMap, direction: "out" | "in"): unk
 
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
-    if (URI_FIELDS.has(key) && isUriValue(value)) {
+    if (key === "changes" && value !== null && typeof value === "object" && !Array.isArray(value)) {
+      // WorkspaceEdit's OTHER shape: `changes` is a map whose KEYS are the
+      // uris ({"file:///abs/a.ts": [TextEdit…]}), which tsserver's fixAll
+      // code actions return. Rewriting values only left those keys as
+      // file://, and the workbench then resolved them against the *local*
+      // disk — an edit landing in an unrelated local file that happens to
+      // share the absolute path, or a phantom document the other way.
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        out[isUriValue(k) ? rewriteValue(k, map, direction) : k] = walkAndRewrite(v, map, direction);
+      }
+      result[key] = out;
+    } else if (URI_FIELDS.has(key) && isUriValue(value)) {
       result[key] = rewriteValue(value, map, direction);
     } else if (
       NESTED_URI_PARENTS.has(key) &&

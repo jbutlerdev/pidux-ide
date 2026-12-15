@@ -108,6 +108,30 @@ describe("HubManager", () => {
     mgr.stop();
   });
 
+  // start() twice used to open a second socket per server, and the orphan's
+  // onclose then scheduled a reconnect of its own — sockets multiplied.
+  it("start() is idempotent", async () => {
+    FakeWS.instances = [];
+    const mgr = new HubManager({
+      servers: [makeServer(), makeServer({ id: "srv2" })],
+      WebSocketCtor: FakeWS as any,
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" }) as any,
+      clock: () => 0,
+    });
+    mgr.start();
+    mgr.start();
+    mgr.start();
+    await tick();
+    assert.equal(FakeWS.instances.length, 2, "one socket per server, however many callers start it");
+    mgr.stop();
+    // and it works again after a full stop
+    FakeWS.instances = [];
+    mgr.start();
+    await tick();
+    assert.equal(FakeWS.instances.length, 2, "start() after stop() must reconnect");
+    mgr.stop();
+  });
+
   it("reconnects on close with backoff", async () => {
     const now = [0, 0, 2000, 2000, 5000];
     let i = 0;
@@ -153,7 +177,11 @@ describe("HubManager", () => {
     mgr.stop();
   });
 
-  it("WS upgrade includes CF Access headers when configured", async () => {
+  // Honest name for what this can prove today: the socket carries the token,
+  // and it carries NO CF headers — the constructor takes none, so a daemon
+  // behind Access service tokens authenticates REST and leaves /ws
+  // "reconnecting". See the shortcut comment in hubManager.connect().
+  it("WS upgrade carries the token and no CF Access headers (known limit)", async () => {
     FakeWS.instances = [];
     const mgr = new HubManager({
       servers: [makeServer({ id: "cf", cfAccessClientId: "myid", cfAccessClientSecret: "mysec" })],
@@ -163,10 +191,10 @@ describe("HubManager", () => {
     });
     mgr.start();
     await tick();
-    // The WS url should have token in query; CF headers would go in protocol/headers
-    // which FakeWS doesn't support, but the manager stores them for the caller
     const ws = FakeWS.instances[0];
-    assert.ok(ws.url.includes("token=tok123"));
+    assert.ok(ws.url.includes("token=tok123"), "the token rides the query string");
+    assert.equal((ws as any).headers, undefined, "no header path exists for the upgrade");
+    assert.equal((ws as any).protocols, undefined, "and no subprotocol ticket either");
     mgr.stop();
   });
 

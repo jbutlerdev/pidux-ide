@@ -150,6 +150,13 @@ export async function streamCompletion(
     }
   }
 
+  // Both abort exits must agree. The fetch throwing AbortError maps to "" in
+  // the caller, but chunks already buffered when the abort lands take the
+  // `break` above and used to fall through here as a PARTIAL completion — text
+  // computed against a prefix the user had already extended, carrying nothing
+  // that says "this was cancelled". A cancelled request produces nothing.
+  if (opts.signal?.aborted) return "";
+
   if (stopTokens.length) {
     for (const stop of stopTokens) {
       const idx = accumulated.indexOf(stop);
