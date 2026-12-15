@@ -278,5 +278,10 @@
   "optionalDependencies": {
     "windows-foreground-love": "0.6.1"
   },
-  "copilotRuntimeVersion": "1.0.126-4"
+  "copilotRuntimeVersion": "1.0.126-4",
+  "pnpm": {
+    "neverBuiltDependencies": [
+      "kerberos"
+    ]
+  }
 }

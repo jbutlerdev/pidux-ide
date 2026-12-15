@@ -45,12 +45,12 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 12.26.0 # package.json's packageManager
-      # --ignore-scripts: kerberos (a transitive mongodb dep) has no prebuild
-      # for this node's ABI and its node-gyp build fails on the runner. Nothing
-      # the client compile needs depends on a lifecycle script — esbuild and
-      # @parcel/watcher ship prebuilt binaries as optional dependencies — and a
-      # build that dies in someone else's native module is not a signal about
-      # this code. Verified: rm -rf out && compile-client is clean after an
-      # --ignore-scripts install.
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # kerberos (a root devDependency, pulled in for mongodb) has no prebuild
+      # for this node's ABI and its node-gyp build dies on the runner, which
+      # kills the job before it can say anything about this code. It is skipped
+      # per-package via pnpm.neverBuiltDependencies rather than with
+      # --ignore-scripts: the root postinstall (build/npm/postinstall.ts) is
+      # what installs build/'s dependencies, and skipping scripts wholesale
+      # makes the build fail on a missing 'minimatch' instead.
+      - run: pnpm install --frozen-lockfile
       - run: npm run compile-client
