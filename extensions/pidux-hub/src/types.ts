@@ -58,7 +58,8 @@ export interface Hit {
   line: number;
   column: number;
   text: string;
-  preview?: string;
+  // No `preview`: the daemon sends the matched line as `text` and nothing
+  // else, so a second, never-populated preview field was speculative surface.
 }
 
 export interface SearchRes {
