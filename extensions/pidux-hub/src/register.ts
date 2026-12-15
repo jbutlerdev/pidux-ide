@@ -150,6 +150,69 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
   );
 
+  // ── the workbench bridge ─────────────────────────────────────────────────
+  // The renderer cannot reach a daemon itself: its CSP is `default-src 'none'`
+  // with no `connect-src`, so a WebSocket or fetch from that process is blocked
+  // — which is why extensions own network access here. Four command ids meet the
+  // panels in src/vs/workbench/contrib/pidux/browser/piduxService.ts; none of
+  // them is in package.json or the palette, they are an internal seam.
+  const BRIDGE_FRAMES = "pidux._bridge.frames";
+  const BRIDGE_STATUS = "pidux._bridge.status";
+  const BRIDGE_REQUEST = "pidux._bridge.request";
+  const BRIDGE_HYDRATE = "pidux._bridge.hydrate";
+
+  let bridgeWarned = false;
+  const bridge = (command: string, ...args: unknown[]): Thenable<unknown> =>
+    vscode.commands.executeCommand(command, ...args).then(undefined, (err) => {
+      // The panels are a consumer, not a dependency. A workbench that has no
+      // bridge (an older build, the contribution turned off) must not cost the
+      // user the status bar, the explorer or saves — so one line, then silence.
+      if (!bridgeWarned) {
+        bridgeWarned = true;
+        log(`panels are not listening on ${command}; hub continues anyway`, err);
+      }
+    });
+
+  /** Perform a builder's request against a configured server, as the daemon answers it. */
+  const performFor = async (
+    serverId: string,
+    request: { method: string; path: string; body?: unknown },
+  ): Promise<{ status: number; body: unknown }> => {
+    const srv = servers.get(serverId);
+    if (!srv) {
+      return { status: 0, body: { error: `unknown server ${serverId}` } };
+    }
+    if (!request?.path?.startsWith("/api/")) {
+      // The panels only ever ask for daemon routes; a relative or absolute URL
+      // here means a builder was bypassed, and fetching it with the bearer
+      // token would send the token somewhere the settings never named.
+      return { status: 0, body: { error: `refusing to fetch ${String(request?.path)}` } };
+    }
+    const res = await fetchImpl(srv.baseUrl + request.path, {
+      method: request.method,
+      headers: { Authorization: `Bearer ${srv.token}`, "Content-Type": "application/json" },
+      body: request.body === undefined ? undefined : JSON.stringify(request.body),
+    });
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch {
+      body = undefined;
+    }
+    return { status: res.status, body };
+  };
+
+  /** Tell the panels what each socket claims, so a badge can say "reconnecting". */
+  const pushStatus = () => {
+    for (const s of servers.values()) {
+      const st = hub?.getState(s.id) ?? "idle";
+      void bridge(BRIDGE_STATUS, {
+        serverId: s.id,
+        link: st === "connected" ? "connected" : st === "disconnected" ? "down" : "reconnecting",
+      });
+    }
+  };
+
   // ── hub + status bar ──────────────────────────────────────────────────────
   let hub: HubManager | undefined;
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
@@ -190,16 +253,19 @@ export function activate(context: vscode.ExtensionContext): void {
     hub = new HubManager({
       // The daemon sends nothing while the hub is idle, so without this the
       // badge would keep whatever it said before the socket came up.
-      onState: () => renderStatus(),
+      onState: () => { renderStatus(); pushStatus(); },
       servers: entries,
       WebSocketCtor: webSocketCtor as never,
       fetch: fetchImpl,
     });
     // One subscriber, not one per server: subscribe() receives every server's
     // events, so subscribing per server re-rendered the bar N times per frame.
-    hub.subscribe((event) => {
+    hub.subscribe((event, serverId) => {
       if (event.type === "ping" || event.type === "pong") return;
       renderStatus();
+      // The same subscriber list serves both consumers: the status bar repaints
+      // here and the panels get the frame, so one socket still means one fan-out.
+      void bridge(BRIDGE_FRAMES, { serverId, event });
     });
     hub.start();
     renderStatus();
@@ -222,6 +288,35 @@ export function activate(context: vscode.ExtensionContext): void {
     context.subscriptions.push(languageFeaturesSub);
     startHub();
   };
+
+  context.subscriptions.push(
+    // workbench → extension: run a request the panels built but cannot send.
+    vscode.commands.registerCommand(BRIDGE_REQUEST, (args: { serverId?: unknown; request?: unknown }) =>
+      performFor(String(args?.serverId ?? ""), (args?.request ?? {}) as { method: string; path: string; body?: unknown })),
+    // …and the session list, returned as rows the panels fold as `session`
+    // frames: hydration goes through the same reducer as a live join, so the
+    // two cannot disagree about what "running" means.
+    vscode.commands.registerCommand(BRIDGE_HYDRATE, async (args: { serverId?: unknown }) => {
+      const serverId = String(args?.serverId ?? "");
+      const reply = await performFor(serverId, { method: "GET", path: "/api/sessions" });
+      const sessions = Array.isArray(reply.body) ? (reply.body as Array<{ id?: unknown }>) : [];
+      // Changes come too. The hub has no replay, so a window opened after a turn
+      // happened would show no pending review at all — and "there is nothing to
+      // review" is the most expensive wrong thing a review panel can say.
+      const changes: unknown[] = [];
+      for (const row of sessions) {
+        if (typeof row?.id !== "string") {
+          continue;
+        }
+        const listed = await performFor(serverId, { method: "GET", path: `/api/sessions/${encodeURIComponent(row.id)}/changes` });
+        const list = Array.isArray(listed.body) ? listed.body : (listed.body as { changes?: unknown[] })?.changes ?? [];
+        for (const change of list) {
+          changes.push(change);
+        }
+      }
+      return { sessions, changes };
+    }),
+  );
 
   context.subscriptions.push(
     vscode.commands.registerCommand("pidux.refresh", async () => {

@@ -1,0 +1,572 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *--------------------------------------------------------------------------------------------*/
+
+/**
+ * The pidux panels: one sidebar container, three view panes.
+ *
+ * This is the only file in the contribution allowed to know the workbench
+ * exists. What it draws comes from the pure read-models (renderMissionStrip,
+ * buildReviewModel, groupByFile), which are unit-tested against hub frames;
+ * what it sends comes from the pure builders (buildApplyRequest,
+ * buildModeToggleRequest, …), which are contract-tested against protocol-v2.
+ * What is left here is registration, DOM and click plumbing.
+ *
+ * The class names this file puts on elements are the e2e spec's selectors, so a
+ * pane that stops rendering turns a test red instead of leaving a panel quietly
+ * empty — which is the failure mode this feature has been built around.
+ */
+
+import { $, append } from '../../../../base/browser/dom.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { localize, localize2 } from '../../../../nls.js';
+import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
+import { IOpenerService } from '../../../../platform/opener/common/opener.js';
+import { Registry } from '../../../../platform/registry/common/platform.js';
+import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
+import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
+import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
+import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptorService, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
+import { IViewsService } from '../../../services/views/common/viewsService.js';
+import { buildReviewModel } from '../diffWorkbench/hunks.js';
+import { buildApplyRequest, buildRejectRequest } from '../diffWorkbench/steer.js';
+import { groupByFile } from '../presenceOverlay/actorMap.js';
+import { renderMissionStrip } from '../missionControl/missionControlView.js';
+import { getSession, orderServers, orderSessions, pendingChanges } from '../missionControl/reducer.js';
+import { buildModeToggleRequest } from '../missionControl/requests.js';
+import { IPiduxService } from './piduxService.js';
+import type { ProposedChange } from '../protocol.js';
+import type { MissionState } from '../missionControl/reducer.js';
+
+export const PIDUX_CONTAINER_ID = 'pidux.container';
+export const MISSION_CONTROL_ID = 'pidux.missionControl';
+export const DIFF_REVIEW_ID = 'pidux.diffReview';
+export const PRESENCE_ID = 'pidux.presence';
+
+export const PIDUX_REFRESH_COMMAND = 'pidux.panels.refresh';
+export const PIDUX_FOCUS_COMMAND = 'pidux.focus';
+export const PIDUX_ABORT_COMMAND = 'pidux.session.abort';
+export const PIDUX_SET_MODE_COMMAND = 'pidux.session.setMode';
+export const PIDUX_APPLY_COMMAND = 'pidux.change.apply';
+export const PIDUX_REJECT_COMMAND = 'pidux.change.reject';
+
+const piduxIcon = registerIcon('pidux-view-icon', Codicon.rocket, localize('piduxViewIcon', "View icon of the pidux panels."));
+
+const viewContainers = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry);
+const viewsRegistry = Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry);
+
+const PIDUX_CONTAINER = viewContainers.registerViewContainer({
+	id: PIDUX_CONTAINER_ID,
+	title: localize2('piduxContainer', "pidux"),
+	icon: piduxIcon,
+	ctorDescriptor: new SyncDescriptor(ViewPaneContainer, [PIDUX_CONTAINER_ID, { mergeViewWithContainerWhenSingleView: true }]),
+	storageId: PIDUX_CONTAINER_ID,
+	hideIfEmpty: false,
+	order: 4,
+}, ViewContainerLocation.Sidebar);
+
+// ─── shared pane plumbing ────────────────────────────────────────────────────
+
+/**
+ * The three panes differ only in what they build inside `.pidux-list`. The
+ * subscription, the empty state and the repaint are identical, and having them
+ * in one place is what stops "two panes work, the third is blank forever".
+ */
+abstract class PiduxPane extends ViewPane {
+	protected list: HTMLElement | undefined;
+	private empty: HTMLElement | undefined;
+
+	constructor(
+		options: IViewPaneOptions,
+		@IKeybindingService keybindingService: IKeybindingService,
+		@IContextMenuService contextMenuService: IContextMenuService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IContextKeyService contextKeyService: IContextKeyService,
+		@IViewDescriptorService viewDescriptorService: IViewDescriptorService,
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IOpenerService openerService: IOpenerService,
+		@IThemeService themeService: IThemeService,
+		@IHoverService hoverService: IHoverService,
+		@IPiduxService protected readonly pidux: IPiduxService,
+	) {
+		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
+	}
+
+	/** Draw this pane's rows into `container` from the reduced state. */
+	protected abstract renderRows(container: HTMLElement, state: MissionState): void;
+
+	/** How many things this pane would draw; decides empty vs not. */
+	protected abstract countOf(state: MissionState): number;
+
+	protected override renderBody(container: HTMLElement): void {
+		super.renderBody(container);
+		container.classList.add('pidux-view');
+		this.list = append(container, $('div.pidux-list'));
+		this.empty = append(container, $('div.pidux-empty'));
+		this.empty.style.display = 'none';
+
+		const store = this._register(new DisposableStore());
+		store.add(this.pidux.onDidChange(() => this.repaint()));
+		this.repaint();
+	}
+
+	/** Repaint from the current state. Called on hub frames and on local edits. */
+	protected repaint(): void {
+		const list = this.list;
+		const empty = this.empty;
+		if (!list || !empty) {
+			return; // the pane is hidden: renderBody() repaints when it is shown
+		}
+		list.textContent = '';
+		const store = this.pidux.getState();
+		const count = store ? this.countOf(store.getState()) : 0;
+		list.setAttribute('data-count', String(count));
+		if (store) {
+			this.renderRows(list, store.getState());
+		}
+		// An empty panel must never be a mystery. "No servers configured", "still
+		// connecting" and "the daemon refused" all look the same otherwise, and the
+		// first is a settings.json edit the user can make themselves.
+		const servers = this.pidux.getServers();
+		const problems = this.pidux.getProblems();
+		if (count) {
+			empty.textContent = '';
+			empty.style.display = 'none';
+		} else {
+			empty.style.display = 'block';
+			empty.textContent = !servers.length
+				? localize('piduxEmptyNoServers', "No pidux servers configured. Set \"pidux.servers\" in your settings.")
+				: problems.length
+					? problems.slice(0, 2).join(' · ')
+					: localize('piduxEmptyConnecting', "Connecting to {0}…", servers.map(s => s.id).join(', '));
+		}
+	}
+}
+
+/** Every entry in a pidux list is a `.pidux-row` carrying what it stands for. */
+function rowElement(kind: string, attrs: Record<string, string>): HTMLElement {
+	const el = $('div.pidux-row');
+	el.classList.add(`pidux-row-${kind}`);
+	el.setAttribute('data-kind', kind);
+	for (const [key, value] of Object.entries(attrs)) {
+		el.setAttribute(`data-${key}`, value);
+	}
+	return el;
+}
+
+function text(parent: HTMLElement, cls: string, value: string): HTMLElement {
+	const el = append(parent, $(`div.${cls}`));
+	el.textContent = value;
+	return el;
+}
+
+function button(parent: HTMLElement, cls: string, label: string, onClick: () => void): HTMLElement {
+	const el = append(parent, $('button.' + cls)) as HTMLButtonElement;
+	el.type = 'button';
+	el.textContent = label;
+	el.addEventListener('click', e => {
+		e.preventDefault();
+		e.stopPropagation();
+		onClick();
+	});
+	return el;
+}
+
+/**
+ * The panes' buttons go through the same commands the menus do — one code path
+ * per action, so a button and a menu item cannot disagree about what "Accept"
+ * means, and the e2e spec can drive either.
+ */
+interface RowActions {
+	execute(command: string, args: unknown): void;
+}
+
+// ─── Mission Control ─────────────────────────────────────────────────────────
+
+export class MissionControlPane extends PiduxPane {
+	static readonly ID = MISSION_CONTROL_ID;
+	static readonly TITLE = localize2('piduxMissionControl', "Sessions");
+
+	constructor(
+		options: IViewPaneOptions,
+		@IKeybindingService keybindingService: IKeybindingService,
+		@IContextMenuService contextMenuService: IContextMenuService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IContextKeyService contextKeyService: IContextKeyService,
+		@IViewDescriptorService viewDescriptorService: IViewDescriptorService,
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IOpenerService openerService: IOpenerService,
+		@IThemeService themeService: IThemeService,
+		@IHoverService hoverService: IHoverService,
+		@IPiduxService pidux: IPiduxService,
+		@ICommandService private readonly commandService: ICommandService,
+	) {
+		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService, pidux);
+	}
+
+	protected override countOf(state: MissionState): number {
+		let n = 0;
+		for (const serverId of orderServers(state)) {
+			n += orderSessions(state, serverId).length;
+		}
+		return n;
+	}
+
+	protected renderRows(container: HTMLElement, state: MissionState): void {
+		const actions: RowActions = { execute: (command, args) => void this.commandService.executeCommand(command, args) };
+		for (const row of renderMissionStrip(state)) {
+			const [serverId, ...rest] = row.id.split('/');
+			const sessionId = rest.join('/');
+			const el = rowElement(row.kind, { id: row.id, tone: row.tone });
+			if (row.kind === 'session') {
+				el.setAttribute('data-server-id', serverId);
+				el.setAttribute('data-session-id', sessionId);
+			}
+			text(el, 'pidux-label', row.label);
+			if (row.description) {
+				text(el, 'pidux-desc', row.description);
+			}
+			if (row.kind === 'session') {
+				if (row.context['pidux.session.canSteer']) {
+					button(el, 'pidux-btn-abort', localize('piduxAbort', "Abort"), () => actions.execute(PIDUX_ABORT_COMMAND, { serverId, sessionId }));
+				}
+				const session = getSession(state, serverId, sessionId);
+				if (session) {
+					button(el, 'pidux-btn-mode', session.executionMode === 'involved' ? 'involved' : 'auto',
+						() => actions.execute(PIDUX_SET_MODE_COMMAND, { serverId, sessionId, executionMode: session.executionMode, involvedStrategy: session.involvedStrategy }));
+				}
+			}
+			container.appendChild(el);
+		}
+	}
+}
+
+// ─── Diff review ─────────────────────────────────────────────────────────────
+
+export class DiffReviewPane extends PiduxPane {
+	static readonly ID = DIFF_REVIEW_ID;
+	static readonly TITLE = localize2('piduxDiffReview', "Changes to review");
+
+	/** Per-change hunk selection, remembered while the pane is open. */
+	private readonly selected = new Map<string, number[]>();
+
+	constructor(
+		options: IViewPaneOptions,
+		@IKeybindingService keybindingService: IKeybindingService,
+		@IContextMenuService contextMenuService: IContextMenuService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IContextKeyService contextKeyService: IContextKeyService,
+		@IViewDescriptorService viewDescriptorService: IViewDescriptorService,
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IOpenerService openerService: IOpenerService,
+		@IThemeService themeService: IThemeService,
+		@IHoverService hoverService: IHoverService,
+		@IPiduxService pidux: IPiduxService,
+		@ICommandService private readonly commandService: ICommandService,
+	) {
+		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService, pidux);
+	}
+
+	protected override countOf(state: MissionState): number {
+		let n = 0;
+		for (const serverId of orderServers(state)) {
+			for (const session of orderSessions(state, serverId)) {
+				n += pendingChanges(state, serverId, session.id).filter(c => c.status === 'pending').length;
+			}
+		}
+		return n;
+	}
+
+	protected renderRows(container: HTMLElement, state: MissionState): void {
+		for (const serverId of orderServers(state)) {
+			for (const session of orderSessions(state, serverId)) {
+				for (const change of pendingChanges(state, serverId, session.id)) {
+					if (change.status !== 'pending') {
+						continue;
+					}
+					container.appendChild(this.renderChange(serverId, session.id, change));
+				}
+			}
+		}
+	}
+
+	private renderChange(serverId: string, sessionId: string, change: ProposedChange): HTMLElement {
+		// buildReviewModel, not buildReview: the latter also runs the apply
+		// preview, which needs the base buffer, and reading it here would put a
+		// remote file read on every repaint. The daemon refuses a stale apply
+		// regardless (protocol-v2 §4's compare-and-swap), so the preview is a
+		// convenience here, not the safety net.
+		const chosen = this.selected.get(change.id);
+		const model = buildReviewModel(change, chosen);
+		const card = rowElement('change', { changeId: change.id, path: change.path, op: change.op, sessionId, serverId });
+		const added = model.hunks.reduce((n, h) => n + h.added, 0);
+		const removed = model.hunks.reduce((n, h) => n + h.removed, 0);
+		text(card, 'pidux-path', change.path);
+		text(card, 'pidux-summary', `${change.op} · ${model.hunks.length} hunk${model.hunks.length === 1 ? '' : 's'} · +${added}/−${removed}`);
+		for (const hunk of model.hunks) {
+			const line = append(card, $('div.pidux-hunk'));
+			line.setAttribute('data-hunk-id', String(hunk.id));
+			line.setAttribute('data-accepted', String(hunk.selected));
+			line.textContent = `${hunk.selected ? '✓' : '○'} ${hunk.label}`;
+			line.addEventListener('click', () => {
+				// Clicking a hunk makes it the selection if it was the only one, or
+				// toggles it into the set otherwise: accepting one hunk out of five is
+				// the common case and needs no second control.
+				const current = model.hunks.filter(h => h.selected).map(h => h.id);
+				const next = current.length === 1 && current[0] === hunk.id
+					? model.hunks.map(h => h.id)
+					: current.includes(hunk.id) ? current.filter(id => id !== hunk.id) : [...current, hunk.id];
+				this.selected.set(change.id, next);
+				this.repaint();
+			});
+		}
+		const actions = append(card, $('div.pidux-actions'));
+		const selectedIds = model.hunks.filter(h => h.selected).map(h => h.id);
+		button(actions, 'pidux-apply', localize('piduxApply', "Accept"), () =>
+			void this.commandService.executeCommand(PIDUX_APPLY_COMMAND, { serverId, sessionId, changeId: change.id, hunkIds: selectedIds }));
+		button(actions, 'pidux-reject', localize('piduxReject', "Reject"), () =>
+			void this.commandService.executeCommand(PIDUX_REJECT_COMMAND, { serverId, sessionId, changeId: change.id }));
+		return card;
+	}
+}
+
+// ─── Presence ────────────────────────────────────────────────────────────────
+
+export class PresencePane extends PiduxPane {
+	static readonly ID = PRESENCE_ID;
+	static readonly TITLE = localize2('piduxPresence', "Who is here");
+
+	constructor(
+		options: IViewPaneOptions,
+		@IKeybindingService keybindingService: IKeybindingService,
+		@IContextMenuService contextMenuService: IContextMenuService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IContextKeyService contextKeyService: IContextKeyService,
+		@IViewDescriptorService viewDescriptorService: IViewDescriptorService,
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IOpenerService openerService: IOpenerService,
+		@IThemeService themeService: IThemeService,
+		@IHoverService hoverService: IHoverService,
+		@IPiduxService pidux: IPiduxService,
+	) {
+		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService, pidux);
+	}
+
+	protected override countOf(state: MissionState): number {
+		let n = 0;
+		for (const serverId of orderServers(state)) {
+			for (const session of orderSessions(state, serverId)) {
+				n += groupByFile(session.presence).length;
+			}
+		}
+		return n;
+	}
+
+	protected renderRows(container: HTMLElement, state: MissionState): void {
+		for (const serverId of orderServers(state)) {
+			for (const session of orderSessions(state, serverId)) {
+				for (const group of groupByFile(session.presence)) {
+					const el = rowElement('presence', { file: group.file, sessionId: session.id, serverId });
+					text(el, 'pidux-file', group.file);
+					for (const entry of group.actors) {
+						const chip = text(el, 'pidux-actor', entry.actor.name);
+						chip.setAttribute('data-actor-id', entry.actor.id);
+						const color = session.presence.colorOf[entry.actor.id];
+						if (color) {
+							chip.style.color = color;
+						}
+					}
+					container.appendChild(el);
+				}
+			}
+		}
+	}
+}
+
+// ─── descriptors ─────────────────────────────────────────────────────────────
+
+const ANY_PIDUX_VIEW = ContextKeyExpr.or(
+	ContextKeyExpr.equals('view', MISSION_CONTROL_ID),
+	ContextKeyExpr.equals('view', DIFF_REVIEW_ID),
+	ContextKeyExpr.equals('view', PRESENCE_ID),
+);
+
+viewsRegistry.registerViews([
+	{
+		id: MISSION_CONTROL_ID,
+		name: MissionControlPane.TITLE,
+		containerIcon: piduxIcon,
+		ctorDescriptor: new SyncDescriptor(MissionControlPane),
+		canToggleVisibility: true,
+		canMoveView: true,
+		order: 1,
+	},
+	{
+		id: DIFF_REVIEW_ID,
+		name: DiffReviewPane.TITLE,
+		containerIcon: piduxIcon,
+		ctorDescriptor: new SyncDescriptor(DiffReviewPane),
+		canToggleVisibility: true,
+		canMoveView: true,
+		order: 2,
+	},
+	{
+		id: PRESENCE_ID,
+		name: PresencePane.TITLE,
+		containerIcon: piduxIcon,
+		ctorDescriptor: new SyncDescriptor(PresencePane),
+		canToggleVisibility: true,
+		canMoveView: true,
+		order: 3,
+	},
+], PIDUX_CONTAINER);
+
+// ─── commands ────────────────────────────────────────────────────────────────
+
+/**
+ * A refused action has to be visible where the user was working. The status is
+ * all the commands get back from perform(), so say that, and say which server —
+ * a bare "request failed" is what makes people restart the window instead of
+ * reading the panel.
+ */
+function reportFailure(accessor: ServicesAccessor, what: string, serverId: string, status: number | undefined, body: unknown): void {
+	if (status === undefined || status < 400) {
+		return;
+	}
+	const error = (body as { error?: unknown } | undefined)?.error;
+	accessor.get(INotificationService).notify({
+		severity: Severity.Error,
+		message: localize('piduxRefused', "pidux ({0}): {1} was refused with {2}{3}", serverId, what, status, error ? ` — ${String(error)}` : ''),
+	});
+}
+
+class RefreshCommand extends Action2 {
+	constructor() {
+		super({
+			id: PIDUX_REFRESH_COMMAND,
+			title: localize2('piduxRefresh', "pidux: Refresh sessions"),
+			icon: Codicon.refresh,
+			f1: true,
+			menu: [{ id: MenuId.ViewTitle, when: ANY_PIDUX_VIEW, group: 'navigation', order: 1 }],
+		});
+	}
+	async run(accessor: ServicesAccessor): Promise<void> {
+		await accessor.get(IPiduxService).hydrateAll();
+	}
+}
+
+class FocusPiduxCommand extends Action2 {
+	constructor() {
+		super({
+			id: PIDUX_FOCUS_COMMAND,
+			title: localize2('piduxFocusCommand', "pidux: Show sessions"),
+			f1: true,
+		});
+	}
+	async run(accessor: ServicesAccessor): Promise<void> {
+		await accessor.get(IViewsService).openViewContainer(PIDUX_CONTAINER_ID, true);
+	}
+}
+
+class AbortSessionCommand extends Action2 {
+	constructor() {
+		super({ id: PIDUX_ABORT_COMMAND, title: localize2('piduxAbortCommand', "pidux: Abort the running turn") });
+	}
+	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string }): Promise<void> {
+		if (!args?.serverId || !args.sessionId) {
+			return;
+		}
+		const res = await accessor.get(IPiduxService).perform(args.serverId, {
+			method: 'POST',
+			path: `/api/sessions/${encodeURIComponent(args.sessionId)}/abort`,
+		});
+		reportFailure(accessor, 'abort', args.serverId, res?.status, res?.body);
+	}
+}
+
+class SetModeCommand extends Action2 {
+	constructor() {
+		super({ id: PIDUX_SET_MODE_COMMAND, title: localize2('piduxSetMode', "pidux: Switch a session between auto and involved") });
+	}
+	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; executionMode?: string; involvedStrategy?: string }): Promise<void> {
+		if (!args?.serverId || !args.sessionId) {
+			return;
+		}
+		const next = args.executionMode === 'involved' ? 'auto' : 'involved';
+		const strategy = args.involvedStrategy === 'worktree' ? 'worktree' : 'virtual';
+		// Both axes are always sent: the daemon's SetExecutionMode takes the pair
+		// and a partial body would silently pin the strategy (see requests.ts).
+		const res = await accessor.get(IPiduxService).perform(args.serverId, buildModeToggleRequest(args.sessionId, next, strategy));
+		reportFailure(accessor, `mode → ${next}`, args.serverId, res?.status, res?.body);
+	}
+}
+
+class ApplyChangeCommand extends Action2 {
+	constructor() {
+		super({ id: PIDUX_APPLY_COMMAND, title: localize2('piduxApplyChange', "pidux: Accept a proposed change") });
+	}
+	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string; hunkIds?: number[] }): Promise<void> {
+		if (!args?.serverId || !args.sessionId || !args.changeId) {
+			return;
+		}
+		const res = await accessor.get(IPiduxService).perform(args.serverId, buildApplyRequest(args.sessionId, args.changeId, args.hunkIds));
+		reportFailure(accessor, `accept ${args.changeId}`, args.serverId, res?.status, res?.body);
+	}
+}
+
+class RejectChangeCommand extends Action2 {
+	constructor() {
+		super({ id: PIDUX_REJECT_COMMAND, title: localize2('piduxRejectChange', "pidux: Reject a proposed change") });
+	}
+	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string }): Promise<void> {
+		if (!args?.serverId || !args.sessionId || !args.changeId) {
+			return;
+		}
+		const res = await accessor.get(IPiduxService).perform(args.serverId, buildRejectRequest(args.sessionId, args.changeId));
+		reportFailure(accessor, `reject ${args.changeId}`, args.serverId, res?.status, res?.body);
+	}
+}
+
+registerAction2(RefreshCommand);
+registerAction2(FocusPiduxCommand);
+registerAction2(AbortSessionCommand);
+registerAction2(SetModeCommand);
+registerAction2(ApplyChangeCommand);
+registerAction2(RejectChangeCommand);
+
+MenuRegistry.appendMenuItem(MenuId.ViewContainerTitle, {
+	command: { id: PIDUX_REFRESH_COMMAND, title: localize('piduxRefreshContainer', "Refresh sessions"), icon: Codicon.refresh },
+	when: ContextKeyExpr.equals('viewContainer', PIDUX_CONTAINER_ID),
+	group: 'navigation',
+	order: 1,
+});
+
+// ─── startup ─────────────────────────────────────────────────────────────────
+
+/**
+ * Opens the sockets and pulls the session list. AfterRestored rather than a
+ * blocking phase: the panels are not needed to draw the window, and a daemon
+ * that is slow to answer must not delay it.
+ */
+class PiduxStartup implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.pidux';
+
+	constructor(@IPiduxService piduxService: IPiduxService) {
+		void piduxService.start().then(() => piduxService.hydrateAll());
+	}
+}
+
+registerWorkbenchContribution2(PiduxStartup.ID, PiduxStartup, WorkbenchPhase.AfterRestored);

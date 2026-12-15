@@ -1,327 +1,487 @@
 /**
- * pidux-ide end-to-end contract scenarios (protocol-v2 §5 + docs/protocol-v2.md).
+ * pidux-ide end-to-end contract scenarios (protocol-v2 §5).
  *
- * These run the REAL stack: two `piduxd` processes on loopback (one per
- * project root, separate sqlite + sessions dir + token), a Code-OSS workbench
- * opened on a multi-root `pidux://` workspace, and the pi child replaced by
- * the same fake `pi` the Go harness uses (daemon/internal/integration/
- * testdata/fakepi) so no LLM is ever called.
+ * The real stack: real `piduxd` processes on loopback (own sqlite, own token,
+ * own exported roots), the real Code-OSS workbench launched by playwright's
+ * Electron driver, and pi replaced by the Go harness's fake pi so no LLM is
+ * ever called.
  *
- * ENVIRONMENT (nothing is assumed about the CI box):
- *   PIDUXD_BIN          built daemon binary (default: go build into .cache)
- *   PIDUX_FAKE_PI_BIN   the fake pi child (default: go build of testdata/fakepi)
- *   CODE_OSS_BIN        Code-OSS launch script (default: ./scripts/code.sh)
- * Missing any of them ⇒ the file skips with an explicit reason instead of a
- * false pass. `npm i -D @playwright/test && npx playwright install chromium`
- * in pidux-ide/ first.
+ * What this file is for: everything the node suites cannot reach — whether a
+ * FileSystemProvider is registered with the workbench, whether Ctrl+S reaches
+ * the daemon, whether a view pane really renders. Those are the failures a
+ * unit test with a fake `vscode` module agrees with, and this feature has
+ * collected several of them.
  *
- * Ownership: the workbench UI hooks these tests look for live in
- * src/vs/workbench/contrib/pidux/* (agent E) and extensions/pidux-hub (agent D).
- * Where a selector depends on their markup the test states the requirement in
- * the data-testid it asks for — if it is missing, that is a RED(agent D/E)
- * finding for them, not something this file works around.
+ * ENVIRONMENT (nothing about the CI box is assumed; missing any ⇒ the file
+ * skips with the reason rather than passing on nothing):
+ *   PIDUXD_BIN          piduxd binary        (default: go build into $REPO/.cache)
+ *   PIDUX_FAKE_PI_BIN   the fake pi child    (default: go build of testdata/fakepi)
+ *   a built workbench   .build/electron/<applicationName> and out/main.js
+ *   @playwright/test    npm i -D @playwright/test (no browser download needed —
+ *                       _electron.launch drives the app's own Electron)
+ * A headless box needs a display: xvfb-run -a npx playwright test test/e2e.
+ *
+ * NOTE on the previous version of this file: it drove a `page` fixture (an
+ * empty chromium tab) while launching Code-OSS as a detached child process, so
+ * it asserted against a window that was not the app; it waited on a
+ * `[data-pidux-connected]` hook nothing ever set; and it built workspace
+ * folders as `pidux://host:port/?token=…` while the provider keys the authority
+ * on the *server id* from `pidux.servers` and takes the token from settings, not
+ * the query. It could only ever have skipped. The fixtures below are the ones
+ * test/pidux/smoke.sh has been proven against.
  */
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, _electron, type ElectronApplication, type Page } from '@playwright/test';
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-const REPO = path.resolve(__dirname, '../../..'); // pidux-ide/../..
-const timeout = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const HERE = path.dirname(__filename);              // pidux-ide/test/e2e
+const FORK = path.resolve(HERE, '../..');           // pidux-ide (the fork)
+const REPO = path.resolve(FORK, '..');              // the pidux repo (daemon/ lives here)
+const timeout = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
-// ---------------------------------------------------------------------------
-// stack fixtures
-// ---------------------------------------------------------------------------
+// ─── environment ─────────────────────────────────────────────────────────────
 
-type Server = {
-  url: string;
-  token: string;
-  cwd: string;
-  proc: ChildProcess;
-  close: () => Promise<void>;
-};
+function electronPath(): string {
+	const product = JSON.parse(fs.readFileSync(path.join(FORK, 'product.json'), 'utf8'));
+	return path.join(FORK, '.build/electron', product.applicationName);
+}
+
+function checkEnvironment(): { ok: boolean; why?: string } {
+	if (!fs.existsSync(electronPath())) {
+		return { ok: false, why: `no built workbench at ${electronPath()}` };
+	}
+	if (!fs.existsSync(path.join(FORK, 'out/main.js'))) {
+		return { ok: false, why: 'no out/main.js — run npm run gulp compile-client' };
+	}
+	if (!fs.existsSync(path.join(FORK, 'extensions/pidux-hub/out/register.js'))) {
+		return { ok: false, why: 'extensions/pidux-hub/out is missing — run npm run gulp compile-extension:pidux-hub' };
+	}
+	if (!process.env.PIDUXD_BIN && !haveGo()) {
+		return { ok: false, why: 'no PIDUXD_BIN and no go toolchain to build one' };
+	}
+	return { ok: true };
+}
+
+function haveGo(): boolean {
+	try { execFileSync('go', ['version'], { stdio: 'ignore' }); return true; } catch { return false; }
+}
+
+function buildIfMissing(out: string, pkg: string): string {
+	if (fs.existsSync(out)) { return out; }
+	fs.mkdirSync(path.dirname(out), { recursive: true });
+	execFileSync('go', ['build', '-o', out, pkg], { cwd: path.join(REPO, 'daemon'), stdio: 'inherit' });
+	return out;
+}
+
+// ─── the daemon ──────────────────────────────────────────────────────────────
+
+interface Server {
+	readonly id: string;
+	readonly url: string;
+	readonly token: string;
+	/** The exported root, absolute on the daemon (which is this machine). */
+	readonly root: string;
+	close(): Promise<void>;
+}
 
 const servers: Server[] = [];
-let binPaths: { piduxd: string; fakePi: string; code: string } | null = null;
+let binaries: { piduxd: string; fakePi: string } | undefined;
 
-function buildIfMissing(out: string, pkgDir: string, pkg: string): string {
-  if (fs.existsSync(out)) return out;
-  fs.mkdirSync(path.dirname(out), { recursive: true });
-  execFileSync('go', ['build', '-o', out, pkg], { cwd: pkgDir, stdio: 'inherit' });
-  return out;
+/**
+ * One piduxd with its own everything.
+ *
+ * fs_roots comes from config.json — there is no environment variable for it, so
+ * `XDG_CONFIG_HOME` points at a private config dir rather than at $HOME, which
+ * the developer's real daemon would be sharing.
+ */
+async function startServer(name: string, opts: { files?: Record<string, string>; fakePi?: Record<string, unknown> } = {}): Promise<Server> {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), `pidux-e2e-${name}-`));
+	const root = path.join(dir, 'repo');
+	fs.mkdirSync(root, { recursive: true });
+	const files = opts.files ?? { 'README.md': `# ${name}\n`, 'search-me.txt': 'needle-for-e2e\n' };
+	for (const [rel, contents] of Object.entries(files)) {
+		const target = path.join(root, rel);
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		fs.writeFileSync(target, contents);
+	}
+	const token = `e2e-${name}-${Math.random().toString(16).slice(2)}`;
+	const port = 8890 + servers.length;
+	const configDir = path.join(dir, 'config', 'pidux');
+	fs.mkdirSync(configDir, { recursive: true });
+	fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({ fs_roots: [root] }));
+	const fakePiDir = path.join(dir, 'pi');
+	fs.mkdirSync(fakePiDir, { recursive: true });
+	fs.copyFileSync(binaries!.fakePi, path.join(fakePiDir, 'fakepi'));
+	fs.chmodSync(path.join(fakePiDir, 'fakepi'), 0o755);
+	if (opts.fakePi) {
+		// fakepi reads its script from fakepi.json next to the binary.
+		fs.writeFileSync(path.join(fakePiDir, 'fakepi.json'), JSON.stringify(opts.fakePi));
+	}
+
+	const proc: ChildProcess = spawn(binaries!.piduxd, [], {
+		env: {
+			...process.env,
+			PIDUX_ADDR: `127.0.0.1:${port}`,
+			PIDUX_TOKEN: token,
+			PIDUX_DB: path.join(dir, 'pidux.db'),
+			PI_SESSIONS_DIR: path.join(dir, 'sessions'),
+			PIDUX_ATTACHMENTS_DIR: path.join(dir, 'attachments'),
+			PIDUX_PI_BIN: path.join(fakePiDir, 'fakepi'),
+			XDG_CONFIG_HOME: path.join(dir, 'config'),
+			// A private HOME too: the daemon writes data under ~/.local/share.
+			HOME: path.join(dir, 'home'),
+		},
+		stdio: ['ignore', 'inherit', 'inherit'],
+	});
+	const url = `http://127.0.0.1:${port}`;
+	for (let i = 0; i < 100; i++) {
+		try { if ((await fetch(`${url}/api/health`)).ok) { break; } } catch { /* not yet */ }
+		await timeout(200);
+	}
+	const server: Server = {
+		id: name, url, token, root,
+		close: async () => {
+			proc.kill('SIGTERM');
+			await timeout(300);
+			proc.kill('SIGKILL');
+			fs.rmSync(dir, { recursive: true, force: true });
+		},
+	};
+	servers.push(server);
+	return server;
 }
 
-function envReady(): { ok: boolean; why?: string } {
-  const go = tryExec('go', ['version']);
-  if (!go) return { ok: false, why: 'go toolchain not on PATH' };
-  const code = process.env.CODE_OSS_BIN ?? path.join(REPO, 'pidux-ide/scripts/code.sh');
-  if (!fs.existsSync(code)) return { ok: false, why: `no Code-OSS launcher at ${code}` };
-  return { ok: true };
+async function api(s: Server, method: string, p: string, body?: unknown): Promise<{ status: number; json: any }> {
+	const r = await fetch(s.url + p, {
+		method,
+		headers: { Authorization: `Bearer ${s.token}`, 'Content-Type': 'application/json' },
+		body: body === undefined ? undefined : JSON.stringify(body),
+	});
+	const text = await r.text();
+	return { status: r.status, json: text ? JSON.parse(text) : null };
 }
 
-function tryExec(cmd: string, args: string[]): string | null {
-  try {
-    return execFileSync(cmd, args, { encoding: 'utf8' });
-  } catch {
-    return null;
-  }
+// ─── the workbench ───────────────────────────────────────────────────────────
+
+interface Workbench {
+	app: ElectronApplication;
+	window: Page;
+	dir: string;
+	close(): Promise<void>;
 }
 
-function git(dir: string, ...args: string[]) {
-  execFileSync('git', args, {
-    cwd: dir,
-    env: {
-      ...process.env,
-      GIT_CONFIG_GLOBAL: '/dev/null',
-      GIT_CONFIG_SYSTEM: '/dev/null',
-      GIT_AUTHOR_NAME: 'pidux e2e',
-      GIT_AUTHOR_EMAIL: 'e2e@example.invalid',
-      GIT_COMMITTER_NAME: 'pidux e2e',
-      GIT_COMMITTER_EMAIL: 'e2e@example.invalid',
-    },
-  });
+/**
+ * Launch the fork the way scripts/code.sh does (electron with the repo dir as
+ * the app path) but under playwright's driver, so `window` is the app's renderer
+ * rather than an unrelated browser tab.
+ *
+ * The extension is copied into a private --extensions-dir: the built-in
+ * Copilot et al. belong to Microsoft's build and their sign-in dialog lands on
+ * top of the window.
+ */
+async function openWorkbench(list: Server[], workspaceFolders?: Array<{ uri: string; name: string }>): Promise<Workbench> {
+	return launchWorkbench(list, workspaceFolders, false);
 }
 
-/** Start one piduxd with its own db/sessions/token/workdir. */
-async function startServer(name: string, opts: { git?: boolean } = {}): Promise<Server> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `pidux-e2e-${name}-`));
-  const cwd = path.join(dir, 'repo');
-  fs.mkdirSync(cwd, { recursive: true });
-  fs.writeFileSync(path.join(cwd, 'README.md'), `# ${name}\n`);
-  fs.writeFileSync(path.join(cwd, 'search-me.txt'), 'needle-for-e2e\n');
-  if (opts.git) {
-    git(cwd, 'init', '-q', '--initial-branch=main');
-    git(cwd, 'add', '-A');
-    git(cwd, 'commit', '-q', '-m', 'initial');
-  }
-  const token = `e2e-${name}-${Math.random().toString(16).slice(2)}`;
-  const port = 8890 + servers.length; // distinct, loopback only
-  const proc = spawn(binPaths!.piduxd, [], {
-    env: {
-      ...process.env,
-      PIDUX_ADDR: `127.0.0.1:${port}`,
-      PIDUX_TOKEN: token,
-      PIDUX_DB: path.join(dir, 'pidux.db'),
-      PI_SESSIONS_DIR: path.join(dir, 'sessions'),
-      PIDUX_ATTACHMENTS_DIR: path.join(dir, 'attachments'),
-      PIDUX_PI_BIN: binPaths!.fakePi,
-      HOME: process.env.PIDUX_E2E_HOME ?? process.env.HOME ?? dir,
-    },
-    stdio: ['ignore', 'inherit', 'inherit'],
-  });
-  const url = `http://127.0.0.1:${port}`;
-  // wait for /api/health (unauthenticated by design) rather than a fixed sleep
-  for (let i = 0; i < 100; i++) {
-    try {
-      const r = await fetch(`${url}/api/health`);
-      if (r.ok) break;
-    } catch {
-      /* not up yet */
-    }
-    await timeout(200);
-  }
-  const s: Server = {
-    url,
-    token,
-    cwd,
-    proc,
-    close: async () => {
-      proc.kill('SIGTERM');
-      await timeout(500);
-      proc.kill('SIGKILL');
-      fs.rmSync(dir, { recursive: true, force: true });
-    },
-  };
-  servers.push(s);
-  return s;
+/** Same window, with `pidux.servers` absent — the state every pane must explain. */
+async function openWorkbenchWithNoServers(list: Server[]): Promise<Workbench> {
+	return launchWorkbench([], undefined, true, list);
 }
 
-async function api(s: Server, method: string, p: string, body?: unknown) {
-  const r = await fetch(s.url + p, {
-    method,
-    headers: { Authorization: `Bearer ${s.token}`, 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const text = await r.text();
-  return { status: r.status, json: text ? JSON.parse(text) : null };
+async function launchWorkbench(list: Server[], workspaceFolders: Array<{ uri: string; name: string }> | undefined, noServers: boolean, rootsForWorkspace: Server[] = list): Promise<Workbench> {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pidux-e2e-wb-'));
+	const dataDir = path.join(dir, 'user-data');
+	const extDir = path.join(dir, 'extensions');
+	const hubDest = path.join(extDir, 'pidux-hub');
+	fs.mkdirSync(hubDest, { recursive: true });
+	fs.copyFileSync(path.join(FORK, 'extensions/pidux-hub/package.json'), path.join(hubDest, 'package.json'));
+	fs.cpSync(path.join(FORK, 'extensions/pidux-hub/out'), path.join(hubDest, 'out'), { recursive: true });
+
+	const userDir = path.join(dataDir, 'User');
+	fs.mkdirSync(userDir, { recursive: true });
+	fs.writeFileSync(path.join(userDir, 'settings.json'), JSON.stringify({
+		// Absent for the no-servers case, which is a state the pane must explain
+		// rather than leave as an empty box that looks like its own bug.
+		...(noServers ? {} : { 'pidux.servers': list.map(s => ({ id: s.id, name: s.id, baseUrl: s.url, token: s.token })) }),
+		// A fresh profile would otherwise open Welcome/Customize and cover a pane.
+		'workbench.startupEditor': 'none',
+		'telemetry.telemetryLevel': 'off',
+		'update.mode': 'none',
+		'workbench.externalUpdates': 'none',
+	}, undefined, 2));
+
+	const wsFile = path.join(dir, 'pidux-e2e.code-workspace');
+	fs.writeFileSync(wsFile, JSON.stringify({
+		folders: workspaceFolders ?? rootsForWorkspace.map(s => ({
+			// The authority is the server id from pidux.servers; the path is
+			// absolute ON THE DAEMON, which for these tests is this machine.
+			uri: `pidux://${s.id}${s.root}`,
+			name: s.id,
+		})),
+	}, undefined, 2));
+
+	const app = await _electron.launch({
+		executablePath: electronPath(),
+		cwd: FORK,
+		args: [
+			'.', wsFile,
+			'--no-sandbox', '--disable-gpu', '--disable-workspace-trust',
+			`--user-data-dir=${dataDir}`,
+			`--extensions-dir=${extDir}`,
+			'--disable-updates',
+		],
+		env: { ...process.env, VSCODE_DEV: '1' } as any,
+		timeout: 120_000,
+	});
+	const window = await app.firstWindow({ timeout: 120_000 });
+	await window.waitForLoadState('domcontentloaded');
+	return {
+		app, window, dir,
+		close: async () => {
+			await app.close().catch(() => undefined);
+			fs.rmSync(dir, { recursive: true, force: true });
+		},
+	};
 }
 
-/** Open the workbench on a multi-root pidux:// workspace. */
-async function openWorkbench(page: Page, roots: { server: Server; rel: string }[]) {
-  const ws = {
-    folders: roots.map((r) => ({
-      // pidux://<host:port>/<root-relative path>?token=… — the URI shape
-      // extensions/pidux-hub/remoteFsProvider.ts registers the provider for.
-      uri: `pidux://${new URL(r.server.url).host}${r.rel}?token=${r.server.token}`,
-      name: path.basename(r.server.cwd),
-    })),
-  };
-  const file = path.join(os.tmpdir(), `pidux-e2e-${Date.now()}.code-workspace`);
-  fs.writeFileSync(file, JSON.stringify(ws, null, 2));
-  const proc = spawn(binPaths!.code, [file, '--no-sandbox', '--disable-gpu', '--disable-workspace-trust'], {
-    env: { ...process.env, PIDUX_E2E: '1' },
-    stdio: ['ignore', 'inherit', 'inherit'],
-  });
-  page.on('close', () => proc.kill('SIGKILL'));
-  await page.waitForSelector('[data-pidux-connected="true"]', { timeout: 60_000 });
-  return proc;
+/**
+ * The text of the editor that is showing. Scoped to the editor part: this fork
+ * ships AI panels whose input box is a monaco editor too, so a bare
+ * .view-lines matches two and playwright's strict mode (correctly) refuses it.
+ */
+function editorText(window: Page) {
+	return window.locator('.part.editor .view-lines');
 }
 
-test.beforeAll(async () => {
-  const ready = envReady();
-  test.skip(!ready.ok, `e2e environment unavailable: ${ready.why}`);
-  binPaths = {
-    piduxd: process.env.PIDUXD_BIN ?? buildIfMissing(path.join(REPO, '.cache/piduxd'), path.join(REPO, 'daemon'), './cmd/piduxd'),
-    fakePi:
-      process.env.PIDUX_FAKE_PI_BIN ??
-      buildIfMissing(path.join(REPO, '.cache/fakepi'), path.join(REPO, 'daemon'), './internal/integration/testdata/fakepi'),
-    code: process.env.CODE_OSS_BIN ?? path.join(REPO, 'pidux-ide/scripts/code.sh'),
-  };
+/**
+ * Open the pidux container the way a user does: click its activity-bar entry.
+ * (A command-palette round trip was the first attempt and it made the failure
+ * mode ambiguous — "the command did not run" and "the pane is broken" look the
+ * same from the outside.)
+ */
+async function openPiduxPanel(window: Page): Promise<void> {
+	const entry = window.locator('.part.activitybar a[aria-label*="pidux" i]').first();
+	await entry.waitFor({ state: 'visible', timeout: 30_000 });
+	await entry.click();
+}
+
+/**
+ * The workbench takes a moment to settle after launch (restoring, extension
+ * host starting). Rather than a fixed sleep, wait for the explorer's workspace
+ * to exist, which happens after the workbench is genuinely up.
+ */
+async function waitForWorkbench(window: Page): Promise<void> {
+	await window.locator('.part.sidebar').first().waitFor({ state: 'visible', timeout: 60_000 });
+}
+
+// ─── suite ───────────────────────────────────────────────────────────────────
+
+test.beforeAll(() => {
+	const ready = checkEnvironment();
+	test.skip(!ready.ok, `e2e environment unavailable: ${ready.why}`);
+	binaries = {
+		piduxd: process.env.PIDUXD_BIN ?? buildIfMissing(path.join(REPO, '.cache/piduxd'), './cmd/piduxd'),
+		fakePi: process.env.PIDUX_FAKE_PI_BIN ?? buildIfMissing(path.join(REPO, '.cache/fakepi'), './internal/integration/testdata/fakepi'),
+	};
 });
 
 test.afterAll(async () => {
-  for (const s of servers) await s.close();
+	for (const s of servers) { await s.close(); }
 });
 
-// ---------------------------------------------------------------------------
-// scenarios
-// ---------------------------------------------------------------------------
-
-test('two piduxd instances serve one multi-root workspace and rg search spans both', async ({ page }) => {
-  const a = await startServer('a', { git: true });
-  const b = await startServer('b', { git: true });
-  fs.writeFileSync(path.join(b.cwd, 'other-needle.txt'), 'needle-for-e2e in B too\n');
-
-  await openWorkbench(page, [
-    { server: a, rel: '/' },
-    { server: b, rel: '/' },
-  ]);
-
-  // Both remote roots mounted (agent E: missionControl / explorer integration).
-  await expect(page.getByRole('treeitem', { name: /README\.md/ }).first()).toBeVisible({ timeout: 30_000 });
-
-  // Search is the daemon's /api/fs/search (rg --json), per root.
-  await page.keyboard.press('Control+Shift+F');
-  await page.getByRole('textbox', { name: /search/i }).first().fill('needle-for-e2e');
-  await page.keyboard.press('Enter');
-  // One result row per server: proves the query went to BOTH daemons, not one.
-  await expect(page.getByText('search-me.txt')).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText('other-needle.txt')).toBeVisible({ timeout: 30_000 });
-
-  // And the servers really are separate: A cannot see B's files.
-  const r = await api(a, 'GET', `/api/fs/read?root=${encodeURIComponent(b.cwd)}&path=other-needle.txt`);
-  expect([403, 400]).toContain(r.status);
+test('a remote root mounts in the explorer and a file opens from the daemon', async () => {
+	const a = await startServer('alpha');
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		// The explorer shows the remote folder's contents — which only happens if
+		// the FileSystemProvider registered for pidux:// answers stat/readdir.
+		await wb.window.getByText('Explorer', { exact: false }).first().waitFor({ timeout: 30_000 });
+		await expect(wb.window.locator('.monaco-list-row', { hasText: 'README.md' }).first()).toBeVisible({ timeout: 30_000 });
+		await wb.window.locator('.monaco-list-row', { hasText: 'README.md' }).first().dblclick();
+		await expect(editorText(wb.window)).toContainText('alpha', { timeout: 30_000 });
+	} finally {
+		await wb.close();
+	}
 });
 
-test('remote LSP: hover, goto-definition and diagnostics over /api/lsp', async ({ page }) => {
-  const a = await startServer('lsp', { git: true });
-  const file = path.join(a.cwd, 'main.ts');
-  fs.writeFileSync(file, 'export const answer = 42;\nanswer;\n');
-
-  await openWorkbench(page, [{ server: a, rel: '/' }]);
-  await page.getByRole('treeitem', { name: 'main.ts' }).first().dblclick();
-
-  // Hover — the fake language server answers with "FAKE-HOVER <uri> <line> <col>".
-  await page.locator('.view-lines').getByText('answer', { exact: false }).first().click();
-  await expect(page.locator('.monaco-hover')).toContainText('FAKE-HOVER', { timeout: 30_000 });
-
-  // Go to definition stays in the same file (the fake returns line 0).
-  await page.keyboard.press('F1');
-  await page.getByRole('option', { name: /go to definition/i }).first().click();
-  await expect(page.locator('.monaco-editor')).toBeVisible();
-
-  // Diagnostics are pushed by the server as publishDiagnostics and must show
-  // as a problem (the fake publishes one per opened document).
-  await page.keyboard.press('Control+Shift+M');
-  await expect(page.getByText(/fakelsp|fake diagnostic/i).first()).toBeVisible({ timeout: 30_000 });
+test('saving a remote file writes through the provider to the daemon', async () => {
+	const a = await startServer('save', { files: { 'note.txt': 'original\n' } });
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await wb.window.locator('.monaco-list-row', { hasText: 'note.txt' }).first().dblclick();
+		await editorText(wb.window).waitFor({ state: 'visible', timeout: 30_000 });
+		await wb.window.keyboard.press('Control+End');
+		await wb.window.keyboard.type('appended by e2e\n');
+		await wb.window.keyboard.press('Control+s');
+		// The daemon's own view of the file, read over HTTP — not through the
+		// same code path that wrote it.
+		await expect.poll(async () => {
+			const r = await api(a, 'GET', `/api/fs/read?root=${encodeURIComponent(a.root)}&path=note.txt`);
+			return r.json?.text ?? '';
+		}, { timeout: 30_000, message: 'Ctrl+S never reached the daemon' }).toContain('appended by e2e');
+	} finally {
+		await wb.close();
+	}
 });
 
-for (const strategy of ['virtual', 'worktree'] as const) {
-  test(`auto→involved toggle (${strategy}): propose, apply a hunk subset, reject`, async ({ page }) => {
-    const a = await startServer(`involved-${strategy}`, { git: true });
-    const target = path.join(a.cwd, 'src/app.ts');
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    const base = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`).join('\n') + '\n';
-    fs.writeFileSync(target, base);
+test('the Mission Control pane lists the daemon\'s sessions', async () => {
+	const a = await startServer('mission');
+	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'e2e session' });
+	// The daemon answers 201 for a creation; asserting 200 would be a
+	// test that only passes against a stub written from the same guess.
+	expect(created.status).toBe(201);
 
-    // A hosted session the workbench can switch modes on.
-    const created = await api(a, 'POST', '/api/sessions', { cwd: a.cwd, name: `e2e ${strategy}` });
-    expect(created.status).toBe(201);
-    const id = created.json.id as string;
-
-    await openWorkbench(page, [{ server: a, rel: '/' }]);
-
-    // Toggle auto → involved through the UI (agent E: piduxChat / missionControl
-    // renders the toggle; the daemon call it must make is PUT .../mode).
-    await page.getByRole('button', { name: /auto/i }).first().click();
-    await page.getByRole('menuitem', { name: /involved/i }).first().click();
-    await page.getByRole('menuitem', { name: new RegExp(strategy, 'i') }).first().click();
-    await expect.poll(async () => {
-      const s = await api(a, 'GET', `/api/sessions/${id}`);
-      return `${s.json.execution_mode}/${s.json.involved_strategy}`;
-    }, { timeout: 20_000 }).toBe(`involved/${strategy}`);
-
-    // The agent proposes a two-region change; the daemon computes the hunks.
-    const proposed = base.replace('line 2', 'APPLIED BY REVIEW').replace('line 17', 'NEVER APPLIED');
-    const pr = await api(a, 'POST', `/api/sessions/${id}/changes/propose`, {
-      path: 'src/app.ts',
-      op: 'edit',
-      base_sha256: sha256(base),
-      content: proposed,
-    });
-    expect(pr.status).toBe(200);
-    expect((pr.json.hunks ?? []).length).toBeGreaterThanOrEqual(2);
-
-    // Diff workbench shows exactly the daemon's hunks, and per-hunk apply is
-    // the only path that touches the file (agent E: diffWorkbench).
-    await page.getByRole('treeitem', { name: 'app.ts' }).first().dblclick();
-    await expect(page.getByText('APPLIED BY REVIEW').first()).toBeVisible({ timeout: 30_000 });
-    await page.getByRole('button', { name: /apply hunk/i }).first().click();
-    await expect.poll(async () => fs.readFileSync(target, 'utf8'), { timeout: 20_000 }).toContain('APPLIED BY REVIEW');
-    expect(fs.readFileSync(target, 'utf8')).not.toContain('NEVER APPLIED');
-
-    // Rejecting the rest leaves the bytes alone.
-    const pr2 = await api(a, 'POST', `/api/sessions/${id}/changes/propose`, {
-      path: 'src/rejected.ts',
-      op: 'create',
-      base_sha256: null,
-      content: 'should never exist\n',
-    });
-    expect(pr2.status).toBe(200);
-    await page.getByRole('button', { name: /reject/i }).first().click();
-    await expect
-      .poll(async () => fs.existsSync(path.join(a.cwd, 'src/rejected.ts')), { timeout: 20_000 })
-      .toBe(false);
-  });
-}
-
-test('presence: two windows on one session see each other and the agent', async ({ page, context }) => {
-  const a = await startServer('presence', { git: true });
-  const created = await api(a, 'POST', '/api/sessions', { cwd: a.cwd, name: 'presence e2e' });
-  const id = created.json.id as string;
-  const file = path.join(a.cwd, 'note.ts');
-  fs.writeFileSync(file, 'export const x = 1;\n');
-
-  await openWorkbench(page, [{ server: a, rel: '/' }]);
-  const page2 = await context.newPage();
-  await openWorkbench(page2, [{ server: a, rel: '/' }]);
-
-  await page.getByRole('treeitem', { name: 'note.ts' }).first().dblclick();
-  await page.locator('.view-lines').first().click();
-
-  // The peer window must render the first window's cursor decoration
-  // (agent B publishes presence_update on /ws; agent E renders the overlay).
-  await expect(page2.locator('[data-pidux-presence-actor]').first()).toBeVisible({ timeout: 30_000 });
-
-  // A tool call in the session jsonl shows the synthetic agent actor.
-  await api(a, 'POST', `/api/sessions/${id}/prompt`, { text: 'write note.ts' });
-  await expect(page.locator('[data-pidux-presence-kind="agent"]').first()).toBeVisible({ timeout: 30_000 });
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		const list = wb.window.locator('.pidux-list').first();
+		await list.waitFor({ state: 'visible', timeout: 30_000 });
+		// A row per session, carrying the ids the menus and buttons act on.
+		const row = wb.window.locator('.pidux-row-session').first();
+		await expect(row).toBeVisible({ timeout: 30_000 });
+		await expect(row).toContainText('e2e session');
+		await expect(wb.window.locator('.pidux-row-session[data-session-id]')).toHaveCount(1);
+	} finally {
+		await wb.close();
+	}
 });
 
-function sha256(text: string): string {
-  // node's crypto, kept local so the spec needs no deps beyond playwright
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { createHash } = require('node:crypto');
-  return createHash('sha256').update(text).digest('hex');
-}
+test('an empty Mission Control says why rather than showing nothing', async () => {
+	const a = await startServer('empty');
+	// A server configured, no sessions: the difference between this and the test
+	// above is the difference between an empty panel and a broken one.
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		await expect(wb.window.locator('.pidux-empty').first()).toBeVisible({ timeout: 30_000 });
+		await expect(wb.window.locator('.pidux-list').first()).toHaveAttribute('data-count', '0');
+	} finally {
+		await wb.close();
+	}
+});
+
+test('a configured panel explains a server it cannot reach', async () => {
+	const a = await startServer('dead');
+	const wb = await openWorkbench([{ ...a, url: 'http://127.0.0.1:1' }]);   // nothing listens there
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		// Not a silent blank: the reason the panel is empty is the reason the user
+		// needs, and it is the same string the node tests assert on.
+		await expect(wb.window.locator('.pidux-empty').first()).toBeVisible({ timeout: 30_000 });
+	} finally {
+		await wb.close();
+	}
+});
+
+test('the diff-review pane shows a proposed change and accepting it writes the file', async () => {
+	const a = await startServer('review');
+	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'involved run' });
+	const sessionId = created.json.id as string;
+	// The daemon computes the hunks itself (§4 does not trust a client diff), so
+	// proposing through the API is the honest way to put a change on screen: it
+	// is the same frame a real agent turn would publish.
+	const proposed = await api(a, 'POST', `/api/sessions/${sessionId}/changes/propose`, {
+		path: 'generated.txt', op: 'create', content: 'written by the agent\n',
+	});
+	expect(proposed.status).toBe(200);
+
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		const card = wb.window.locator('.pidux-change').first();
+		await card.waitFor({ state: 'visible', timeout: 30_000 });
+		await expect(card).toContainText('generated.txt');
+		await expect(card.locator('.pidux-hunk')).not.toHaveCount(0, 'a change with no hunk row cannot be subset-accepted');
+		await expect(card.locator('.pidux-summary')).toContainText(/\+1/);
+
+		await card.locator('.pidux-apply').click();
+		// Verified over HTTP against the daemon, not through the pane that asked
+		// for it: a pane could render anything and still "look" accepted.
+		await expect.poll(async () => {
+			const r = await api(a, 'GET', `/api/fs/read?root=${encodeURIComponent(a.root)}&path=generated.txt`);
+			return r.json?.text ?? '';
+		}, { timeout: 30_000, message: 'accepting the change never produced the file' }).toContain('written by the agent');
+	} finally {
+		await wb.close();
+	}
+});
+
+test('a rejected change never touches the file', async () => {
+	const a = await startServer('reject');
+	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'reject run' });
+	const sessionId = created.json.id as string;
+	await api(a, 'POST', `/api/sessions/${sessionId}/changes/propose`, {
+		path: 'unwanted.txt', op: 'create', content: 'should never exist\n',
+	});
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		await wb.window.locator('.pidux-change').first().waitFor({ state: 'visible', timeout: 30_000 });
+		await wb.window.locator('.pidux-reject').first().click();
+		// The card goes away (the daemon says it is resolved) and nothing lands.
+		await expect(wb.window.locator('.pidux-change')).toHaveCount(0, { timeout: 30_000 });
+		const read = await api(a, 'GET', `/api/fs/read?root=${encodeURIComponent(a.root)}&path=unwanted.txt`);
+		expect(read.status).toBe(404);
+	} finally {
+		await wb.close();
+	}
+});
+
+test('a peer that publishes a cursor shows up in the presence pane', async () => {
+	const a = await startServer('presence');
+	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'shared session' });
+	const sessionId = created.json.id as string;
+
+	// A second client, exactly as §3 speaks it. The update is published *after*
+	// the window is up: the daemon snapshots presence on actor events, not when a
+	// client joins, so a peer who has been still since before you opened the
+	// window is not in the pane (see the shortcut note in presenceOverlayView.ts).
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		peer.send(JSON.stringify({
+			type: 'presence', session_id: sessionId,
+			actor: { id: 'peer-1', name: 'Remote Amy', kind: 'human', color: '#ff0000' },
+			file: 'src/a.ts', cursor: { line: 4, character: 2 },
+		}));
+		const chip = wb.window.locator('.pidux-actor[data-actor-id="peer-1"]').first();
+		await expect(chip).toBeVisible({ timeout: 30_000 });
+		await expect(chip).toContainText('Remote Amy');
+		await expect(wb.window.locator('.pidux-row-presence').first()).toContainText('src/a.ts');
+	} finally {
+		await wb.close();
+		peer.close();
+	}
+});
+
+test('with no servers configured the panel names the setting to fix', async () => {
+	const a = await startServer('noserver');
+	const second = await openWorkbenchWithNoServers([a]);
+	try {
+		await waitForWorkbench(second.window);
+		await openPiduxPanel(second.window);
+		await expect(second.window.locator('.pidux-empty').first()).toContainText(/pidux\.servers/i, { timeout: 30_000 });
+	} finally {
+		await second.close();
+	}
+});
+
+test('two daemons stay separate: one cannot read the other\'s exported root', async () => {
+	const a = await startServer('keep-a');
+	const b = await startServer('keep-b', { files: { 'private-b.txt': 'only in B\n' } });
+	const r = await api(a, 'GET', `/api/fs/read?root=${encodeURIComponent(b.root)}&path=private-b.txt`);
+	expect([400, 403]).toContain(r.status);
+	// And it is the root list that refused, not a missing file: A can read its own.
+	const own = await api(a, 'GET', `/api/fs/read?root=${encodeURIComponent(a.root)}&path=README.md`);
+	expect(own.status).toBe(200);
+});

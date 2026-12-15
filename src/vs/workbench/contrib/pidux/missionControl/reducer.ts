@@ -443,7 +443,11 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 			const key = sessionKey(ctx.serverId, sessionId);
 			next = touchSession(next, ctx.serverId, sessionId);
 			const prev = next.sessions[key];
-			const presence = reducePresence(prev.presence, { type: ev.type, data: ev.data }, now);
+			// The payload is the event itself (§3's top-level shape). Accepting a
+			// data-wrapped frame as well would keep a silent second spelling of the
+			// same protocol alive, which is how this fold stopped working in the
+			// first place, so the daemon's shape is the only one.
+			const presence = reducePresence(prev.presence, { type: ev.type, data: ev }, now);
 			next = { ...next, sessions: { ...next.sessions, [key]: bump({ ...prev, presence, stale: false }) } };
 			return next;
 		}

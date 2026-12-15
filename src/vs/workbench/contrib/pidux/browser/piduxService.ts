@@ -1,0 +1,241 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *--------------------------------------------------------------------------------------------*/
+
+/**
+ * The workbench handle on the pidux daemons: the configured servers, the state
+ * folded from the hub frames the extension host forwards, and the way back out
+ * for actions (accept, reject, abort, mode).
+ *
+ * The renderer has no network — its CSP is `default-src 'none'` with no
+ * `connect-src`, which is why extensions own I/O in this product — so the
+ * connection lives in extensions/pidux-hub and the two sides meet at three
+ * command ids:
+ *
+ *   pidux._bridge.frames   extension → workbench, one hub frame + its server id
+ *   pidux._bridge.status   extension → workbench, the socket's link state
+ *   pidux._bridge.request  workbench → extension, perform an HttpRequest (or
+ *                          hydrate, for GET /api/sessions) and return the reply
+ *
+ * Those ids are contributed by neither package.json nor the command palette:
+ * they are an internal seam, prefixed to keep a user's setting or another
+ * extension from colliding with them by accident.
+ */
+
+import { Emitter } from '../../../../base/common/event.js';
+import type { Event } from '../../../../base/common/event.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
+import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { IExtensionService } from '../../../services/extensions/common/extensions.js';
+import { PiduxState, parseServers } from './piduxState.js';
+import type { ServerRef } from './piduxState.js';
+import type { HttpRequest, HubEvent, SessionRow } from '../protocol.js';
+
+export const IPiduxService = createDecorator<IPiduxService>('piduxService');
+
+/** extension → workbench: one hub frame that belongs to `serverId`. */
+export const BRIDGE_FRAMES_COMMAND = 'pidux._bridge.frames';
+/** extension → workbench: the socket's link state for a server. */
+export const BRIDGE_STATUS_COMMAND = 'pidux._bridge.status';
+/** workbench → extension: perform a request (or hydrate) against a server. */
+export const BRIDGE_REQUEST_COMMAND = 'pidux._bridge.request';
+/** workbench → extension: GET /api/sessions, returning the rows. */
+export const BRIDGE_HYDRATE_COMMAND = 'pidux._bridge.hydrate';
+
+/** Contributes `pidux.servers`, so its package.json must be loaded before the
+ *  workbench can resolve that key — see start()'s activateById. */
+const PIDUX_EXTENSION_ID = 'pidux.pidux-hub';
+
+export interface PiduxReply {
+	readonly status: number;
+	readonly body: unknown;
+}
+
+export interface IPiduxService {
+	readonly _serviceBrand: undefined;
+
+	/** Undefined until the servers are configured. */
+	getState(): PiduxState | undefined;
+
+	/** The server list as accepted by parseServers (junk entries already dropped). */
+	getServers(): readonly ServerRef[];
+
+	/** Anything the panels should say out loud instead of silently being empty. */
+	getProblems(): readonly string[];
+
+	/** Fired when the folded state or the problem list changed. */
+	readonly onDidChange: Event<void>;
+
+	/** Activate the extension, read `pidux.servers`, take the bridge. */
+	start(): Promise<void>;
+
+	/** Pull each server's session list so the panels are not blank at startup. */
+	hydrateAll(): Promise<void>;
+
+	/** Perform one of the pure builders' requests through the extension host. */
+	perform(serverId: string, request: HttpRequest): Promise<PiduxReply>;
+}
+
+export class PiduxService extends Disposable implements IPiduxService {
+	declare readonly _serviceBrand: undefined;
+
+	private readonly _onDidChange = this._register(new Emitter<void>());
+	readonly onDidChange = this._onDidChange.event;
+
+	private state: PiduxState | undefined;
+	private servers: readonly ServerRef[] = [];
+	private problems: string[] = [];
+	private starting: Promise<void> | undefined;
+	private bridgeTaken = false;
+
+	constructor(
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IExtensionService private readonly extensionService: IExtensionService,
+		@ICommandService private readonly commandService: ICommandService,
+		@ILogService private readonly logService: ILogService,
+	) {
+		super();
+	}
+
+	getState(): PiduxState | undefined {
+		return this.state;
+	}
+
+	getServers(): readonly ServerRef[] {
+		return this.servers;
+	}
+
+	getProblems(): readonly string[] {
+		return this.problems;
+	}
+
+	async start(): Promise<void> {
+		if (!this.starting) {
+			this.starting = this.doStart();
+		}
+		return this.starting;
+	}
+
+	private async doStart(): Promise<void> {
+		this.takeBridge();
+		// `pidux.servers` is contributed by the extension's package.json, and an
+		// unregistered key resolves to {} rather than to what settings.json says.
+		// The extension activates on onStartupFinished anyway; waiting here is
+		// what makes the panels readable the moment the window opens instead of
+		// after an activation nobody knew was pending.
+		try {
+			await this.extensionService.activateById(new ExtensionIdentifier(PIDUX_EXTENSION_ID), {
+				activationEvent: 'onPiduxPanels',
+				extensionId: new ExtensionIdentifier(PIDUX_EXTENSION_ID),
+				startup: false,
+			});
+		} catch (err) {
+			// A missing extension (an unbranded build) is why the panels are empty,
+			// not a reason to throw during startup.
+			this.problem(`${PIDUX_EXTENSION_ID} did not activate: ${err instanceof Error ? err.message : String(err)}`);
+		}
+
+		const raw = this.configurationService.getValue<unknown>('pidux.servers');
+		this.servers = parseServers(raw, msg => this.problem(msg));
+		if (!this.servers.length) {
+			this.state = undefined;
+			this._onDidChange.fire();
+			return;
+		}
+		this.state = this._register(new PiduxState(this.servers, {
+			now: () => Date.now(),
+			setTimeout: (fn, ms) => setTimeout(fn, ms),
+			clearTimeout: handle => clearTimeout(handle),
+		}, () => this._onDidChange.fire()));
+		this.state.start();
+		this._onDidChange.fire();
+	}
+
+	/**
+	 * Take the inbound side of the bridge exactly once per window. Registered as
+	 * ordinary commands so the extension host reaches them the same way it
+	 * reaches any workbench command — no new protocol, no new channel.
+	 */
+	private takeBridge(): void {
+		if (this.bridgeTaken) {
+			return;
+		}
+		this.bridgeTaken = true;
+		this._register(CommandsRegistry.registerCommand(BRIDGE_FRAMES_COMMAND, (accessor, args: { serverId?: unknown; event?: unknown }) => {
+			const service = accessor.get<IPiduxService>(IPiduxService);
+			if (typeof args?.serverId !== 'string' || !args.event) {
+				return false;
+			}
+			service.getState()?.ingest(args.serverId, args.event as HubEvent);
+			return true;
+		}));
+		this._register(CommandsRegistry.registerCommand(BRIDGE_STATUS_COMMAND, (accessor, args: { serverId?: unknown; link?: unknown; latencyMs?: unknown; error?: unknown }) => {
+			const service = accessor.get<IPiduxService>(IPiduxService);
+			if (typeof args?.serverId !== 'string') {
+				return false;
+			}
+			const link = args.link === 'connected' || args.link === 'reconnecting' || args.link === 'down'
+				? args.link
+				: 'reconnecting';
+			service.getState()?.link(args.serverId, link, {
+				latencyMs: typeof args.latencyMs === 'number' ? args.latencyMs : null,
+				error: typeof args.error === 'string' ? args.error : null,
+			});
+			return true;
+		}));
+	}
+
+	async hydrateAll(): Promise<void> {
+		const state = this.state ?? (await this.start(), this.state);
+		if (!state) {
+			return;
+		}
+		for (const srv of state.getServers()) {
+			try {
+				const reply = await this.commandService.executeCommand<{ sessions?: unknown; changes?: unknown }>(BRIDGE_HYDRATE_COMMAND, { serverId: srv.id });
+				const rows = Array.isArray(reply?.sessions) ? reply.sessions as SessionRow[] : undefined;
+				if (!rows) {
+					this.problem(`${srv.id}: the extension returned no session rows`);
+					continue;
+				}
+				state.ingestRows(srv.id, rows);
+				if (Array.isArray(reply?.changes)) {
+					for (const change of reply!.changes as Array<{ session_id?: string; id?: string }>) {
+						if (!change?.session_id || !change.id) {
+							continue;
+						}
+						state.ingest(srv.id, { type: 'proposed_change', session_id: change.session_id, data: change } as any);
+					}
+				}
+			} catch (err) {
+				this.problem(`${srv.id}: could not list sessions (${err instanceof Error ? err.message : String(err)})`);
+			}
+		}
+	}
+
+	async perform(serverId: string, request: HttpRequest): Promise<PiduxReply> {
+		try {
+			const reply = await this.commandService.executeCommand<PiduxReply>(BRIDGE_REQUEST_COMMAND, { serverId, request });
+			if (!reply || typeof reply.status !== 'number') {
+				return { status: 0, body: { error: 'the pidux extension did not answer' } };
+			}
+			return reply;
+		} catch (err) {
+			return { status: 0, body: { error: err instanceof Error ? err.message : String(err) } };
+		}
+	}
+
+	private problem(msg: string): void {
+		this.problems.push(msg);
+		this.logService.warn(`[pidux] ${msg}`);
+		this._onDidChange.fire();
+	}
+}
+
+registerSingleton(IPiduxService, PiduxService, InstantiationType.Delayed);

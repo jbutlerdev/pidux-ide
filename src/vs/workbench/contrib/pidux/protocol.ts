@@ -24,6 +24,18 @@ export interface HubEvent<D = unknown> {
 	type: string;
 	session_id?: string;
 	data?: D;
+
+	// protocol-v2 §3: presence frames carry their payload at the top level, not
+	// under `data` (see daemon/internal/presence/presence.go, which marshals
+	// {"type","session_id","actor","file","cursor",…} directly). They are
+	// declared here because a fold that reads them out of `data` instead simply
+	// never sees a peer — no error, no crash, an empty presence list forever.
+	actor?: PresenceActor;
+	file?: string | null;
+	cursor?: TextPos | null;
+	selection?: TextSelection | null;
+	following?: string | null;
+	actors?: PresenceActor[];
 }
 
 /** A request the workbench would send. Kept as data (not a fetch call) so the

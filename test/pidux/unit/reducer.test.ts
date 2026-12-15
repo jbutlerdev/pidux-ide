@@ -28,6 +28,14 @@ const S = "srv";
 const T0 = 1_000_000;
 const ctx = (now = T0, at?: number) => ({ serverId: S, now, ...(at === undefined ? {} : { at }) });
 
+/**
+ * A presence frame as the daemon sends it: payload at the top level (§3), not
+ * under `data`. Kept separate from ev() so the two shapes cannot be confused.
+ */
+function pev(type: string, sessionId: string | undefined, payload: Record<string, unknown>): any {
+	return { type, session_id: sessionId, ...payload };
+}
+
 function ev(type: string, sessionId: string | undefined, data?: unknown): HubEvent {
 	return { type, ...(sessionId === undefined ? {} : { session_id: sessionId }), ...(data === undefined ? {} : { data }) };
 }
@@ -227,7 +235,7 @@ describe("fold — proposed changes, components, dialogs", () => {
 		assert.equal(reduce(st, { type: "message" } as HubEvent, ctx()), st);
 		assert.equal(reduce(st, ev("component", "s1", { tree: {} }), ctx()), st);
 		assert.equal(reduce(st, ev("component_remove", "s1", { id: "nope" }), ctx()), st);
-		assert.equal(reduce(st, ev("presence_state", undefined, { actors: [] }), ctx()), st);
+		assert.equal(reduce(st, pev("presence_state", undefined, { actors: [] }), ctx()), st);
 	});
 
 	it("maps an unrecognised status to unknown instead of guessing", () => {
@@ -347,13 +355,13 @@ describe("subagent cards", () => {
 	it("appears on the agent's presence, follows the session's life, and vanishes on eviction", () => {
 		let st = seeded();
 		st = reduce(st, ev("status", "s1", { status: "running" }), ctx());
-		st = reduce(st, ev("presence_update", "s1", { actor: agent, file: "src/a.ts", cursor: { line: 3, character: 0 } }), ctx());
+		st = reduce(st, pev("presence_update", "s1", { actor: agent, file: "src/a.ts", cursor: { line: 3, character: 0 } }), ctx());
 		let cards = foldSubagents(st, S);
 		assert.equal(cards.length, 1);
 		assert.deepEqual([cards[0].name, cards[0].status, cards[0].file, cards[0].source], ["auth refactor", "running", "src/a.ts", "presence"]);
 
 		// the agent's file moves as it works
-		st = reduce(st, ev("presence_update", "s1", { actor: agent, file: "src/b.ts", cursor: { line: 9, character: 2 } }), ctx(T0 + 10));
+		st = reduce(st, pev("presence_update", "s1", { actor: agent, file: "src/b.ts", cursor: { line: 9, character: 2 } }), ctx(T0 + 10));
 		assert.equal(foldSubagents(st, S)[0].file, "src/b.ts");
 
 		// the turn settles → the card goes idle but stays visible
@@ -361,13 +369,13 @@ describe("subagent cards", () => {
 		assert.equal(foldSubagents(st, S)[0].status, "idle");
 
 		// the daemon's TTL eviction, published as a snapshot without the actor
-		st = reduce(st, ev("presence_state", "s1", { actors: [] }), ctx(T0 + 30));
+		st = reduce(st, pev("presence_state", "s1", { actors: [] }), ctx(T0 + 30));
 		assert.deepEqual(foldSubagents(st, S), []);
 	});
 
 	it("the client-side TTL evicts too, with the injected clock", () => {
 		let st = seeded();
-		st = reduce(st, ev("presence_update", "s1", { actor: agent, file: "a.ts", cursor: { line: 1, character: 0 } }), ctx());
+		st = reduce(st, pev("presence_update", "s1", { actor: agent, file: "a.ts", cursor: { line: 1, character: 0 } }), ctx());
 		assert.equal(foldSubagents(evictPresence(st, T0 + 89_000), S).length, 1);
 		assert.deepEqual(foldSubagents(evictPresence(st, T0 + 90_001), S), []);
 		assert.equal(evictPresence(st, T0 + 1), st, "no spurious state churn");
@@ -375,12 +383,12 @@ describe("subagent cards", () => {
 
 	it("ignores human actors and keeps a stable colour across a reconnect", () => {
 		let st = seeded();
-		st = reduce(st, ev("presence_update", "s1", { actor: { id: "c1", name: "jacob", kind: "human", color: "#7aa2f7" }, file: "a.ts", cursor: { line: 1, character: 0 } }), ctx());
+		st = reduce(st, pev("presence_update", "s1", { actor: { id: "c1", name: "jacob", kind: "human", color: "#7aa2f7" }, file: "a.ts", cursor: { line: 1, character: 0 } }), ctx());
 		assert.deepEqual(foldSubagents(st, S), []);
-		st = reduce(st, ev("presence_update", "s1", { actor: agent, file: "a.ts", cursor: { line: 1, character: 0 } }), ctx());
+		st = reduce(st, pev("presence_update", "s1", { actor: agent, file: "a.ts", cursor: { line: 1, character: 0 } }), ctx());
 		const colour = foldSubagents(st, S)[0].color;
-		st = reduce(st, ev("presence_state", "s1", { actors: [] }), ctx(T0 + 5));
-		st = reduce(st, ev("presence_update", "s1", { actor: agent, file: "a.ts", cursor: { line: 1, character: 0 } }), ctx(T0 + 60));
+		st = reduce(st, pev("presence_state", "s1", { actors: [] }), ctx(T0 + 5));
+		st = reduce(st, pev("presence_update", "s1", { actor: agent, file: "a.ts", cursor: { line: 1, character: 0 } }), ctx(T0 + 60));
 		assert.equal(foldSubagents(st, S)[0].color, colour);
 	});
 
@@ -403,8 +411,8 @@ describe("subagent cards", () => {
 	it("running cards come first, then by last-seen", () => {
 		let st = seeded();
 		st = reduce(st, ev("status", "s1", { status: "running" }), ctx());
-		st = reduce(st, ev("presence_update", "s1", { actor: { id: "agent:old", name: "old", kind: "agent" }, file: "a.ts", cursor: { line: 1, character: 0 } }), ctx(T0));
-		st = reduce(st, ev("presence_update", "s1", { actor: { id: "agent:new", name: "new", kind: "agent" }, file: "b.ts", cursor: { line: 1, character: 0 } }), ctx(T0 + 100));
+		st = reduce(st, pev("presence_update", "s1", { actor: { id: "agent:old", name: "old", kind: "agent" }, file: "a.ts", cursor: { line: 1, character: 0 } }), ctx(T0));
+		st = reduce(st, pev("presence_update", "s1", { actor: { id: "agent:new", name: "new", kind: "agent" }, file: "b.ts", cursor: { line: 1, character: 0 } }), ctx(T0 + 100));
 		assert.deepEqual(foldSubagents(st, S).map(c => c.name), ["new", "old"]);
 	});
 });

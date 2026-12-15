@@ -1,0 +1,169 @@
+/**
+ * The panels' state store: config parsing, the fold from hub frames to the rows
+ * the panes paint, hydration rows, link reporting and peer eviction.
+ *
+ * There is no socket here any more (the renderer's CSP forbids one — see
+ * piduxState.ts), so the fakes are just a clock: frames go in the way the
+ * extension's bridge delivers them, and the assertions are on what a user would
+ * see. A test that could pass with the fold deleted is the failure this file
+ * exists to prevent, so several of them assert on the *absence* of something.
+ *
+ * Run: node --experimental-strip-types --import test/pidux/registerTsHooks.mjs \
+ *        --test test/pidux/unit/piduxState.test.ts
+ */
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { PiduxState, parseServers } from "../../../src/vs/workbench/contrib/pidux/browser/piduxState.js";
+import { renderMissionStrip } from "../../../src/vs/workbench/contrib/pidux/missionControl/missionControlView.js";
+import { groupByFile } from "../../../src/vs/workbench/contrib/pidux/presenceOverlay/actorMap.js";
+
+function makeClock(start = 1_000) {
+	const queue: { at: number; fn: () => void; id: number }[] = [];
+	let id = 0;
+	let now = start;
+	return {
+		now: () => now,
+		set(fn: () => void, ms: number): number { const h = ++id; queue.push({ at: now + ms, fn, id: h }); return h; },
+		clear(handle: number): void { const i = queue.findIndex(t => t.id === handle); if (i >= 0) { queue.splice(i, 1); } },
+		advance(ms: number): void {
+			now += ms;
+			for (;;) {
+				const due = queue.filter(t => t.at <= now).sort((a, b) => a.at - b.at)[0];
+				if (!due) { return; }
+				queue.splice(queue.indexOf(due), 1);
+				due.fn();
+			}
+		},
+		pending: () => queue.length,
+	};
+}
+
+const SERVER = [{ id: "lab", baseUrl: "http://h:8899", token: "t", name: "Lab box" }];
+
+function store(servers = SERVER, opts: { presenceIntervalMs?: number } = {}) {
+	const clock = makeClock();
+	const changes: number[] = [];
+	const s = new PiduxState(servers, {
+		now: clock.now,
+		setTimeout: (fn, ms) => clock.set(fn, ms),
+		clearTimeout: h => clock.clear(h),
+		...opts,
+	}, () => changes.push(clock.now()));
+	s.start();
+	return { store: s, clock, changes };
+}
+
+const SESSION_FRAME = {
+	type: "session",
+	session_id: "s1",
+	data: { id: "s1", mode: "hosted", name: "auth refactor", cwd: "/repo", status: "running", model: null },
+};
+
+const PROPOSED_FRAME = {
+	type: "proposed_change",
+	session_id: "s1",
+	data: {
+		id: "c1", session_id: "s1", path: "src/a.ts", op: "edit", base_sha256: "b", content: "x\n",
+		hunks: [{ old_start: 1, old_lines: 1, new_start: 1, new_lines: 2, context: "x", added: 1, removed: 0 }],
+		status: "pending", created_at: "now",
+	},
+};
+
+// ─── config ──────────────────────────────────────────────────────────────────
+
+describe("parseServers", () => {
+	it("accepts what works and reports why the rest was dropped", () => {
+		const problems: string[] = [];
+		const got = parseServers([
+			{ id: "lab", baseUrl: "http://h:8899/", token: "t" },
+			{ id: " home ", baseUrl: "https://a.b", token: "t", name: " Home " },
+			{ baseUrl: "http://no-id", token: "t" },
+			{ id: "x", baseUrl: "h://nope", token: "t" },
+			{ id: "lab", baseUrl: "http://dup", token: "t" },
+			"just a string",
+		], m => problems.push(m));
+		assert.deepEqual(got.map(s => s.id), ["lab", "home"]);
+		assert.equal(got[0].baseUrl, "http://h:8899");
+		assert.equal(got[1].name, " Home ");
+		assert.equal(problems.length, 4, problems.join("\n"));
+	});
+
+	it("is silent when the setting is simply absent", () => {
+		const problems: string[] = [];
+		assert.deepEqual(parseServers(undefined, m => problems.push(m)), []);
+		assert.equal(problems.length, 0, "unset is not a mistake to warn about");
+		assert.equal(parseServers({ oops: true }, () => undefined).length, 0);
+	});
+});
+
+// ─── frames → what the panels show ──────────────────────────────────────────
+
+describe("PiduxState", () => {
+	it("folds hub frames into the rows Mission Control paints", () => {
+		const h = store();
+		h.store.ingest("lab", SESSION_FRAME as any);
+		h.store.ingest("lab", PROPOSED_FRAME as any);
+		const rows = renderMissionStrip(h.store.getState());
+		assert.deepEqual(rows.map(r => r.kind), ["server", "session"]);
+		assert.equal(rows[0].label, "Lab box", "the server's own name, not its id");
+		assert.equal(rows[1].label, "auth refactor");
+		assert.match(rows[1].description ?? "", /1 change to review/);
+		assert.equal(rows[1].context["pidux.session.canSteer"], true);
+		assert.ok(h.changes.length >= 3, "every frame asks for a repaint (start + 2)");
+	});
+
+	it("keeps two servers' sessions apart", () => {
+		const h = store([{ id: "a", baseUrl: "http://a", token: "t" }, { id: "b", baseUrl: "http://b", token: "t" }]);
+		h.store.ingest("a", { type: "session", session_id: "s1", data: { id: "s1", mode: "hosted", name: "in A", cwd: "/a", status: "idle" } } as any);
+		h.store.ingest("b", { type: "session", session_id: "s1", data: { id: "s1", mode: "hosted", name: "in B", cwd: "/b", status: "idle" } } as any);
+		const labels = renderMissionStrip(h.store.getState()).filter(r => r.kind === "session").map(r => r.label);
+		assert.deepEqual(labels, ["in A", "in B"], "the same session id on two servers is two sessions");
+	});
+
+	it("ignores a bridge payload that is not a frame instead of throwing", () => {
+		const h = store();
+		for (const junk of [undefined, null, {}, { type: 42 }, "text"]) {
+			h.store.ingest("lab", junk as any);
+		}
+		assert.equal(renderMissionStrip(h.store.getState()).length, 1, "only the server badge survives");
+	});
+
+	it("hydrates from /api/sessions rows and counts what it accepted", () => {
+		const h = store();
+		const accepted = h.store.ingestRows("lab", [
+			{ id: "s1", mode: "hosted", name: "from list", cwd: "/r", status: "exited" },
+			{ mode: "hosted", name: "no id" },
+			undefined,
+		] as any);
+		assert.equal(accepted, 1);
+		const rows = renderMissionStrip(h.store.getState());
+		assert.equal(rows[1].label, "from list");
+		assert.equal(rows[1].tone, "warn", "an exited session is not shown as healthy");
+	});
+
+	it("reports the link the extension's socket reports", () => {
+		const h = store();
+		h.store.link("lab", "connected", { latencyMs: 12 });
+		let badge = renderMissionStrip(h.store.getState())[0];
+		assert.equal(badge.tone, "ok");
+		h.store.link("lab", "down", { error: "no frames" });
+		badge = renderMissionStrip(h.store.getState())[0];
+		assert.equal(badge.tone, "error");
+	});
+
+	it("drops a peer nobody has heard from, and stops the sweep when disposed", () => {
+		const h = store(SERVER, { presenceIntervalMs: 1000 });
+		h.store.ingest("lab", SESSION_FRAME as any);
+		h.store.ingest("lab", {
+			type: "presence_update", session_id: "s1",
+			actor: { id: "amy", name: "Amy", kind: "human" }, file: "src/a.ts", cursor: { line: 3, character: 1 },
+		} as any);
+		assert.equal(groupByFile(h.store.getState().sessions["lab\u0000s1"].presence).length, 1);
+		h.clock.advance(61_000);            // past the 60s human TTL, plus sweeps
+		assert.equal(groupByFile(h.store.getState().sessions["lab\u0000s1"].presence).length, 0, "a stale cursor looks exactly like a person who is still here");
+		h.store.dispose();
+		const before = h.clock.pending();
+		h.clock.advance(60_000);
+		assert.equal(h.clock.pending(), before, "dispose must not leave a timer rescheduling itself");
+	});
+});
