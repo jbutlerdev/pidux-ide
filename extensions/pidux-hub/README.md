@@ -49,25 +49,39 @@ daemon behind Access authenticates the API and leaves the socket at
 is a ticket/subprotocol or cookie, and it is not needed until the IDE really
 sits behind Access.
 
-## Status — read this before you debug activation
+## What is live, and what is not
 
-The **logic** is complete and tested. The **adapters are not**: `register.ts`
-still has the `vscode` registrations commented out, so `package.json` points
-`main` at the barrel and activating this extension currently does nothing.
-What remains is mechanical, and each adapter's needed APIs are listed in the
-source it registers:
+The adapters exist and run: `register.ts` registers the `pidux://`
+FileSystemProvider (`stat`/`readFile`/`writeFile`/`createDirectory`/`delete`/
+`rename`, plus `onDidChangeFile` from `WS /api/fs/watch`), the language
+features that ride `WS /api/lsp/{lsp_id}` through the daemon-owned server, the
+inline-completion provider, the hub connection behind the status-bar item, and
+the commands.
 
-- `remoteFsProvider` → `vscode.FileSystemProvider` (`stat`, `readFile`,
-  `writeFile`, `createDirectory`, `delete`, `rename`,
-  `onDidChangeFile` fed by `WS /api/fs/watch`) + `FileSearchProvider` /
-  `TextSearchProvider` over `/api/fs/find` + `/api/fs/search`.
-- `remoteLspBridge` → a `TextDocumentContentProvider` for the `pidux://`
-  scheme plus the language-client transport over `WS /api/lsp/{lsp_id}`.
-  Frames without a `jsonrpc` member are daemon keepalives — ignore them.
-- `fimCompletion` → `languages.registerInlineCompletionItemProvider`.
-- `hubManager` → status bar + the Mission Control view in
-  `src/vs/workbench/contrib/pidux`.
+What is **not** here is the workbench UI: the Mission Control strip, the diff
+review panel and the presence overlay live in
+`src/vs/workbench/contrib/pidux`, where the read-models are written and tested
+but the view panes that render them are not, and nothing is imported by
+`workbench.common.main.ts` yet. Opening a pidux folder therefore gives you a
+working editor, completions, hover, inline completion and the status bar — not
+the panels.
 
-They were left unwritten on purpose: they cannot be type-checked in the
-container this was developed in (`pnpm install` has not run), and unverifiable
-glue that looks finished is worse than a named gap.
+## Checking it in the real workbench
+
+The node suites cannot import `vscode`, so they cannot see any of the above.
+`smoke.ts` runs inside the extension host against a real daemon:
+
+```sh
+./test/pidux/smoke.sh                      # prints PIDUX-SMOKE lines, exits non-zero on failure
+./test/pidux/smoke.sh --keep               # leaves the window up on $DISPLAY for a screenshot
+```
+
+It asserts the things a mock lets through: that `pidux://` paths resolve to the
+daemon's roots, that `.env` is never offered by the explorer, that a save with
+a stale base hash is *refused* rather than silently winning, that invalid
+UTF-8 is refused rather than mangled, that a language server the daemon spawned
+saw `textDocument/didOpen` and was given a daemon-side `file://` URI, and that
+the inline-completion request carried the document's prefix and the configured
+model. It expects a daemon exporting one root containing `notes.txt`;
+`test/pidux/fakels.mjs` is the language server, and a local fake
+OpenAI-compatible endpoint is started by the smoke itself.

@@ -29,15 +29,22 @@ cd extensions/pidux-hub && node --experimental-strip-types --test src/*.test.ts
 node --experimental-strip-types --test "src/vs/workbench/contrib/pidux/**/*.test.ts"
 ```
 
-215 tests. The rule that keeps them runnable — and the code honest — is that
+257 tests (104 extension, 153 workbench read-models). The rule that keeps them runnable — and the code honest — is that
 **no file a test imports may contain `import … from "vscode"`**; the host API
 lives in `register.ts` / `*Contribution.ts` / `*View.ts`, which are thin on
 purpose and not covered by those suites.
 
-Everything else (`pnpm install`, `compile`, the Electron smoke run) needs
-node 24.22.3 per `.nvmrc` and has not been run in the container this was
-developed in. `test/e2e/pidux.spec.ts` self-skips unless `PIDUXD_BIN`,
-`PIDUX_FAKE_PI_BIN` and `CODE_OSS_BIN` are provided.
+`pnpm install` and the build need node 24.22.3 per `.nvmrc`; CI runs
+`pnpm install --frozen-lockfile && npm run compile-client` on every push, and
+that job — not a mock — is what catches a wrong `vscode` API signature.
+
+For the layer above unit tests there are two harnesses, both self-skipping
+without binaries:
+
+```sh
+./test/pidux/smoke.sh        # extension host + real daemon; see extensions/pidux-hub/README.md
+test/e2e/pidux.spec.ts       # playwright; needs PIDUXD_BIN, PIDUX_FAKE_PI_BIN, CODE_OSS_BIN
+```
 
 ## Where the protocol lives
 

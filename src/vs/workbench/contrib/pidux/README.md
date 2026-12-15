@@ -49,7 +49,7 @@ mid-turn, subagent card lifecycle, mode-toggle payload, the hunk-subset table
 follow-mode hysteresis + mouse-break, presence TTL with an injected clock,
 colour stability across reconnects.
 
-## Status — vendored, not yet contributed
+## Status — read-models only, and not yet contributed
 
 Nothing here is imported by `workbench.common.main.ts` yet, so it is dead
 weight in no bundle and registers no view, action or context key. That is
@@ -57,7 +57,11 @@ deliberate: `*Contribution.ts` files declare host *interfaces*
 (`IMissionControlHost`, `IDiffWorkbenchHost`, `IPresenceHost`) and the
 read-model→render mappers, but the `Registry.as(...)` / `registerAction2` /
 `registerEditorContribution` calls that make them appear are not written, and
-cannot be verified until `pnpm install` has run in this fork.
+cannot be verified without a running workbench. The extension side
+(`extensions/pidux-hub`) does run and is checked in the real extension host by
+`test/pidux/smoke.sh`; these panels are the next layer, and the reason they are
+not written yet is the same one the rest of this repo follows: UI that no
+harness has ever rendered is a gap described honestly, not a feature delivered.
 
 The hunk numbers this code renders are the daemon's, not the UI's — the Go
 side runs the same vectors byte-for-byte in
