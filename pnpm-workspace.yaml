@@ -142,7 +142,7 @@ allowBuilds:
   fsevents@1.2.13: true
   fsevents@2.3.2: true
   fsevents@2.3.3: true
-  kerberos@2.1.1: true
+  kerberos@2.1.1: false   # the runner image has no gssapi/gssapi.h; upstream builds it because Microsoft does
   koffi@3.2.1: false
   native-is-elevated@0.9.0: true
   native-keymap@3.5.0: true
