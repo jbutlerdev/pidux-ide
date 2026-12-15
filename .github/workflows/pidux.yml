@@ -49,12 +49,18 @@ jobs:
       # MIT Kerberos headers, native-keymap needs X11 headers, and
       # @playwright/browser-chromium's postinstall downloads a browser from a
       # CDN that answers 429 under GitHub's egress quota. None of that is a
-      # signal about this code, so dependency build scripts are skipped — but
-      # the repo's OWN postinstall must still run, because that script
-      # (build/npm/postinstall.ts) is what installs the `build/` folder's
-      # dependencies; without it the build dies on a missing `minimatch`.
-      # Checked from a clean tree: node_modules, build/node_modules and out/
-      # deleted, then these three commands in order, exit 0.
+      # signal about this code. So the two dependency trees the build actually
+      # reads are installed directly, with no lifecycle scripts, instead of
+      # running build/npm/postinstall.ts — which also installs remote/, the
+      # server project, where kerberos is compiled and dies. `build/`'s tree is
+      # the one that matters: skipping it fails the build on a missing
+      # `minimatch`, because those are the gulp toolchain's own dependencies.
+      # Verified from a clean tree (node_modules, build/node_modules, out/,
+      # extensions/pidux-hub/out all deleted): these four commands, exit 0.
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: npm run postinstall
+      - run: pnpm -C build install --frozen-lockfile --ignore-scripts
       - run: npm run compile-client
+      # The adapters in extensions/pidux-hub are compiled by the same gulp
+      # pipeline; compile-client alone does not look at them, and they are the
+      # files that talk to the daemon.
+      - run: npm run gulp compile-extension:pidux-hub
