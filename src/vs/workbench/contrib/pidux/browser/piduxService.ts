@@ -97,6 +97,7 @@ export class PiduxService extends Disposable implements IPiduxService {
 
 	private state: PiduxState | undefined;
 	private hydrating: Promise<void> | undefined;
+	private readonly hydrateFailed = new Set<string>();
 	private servers: readonly ServerRef[] = [];
 
 	knowsServer(serverId: string): boolean {
@@ -160,7 +161,7 @@ export class PiduxService extends Disposable implements IPiduxService {
 		// later must see the panels fill without reloading the window.
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration('pidux.servers')) {
-				void this.applyServers().then(() => this.hydrateAll());
+				void this.applyServers();
 			}
 		}));
 		if (!this.servers.length) {
@@ -203,10 +204,11 @@ export class PiduxService extends Disposable implements IPiduxService {
 		if (this.state) {
 			this.state.applyServers(this.servers);
 			this._onDidChange.fire();
+			await this.hydrateUntilReady();
 			return;
 		}
 		this.ensureState();
-		await this.hydrateAll();
+		await this.hydrateUntilReady();
 	}
 
 	/**
@@ -266,6 +268,7 @@ export class PiduxService extends Disposable implements IPiduxService {
 				const reply = await this.commandService.executeCommand<{ sessions?: unknown; changes?: unknown; status?: unknown; body?: unknown }>(BRIDGE_HYDRATE_COMMAND, { serverId: srv.id });
 				const rows = Array.isArray(reply?.sessions) ? reply.sessions as SessionRow[] : undefined;
 				if (!rows) {
+					this.hydrateFailed.add(srv.id);
 					this.problem(`${srv.id}: the extension returned no session rows`);
 					continue;
 				}
@@ -275,9 +278,13 @@ export class PiduxService extends Disposable implements IPiduxService {
 				const status = typeof reply?.status === 'number' ? reply.status : 0;
 				if (status === 0 || status >= 400) {
 					const why = (reply?.body as { error?: string } | undefined)?.error ?? `status ${status || 'no response'}`;
+					this.hydrateFailed.add(srv.id);
 					this.problem(`${srv.id}: could not list sessions (${why})`);
 					continue;
 				}
+				// Success is the only thing that clears it: a server that answered is
+				// a server the retry ladder must stop chasing.
+				this.hydrateFailed.delete(srv.id);
 				state.ingestRows(srv.id, rows);
 				if (Array.isArray(reply?.changes)) {
 					for (const change of reply!.changes as Array<{ session_id?: string; id?: string }>) {
@@ -288,8 +295,37 @@ export class PiduxService extends Disposable implements IPiduxService {
 					}
 				}
 			} catch (err) {
+				this.hydrateFailed.add(srv.id);
 				this.problem(`${srv.id}: could not list sessions (${err instanceof Error ? err.message : String(err)})`);
 			}
+		}
+	}
+
+	/**
+	 * Hydrate, retrying while any server is still failing, for as long as one
+	 * backoff ladder fits.
+	 *
+	 * A server adopted from a settings edit is not immediately known to the
+	 * extension host, which keeps its own server map and reloads it on the same
+	 * event — so hydrate can answer "unknown server" once and nothing else would
+	 * ever ask again. Pre-existing sessions are listed *only* by hydration, so the
+	 * panel would sit empty until the user did something. Observed on a CI runner,
+	 * where the extension loses that race; it passed locally, which is how a race
+	 * ships.
+	 */
+	private async hydrateUntilReady(): Promise<void> {
+		const deadline = Date.now() + 20_000;
+		let wait = 1_000;
+		for (; ;) {
+			await this.hydrateAll();
+			if (!this.servers.some(s => this.hydrateFailed.has(s.id))) {
+				return;
+			}
+			if (Date.now() + wait > deadline) {
+				return; // already reported as a problem; a fourth try is theatre
+			}
+			await new Promise<void>(r => setTimeout(r, wait));
+			wait = Math.min(wait * 2, 5_000);
 		}
 	}
 
