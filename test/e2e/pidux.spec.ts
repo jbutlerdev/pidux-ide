@@ -284,6 +284,15 @@ async function launchWorkbench(list: Server[], workspaceFolders: Array<{ uri: st
 		})),
 	}, undefined, 2));
 
+			// playwright types `env` as Record<string, string> while process.env allows
+	// undefined values; dropping the unset ones is what the type means, and it
+	// beats an `as any` that hides the difference.
+	const launchEnv: Record<string, string> = {};
+	for (const [k, v] of Object.entries(process.env)) {
+		if (v !== undefined) {
+			launchEnv[k] = v;
+		}
+	}
 	const app = await _electron.launch({
 		executablePath: electronPath(),
 		cwd: FORK,
@@ -309,7 +318,7 @@ async function launchWorkbench(list: Server[], workspaceFolders: Array<{ uri: st
 			'--force-prefers-reduced-motion',
 		],
 		env: {
-			...process.env, VSCODE_DEV: '1',
+			...launchEnv, VSCODE_DEV: '1',
 			// diagnostic: run the extension's own smoke inside this window, so the
 			// hub check runs in exactly the environment that is failing
 			...(process.env.PIDUX_E2E_SMOKE ? {
@@ -358,6 +367,12 @@ async function openPiduxPanel(window: Page): Promise<void> {
 	const entry = window.locator('.part.activitybar a[aria-label*="pidux" i]').first();
 	await entry.waitFor({ state: 'visible', timeout: 30_000 });
 	await entry.click();
+	// Clicking the activity bar entry is not itself proof the pane reached the
+	// screen — every assertion in this file would also pass against DOM that is
+	// present but never shown. A pidux pane is on screen when it shows either its
+	// rows or its empty-state line (an empty `.pidux-list` has no height, so
+	// waiting for the list itself would fail the no-servers case).
+	await window.locator('.pidux-empty, .pidux-list:not(:empty)').first().waitFor({ state: 'visible', timeout: 30_000 });
 }
 
 /**
@@ -763,6 +778,41 @@ test.fixme('the panels follow a pidux.servers edit without a window reload', asy
 			throw new Error(`no session row after the settings edit (${rewrites} re-write(s) of settings.json). Pane says: ${JSON.stringify(pane)}. settings.json now: ${now.slice(0, 400)}`);
 		}
 		await expect(row).toContainText('added later');
+	} finally {
+		await wb.close();
+	}
+});
+
+test('the panel can start a session, and the daemon agrees it started', async () => {
+	// Not "a row appeared". The row is only honest if the *server* started that
+	// session, in the folder this window has open — so the DOM is the claim and
+	// the daemon is the arbiter, which is how every other test in this file works
+	// too. Before this command existed there was no way to start a session from
+	// the IDE at all, and the empty panel had nothing truthful to point at.
+	const a = await startServer('newsession');
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		// The action is registered for every pidux view, so copies of it also live in
+		// the panes that are not showing; `:visible` picks the one the user sees.
+		const add = wb.window.locator('[aria-label*="New session" i]:visible, [title*="New session" i]:visible').first();
+		await expect(add).toBeVisible({ timeout: 30_000 });
+		await add.click();
+
+		// Two halves, so a failure says which side broke: the daemon starting the
+		// session, and the panel noticing it. Polling the server first keeps a
+		// refresh bug from looking like a command bug.
+		await expect
+			.poll(async () => ((await api(a, 'GET', '/api/sessions')).json as unknown[]).length, { timeout: 30_000 })
+			.toBe(1);
+		await expect(wb.window.locator('.pidux-row-session')).toHaveCount(1, { timeout: 30_000 });
+
+		const listed = await api(a, 'GET', '/api/sessions');
+		expect(listed.status).toBe(200);
+		expect(listed.json).toHaveLength(1);
+		expect(listed.json[0].cwd).toBe(a.root);
+		expect(listed.json[0].name).toBe('repo');
 	} finally {
 		await wb.close();
 	}

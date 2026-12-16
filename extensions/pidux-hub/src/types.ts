@@ -156,6 +156,12 @@ const BRIDGE_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
     method: 'POST',
     path: /^\/api\/sessions\/[^/]+\/(?:mode|prompt|abort|ui|changes\/(?:apply|reject|steer))$/,
   },
+  // Starting a session is the one POST not scoped to an existing id, so it is
+  // worth stating why it is no wider a door than `prompt`: an extension that
+  // could already drive a running agent can already make the agent act, and the
+  // daemon owns what `cwd` means (it validates the path against its own roots).
+  // The panels only offer it for a folder the window already has open.
+  { method: 'POST', path: /^\/api\/sessions$/ },
 ];
 
 /** Why this request is not something the panels are allowed to ask for — undefined if it is. */

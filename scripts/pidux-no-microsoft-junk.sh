@@ -64,5 +64,23 @@ if grep -qE "^\s*'--disable-extension',[[:space:]]*$|^\s*'--disable-extension',[
   bad "that flag is what let Copilot starve the hub socket with a green suite. Fix the built-in instead."
 fi
 
+# ── the Copilot-facing workbench contributions stay unregistered ────────────
+# chat.shared.contribution.ts is a hot upstream file, so an update can resurrect
+# the install flow, the quota/promo/exp nags or the Copilot status bar entries
+# without anyone meaning to. Their absence from the registration list is the
+# proof they are gone; the generic chat machinery is deliberately still wired.
+CHAT_LEAF=src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts
+for id in ChatCompatibilityNotifier ChatSetupContribution ChatTeardownContribution \
+          ChatEntitlementSimulationContribution SimulateChatEntitlementAction \
+          ChatMicrosoftSignInProbeContribution ChatQuotaNotificationContribution \
+          ChatPromoNotificationContribution ChatExpNotificationContribution \
+          ChatGettingStartedContribution ChatStatusBarEntry CodexStatusBarEntry \
+          ChatModelFeedbackSurveyActionRendering ChatModelFeedbackSurveyPromptContribution; do
+  if grep -qE "register(WorkbenchContribution2|Action2)\($id\." "$CHAT_LEAF"; then
+    say "$id is registered again in $CHAT_LEAF"
+    bad "this fork has no Copilot to install, sign into or nag about — keep it unregistered"
+  fi
+done
+
 [ $fail -eq 0 ] && say "clean: no copilot, no microsoft endpoints, no crutch"
 exit $fail

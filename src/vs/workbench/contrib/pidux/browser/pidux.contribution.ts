@@ -23,7 +23,8 @@ import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
@@ -47,7 +48,7 @@ import { groupByFile } from './presenceOverlay/actorMap.js';
 import { renderMissionStrip } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
-import { buildModeToggleRequest } from './missionControl/requests.js';
+import { buildCreateSessionRequest, buildModeToggleRequest } from './missionControl/requests.js';
 import { IPiduxService } from './piduxService.js';
 import type { ProposedChange } from './protocol.js';
 
@@ -63,6 +64,7 @@ export const PIDUX_ABORT_COMMAND = 'pidux.session.abort';
 export const PIDUX_SET_MODE_COMMAND = 'pidux.session.setMode';
 export const PIDUX_APPLY_COMMAND = 'pidux.change.apply';
 export const PIDUX_REJECT_COMMAND = 'pidux.change.reject';
+export const PIDUX_NEW_SESSION_COMMAND = 'pidux.session.new';
 
 const piduxIcon = registerIcon('pidux-view-icon', Codicon.rocket, localize('piduxViewIcon', 'View icon of the pidux panels.'));
 
@@ -263,7 +265,7 @@ export class MissionControlPane extends PiduxPane {
 	}
 
 	protected override idleMessage(names: string): string {
-		return localize('piduxIdleSessions', 'Connected to {0} — no sessions yet.', names);
+		return localize('piduxIdleSessions', 'Connected to {0} — no sessions yet. Use the + in this panel\u2019s title, or the \u201cpidux: New session\u201d command.', names);
 	}
 
 	protected renderRows(container: HTMLElement, state: MissionState): void {
@@ -447,12 +449,6 @@ export class PresencePane extends PiduxPane {
 
 // ─── descriptors ─────────────────────────────────────────────────────────────
 
-const ANY_PIDUX_VIEW = ContextKeyExpr.or(
-	ContextKeyExpr.equals('view', MISSION_CONTROL_ID),
-	ContextKeyExpr.equals('view', DIFF_REVIEW_ID),
-	ContextKeyExpr.equals('view', PRESENCE_ID),
-);
-
 viewsRegistry.registerViews([
 	{
 		id: MISSION_CONTROL_ID,
@@ -521,11 +517,70 @@ class RefreshCommand extends Action2 {
 			title: localize2('piduxRefresh', 'pidux: Refresh sessions'),
 			icon: Codicon.refresh,
 			f1: true,
-			menu: [{ id: MenuId.ViewTitle, when: ANY_PIDUX_VIEW, group: 'navigation', order: 1 }],
 		});
 	}
 	async run(accessor: ServicesAccessor): Promise<void> {
 		await accessor.get(IPiduxService).hydrateAll();
+	}
+}
+
+/**
+ * Start a session on the daemon.
+ *
+ * Before this the client could only ever *list* sessions, which made the panels
+ * a read-only viewer for work started somewhere else — and left the empty panel
+ * with nothing honest to point at.
+ *
+ * The cwd comes from the window, not from a text box: the pidux folder this
+ * window has open, or the first root the daemon reports for that server. Both
+ * are server-side paths the daemon itself handed us, so there is no field to
+ * type a hostile path into, and the daemon still checks it against its roots.
+ */
+class NewSessionCommand extends Action2 {
+	constructor() {
+		super({
+			id: PIDUX_NEW_SESSION_COMMAND,
+			title: localize2('piduxNewSession', 'pidux: New session'),
+			icon: Codicon.add,
+			f1: true,
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		// Both services are taken up front: a workbench accessor is only valid
+		// synchronously during the command's invocation, and touching it after an
+		// await throws "Illegal state: service accessor is only valid during the
+		// invocation of its target method" — which is exactly what it did.
+		const pidux = accessor.get(IPiduxService);
+		const workspace = accessor.get(IWorkspaceContextService);
+		const servers = await pidux.ensureServers();
+		if (!servers.length) {
+			throw new Error('no pidux server is configured (set "pidux.servers" in your settings)');
+		}
+		const folders = workspace.getWorkspace().folders
+			.filter(f => f.uri.scheme === 'pidux');
+		const server = servers.find(s => folders.some(f => f.uri.authority === s.id)) ?? servers[0];
+		const label = server.name || server.id;
+		let cwd = folders.find(f => f.uri.authority === server.id)?.uri.path;
+		if (!cwd) {
+			// No pidux folder in this window: ask the daemon where it is allowed to
+			// work rather than inventing a path.
+			const reply = await pidux.perform(server.id, { method: 'GET', path: '/api/fs/roots' });
+			const roots = (reply.body as { roots?: Array<{ path?: unknown }> } | undefined)?.roots ?? [];
+			cwd = roots.find(r => typeof r?.path === 'string')?.path as string | undefined;
+		}
+		if (!cwd) {
+			throw new Error(`${label}: nowhere to start — open a pidux folder or add an fs root to the daemon`);
+		}
+		const res = await pidux.perform(server.id, buildCreateSessionRequest(cwd, cwd.split('/').filter(Boolean).pop()));
+		// Not `>= 400`: perform() reports an extension that never answered as status
+		// 0, and a creation that never reached the daemon is a failure the user has
+		// to hear about, not a panel that quietly stays empty.
+		if (res.status < 200 || res.status >= 300) {
+			const why = (res.body as { error?: string } | undefined)?.error ?? `status ${res.status}`;
+			throw new Error(`${label}: could not start a session (${why})`);
+		}
+		await pidux.hydrateAll();
 	}
 }
 
@@ -609,12 +664,25 @@ class RejectChangeCommand extends Action2 {
 	}
 }
 
+registerAction2(NewSessionCommand);
 registerAction2(RefreshCommand);
 registerAction2(FocusPiduxCommand);
 registerAction2(AbortSessionCommand);
 registerAction2(SetModeCommand);
 registerAction2(ApplyChangeCommand);
 registerAction2(RejectChangeCommand);
+
+// pidux actions live in the container header, not in each pane's title: a
+// `MenuId.ViewTitle` entry gated on `view == <id>` renders permanently hidden for
+// these stacked panes (three copies in the DOM, none visible), so it looked
+// registered and was never reachable. `viewContainer == pidux.container` is what
+// the header actually keys on.
+MenuRegistry.appendMenuItem(MenuId.ViewContainerTitle, {
+	command: { id: PIDUX_NEW_SESSION_COMMAND, title: localize('piduxNewSessionContainer', 'New session'), icon: Codicon.add },
+	when: ContextKeyExpr.equals('viewContainer', PIDUX_CONTAINER_ID),
+	group: 'navigation',
+	order: 0,
+});
 
 MenuRegistry.appendMenuItem(MenuId.ViewContainerTitle, {
 	command: { id: PIDUX_REFRESH_COMMAND, title: localize('piduxRefreshContainer', 'Refresh sessions'), icon: Codicon.refresh },
@@ -639,3 +707,34 @@ class PiduxStartup implements IWorkbenchContribution {
 }
 
 registerWorkbenchContribution2(PiduxStartup.ID, PiduxStartup, WorkbenchPhase.AfterRestored);
+
+/**
+ * Keep the AI chrome out of a fork that deleted the AI.
+ *
+ * Deleting `extensions/copilot` does not remove the in-tree title-bar agent
+ * widget, its Copilot sparkle or the command-centre chat control — those live in
+ * `contrib/chat`, which 344 files import and cannot be peeled off. Upstream
+ * already gates them on one pair of settings: both consumers render only unless
+ * `chat.disableAIFeatures` *and* `workbench.disableAICustomizations` are true.
+ *
+ * Setting that pair is therefore both smaller and more durable than patching
+ * upstream's widget files: an upstream merge cannot resurrect the sparkle, and
+ * because these are memory values a user who genuinely wants the chat UI back
+ * can still turn it on. The e2e asserts the title bar stays free of it, so if
+ * upstream renames the switch the chrome comes back red rather than quietly.
+ */
+class PiduxAIDefaults implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.pidux.aiDefaults';
+
+	private static readonly OFF: readonly string[] = ['chat.disableAIFeatures', 'workbench.disableAICustomizations'];
+
+	constructor(@IConfigurationService configurationService: IConfigurationService) {
+		for (const key of PiduxAIDefaults.OFF) {
+			if (configurationService.getValue<boolean>(key) !== true) {
+				void configurationService.updateValue(key, true, ConfigurationTarget.MEMORY);
+			}
+		}
+	}
+}
+
+registerWorkbenchContribution2(PiduxAIDefaults.ID, PiduxAIDefaults, WorkbenchPhase.BlockRestore);

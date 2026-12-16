@@ -34,6 +34,26 @@ function enc(id: string, what: string): string {
 }
 
 /**
+ * `POST /api/sessions` — start a session on the daemon.
+ *
+ * `cwd` is absolute **on the server**, like every path this client sends. An
+ * empty or relative one would have the daemon start the agent wherever it
+ * happens to be sitting, so it is refused rather than guessed at, and `..` is
+ * refused here too — the daemon checks it as well, but failing in the code that
+ * made the mistake is worth the duplicate.
+ */
+export function buildCreateSessionRequest(cwd: string, name?: string): HttpRequest {
+	if (typeof cwd !== 'string' || !cwd.startsWith('/') || cwd.split('/').includes('..')) {
+		throw new Error('a pidux session needs an absolute server-side cwd');
+	}
+	const body: Record<string, unknown> = { cwd };
+	if (typeof name === 'string' && name.trim() !== '') {
+		body.name = name.trim();
+	}
+	return { method: 'POST', path: '/api/sessions', body };
+}
+
+/**
  * `PUT /api/sessions/{id}/mode` — the mode toggle.
  *
  * Both fields are always sent: the daemon's `SetExecutionMode` takes the pair,
