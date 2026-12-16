@@ -90,6 +90,16 @@ export interface StreamOpts {
   signal?: AbortSignal;
 }
 
+/**
+ * Is this rejection the request being cancelled? Matched on `name`, NOT
+ * `instanceof Error`: an engine's abort reason is a DOMException, which need
+ * not inherit Error, and treating it as a failure would reject a completion
+ * the user cancelled instead of answering "insert nothing".
+ */
+function isAbortError(err: unknown): boolean {
+	return typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'AbortError';
+}
+
 export async function streamCompletion(
   fetch: FetchFn,
   url: string,
@@ -274,7 +284,7 @@ export class FimProvider {
           }
         } catch (err) {
           for (const r of resolvers) {
-            if (err instanceof Error && err.name === 'AbortError') {
+            if (isAbortError(err)) {
               r.resolve('');
             } else {
               r.reject(err);
