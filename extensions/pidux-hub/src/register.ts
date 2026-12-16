@@ -453,7 +453,9 @@ export function activate(context: vscode.ExtensionContext): void {
   // thing that can produce an answer.
   const modelProvider: vscode.LanguageModelChatProvider = {
     provideLanguageModelChatInformation: () => [piduxModelInformation()],
-    provideLanguageModelChatResponse: () => {
+    provideLanguageModelChatResponse: async () => {
+      // No tokens, on purpose — see ./modelProvider.ts: the daemon session is the
+      // only thing in this product that answers. Must still be a Thenable<void>.
       providerResponseParts();
     },
     provideTokenCount: (_model, text) =>
