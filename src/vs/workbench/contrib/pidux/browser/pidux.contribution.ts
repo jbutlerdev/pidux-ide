@@ -45,7 +45,8 @@ import { buildReviewModel } from './diffWorkbench/hunks.js';
 import { buildApplyRequest, buildRejectRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
 import { renderMissionStrip } from './missionControl/missionControlView.js';
-import { getSession, orderServers, orderSessions, pendingChanges, type MissionState } from './missionControl/reducer.js';
+import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
+import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
 import { buildModeToggleRequest } from './missionControl/requests.js';
 import { IPiduxService } from './piduxService.js';
 import type { ProposedChange } from './protocol.js';
@@ -111,6 +112,9 @@ abstract class PiduxPane extends ViewPane {
 	/** How many things this pane would draw; decides empty vs not. */
 	protected abstract countOf(state: MissionState): number;
 
+	/** What to say when the connection is up and this pane has nothing to draw. */
+	protected abstract idleMessage(names: string): string;
+
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
 		container.classList.add('pidux-view');
@@ -145,14 +149,47 @@ abstract class PiduxPane extends ViewPane {
 		if (count) {
 			empty.textContent = '';
 			empty.style.display = 'none';
+			empty.removeAttribute('data-cause');
 		} else {
+			// The cause is decided from the link state as well as the settings, and
+			// stamped on the element: a test can then tell a quiet server from a
+			// pending one without matching prose, which is how "Connecting to demo…
+			// forever, on a connected socket" got through a suite that only checked
+			// that *something* was visible.
+			const links: Record<string, ServerLink> = {};
+			if (store) {
+				for (const [id, srv] of Object.entries(store.getState().servers)) {
+					links[id] = srv.link;
+				}
+			}
+			const cause = emptyCauseFor({ serverIds: servers.map(s => s.id), problems, links, count });
 			empty.style.display = 'block';
-			empty.textContent = !servers.length
-				? localize('piduxEmptyNoServers', 'No pidux servers configured. Set "pidux.servers" in your settings.')
-				: problems.length
-					? problems.slice(0, 2).join(' · ')
-					: localize('piduxEmptyConnecting', 'Connecting to {0}…', servers.map(s => s.id).join(', '));
+			empty.setAttribute('data-cause', cause);
+			empty.textContent = emptyTextFor(cause, servers.map(s => s.name || s.id).join(', '), problems, this.idleMessage);
 		}
+	}
+}
+
+/**
+ * The words for an empty pane, chosen by `emptyCauseFor`. Only the cause that
+ * means "live socket, nothing to show" gets a pane's own idle text; everything
+ * else names what is wrong, because an empty panel that cannot say why is the
+ * failure mode this whole file is written around.
+ */
+function emptyTextFor(cause: EmptyCause, names: string, problems: readonly string[], idle: (names: string) => string): string {
+	switch (cause) {
+		case 'noServers':
+			return localize('piduxEmptyNoServers', 'No pidux servers configured. Set "pidux.servers" in your settings.');
+		case 'problems':
+			return problems.slice(0, 2).join(' · ');
+		case 'connectedIdle':
+			return idle(names);
+		case 'down':
+			return localize('piduxEmptyDown', 'Not connected to {0} — is the daemon running?', names);
+		case 'reconnecting':
+			return localize('piduxEmptyReconnecting', 'Trying to reach {0}…', names);
+		default:
+			return localize('piduxEmptyConnecting', 'Connecting to {0}…', names);
 	}
 }
 
@@ -225,6 +262,10 @@ export class MissionControlPane extends PiduxPane {
 		return n;
 	}
 
+	protected override idleMessage(names: string): string {
+		return localize('piduxIdleSessions', 'Connected to {0} — no sessions yet.', names);
+	}
+
 	protected renderRows(container: HTMLElement, state: MissionState): void {
 		const actions: RowActions = { execute: (command, args) => void this.commandService.executeCommand(command, args) };
 		for (const row of renderMissionStrip(state)) {
@@ -288,6 +329,10 @@ export class DiffReviewPane extends PiduxPane {
 			}
 		}
 		return n;
+	}
+
+	protected override idleMessage(names: string): string {
+		return localize('piduxIdleChanges', 'Connected to {0} — nothing is waiting to be reviewed.', names);
 	}
 
 	protected renderRows(container: HTMLElement, state: MissionState): void {
@@ -373,6 +418,10 @@ export class PresencePane extends PiduxPane {
 			}
 		}
 		return n;
+	}
+
+	protected override idleMessage(names: string): string {
+		return localize('piduxIdlePresence', 'Connected to {0} — no one is in a file right now.', names);
 	}
 
 	protected renderRows(container: HTMLElement, state: MissionState): void {

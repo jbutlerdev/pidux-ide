@@ -239,14 +239,26 @@ export function activate(context: vscode.ExtensionContext): void {
     return { status: res.status, body };
   };
 
-  /** Tell the panels what each socket claims, so a badge can say "reconnecting". */
+  /**
+   * The hub's state in the words the workbench's link model accepts. One place
+   * on purpose: the push and the hydrate reply used to word it separately, and
+   * two paths that can disagree about "connected" is a panel that flickers.
+   */
+  const bridgeLink = (serverId: string): 'connected' | 'reconnecting' | 'down' => {
+    const st = hub?.getState(serverId) ?? 'idle';
+    return st === 'connected' ? 'connected' : st === 'disconnected' ? 'down' : 'reconnecting';
+  };
+
+  /**
+   * Tell the panels what each socket claims, so a badge can say "reconnecting".
+   * Edge-triggered: it fires when a state changes, which is why the hydrate
+   * reply carries `link` as well — a window that registered its bridge handler
+   * after this last fired would otherwise sit on "reconnecting" for its whole
+   * life while the daemon counted the socket as connected.
+   */
   const pushStatus = () => {
     for (const s of servers.values()) {
-      const st = hub?.getState(s.id) ?? 'idle';
-      void bridge(BRIDGE_STATUS, {
-        serverId: s.id,
-        link: st === 'connected' ? 'connected' : st === 'disconnected' ? 'down' : 'reconnecting',
-      });
+      void bridge(BRIDGE_STATUS, { serverId: s.id, link: bridgeLink(s.id) });
     }
   };
 
@@ -353,7 +365,9 @@ export function activate(context: vscode.ExtensionContext): void {
           changes.push(change);
         }
       }
-      return { sessions, changes, status: reply.status };
+      // `link` travels with the rows so the link state is level-triggered: the
+      // window asks, so it cannot miss the one push that said "connected".
+      return { sessions, changes, status: reply.status, link: bridgeLink(serverId) };
     }),
   );
 
