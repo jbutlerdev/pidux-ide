@@ -13,10 +13,12 @@ import {
 	buildDialogAnswer,
 	buildDialogResponseRequest,
 	buildFollowUpRequest,
+	buildMessagesRequest,
 	buildModeToggleRequest,
 	buildPromptRequest,
 	buildSteerRequest,
 } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/requests.js";
+import { MESSAGES_PAGE, messageRowsToEntries } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/requests.js";
 import type { SlashCommand } from "../../../src/vs/workbench/contrib/pidux/browser/protocol.js";
 
 describe("mode toggle (protocol-v2 §4)", () => {
@@ -190,5 +192,67 @@ describe("buildCreateSessionRequest", () => {
 
 	it("refuses a cwd that is not a string at all", () => {
 		assert.throws(() => buildCreateSessionRequest(undefined as unknown as string), /absolute server-side cwd/);
+	});
+});
+
+describe("buildMessagesRequest", () => {
+	// The transcript lives on the daemon, not in the frames this window happened
+	// to be open for, so the ask has to be its own builder.
+	it("asks for the transcript with a bounded page", () => {
+		assert.deepEqual(buildMessagesRequest("s 1"), {
+			method: "GET",
+			path: "/api/sessions/s%201/messages",
+			query: { limit: MESSAGES_PAGE },
+		});
+	});
+
+	it("refuses a page that would freeze the panel", () => {
+		for (const limit of [0, -1, 1.5, 201, NaN, "50" as unknown as number]) {
+			assert.throws(() => buildMessagesRequest("s1", limit), /limit/, `limit ${String(limit)} should be refused`);
+		}
+	});
+
+	it("refuses a session id that would build a stray path", () => {
+		assert.throws(() => buildMessagesRequest(""), /required/);
+		assert.throws(() => buildMessagesRequest("   "), /required/);
+	});
+});
+
+describe("messageRowsToEntries", () => {
+	// The daemon hands back pi's raw jsonl line in `entry` and the live hub frame
+	// carries that same object, so passing it through unchanged is what lets the
+	// reducer's seen-message set dedupe hydrate against live delivery.
+	it("passes the raw entry through so live delivery dedupes", () => {
+		const raw = { id: "e1", timestamp: "t", message: { role: "assistant", content: "hi" } };
+		const out = messageRowsToEntries([{ entry: raw, entry_id: "e1" }]);
+		assert.equal(out.length, 1);
+		assert.equal(out[0].id, "e1");
+		assert.equal(out[0].message?.role, "assistant");
+	});
+
+	it("reads an entry stored as jsonl text", () => {
+		const line = JSON.stringify({ id: "e2", timestamp: "t", message: { role: "user", content: "x" } });
+		assert.equal(messageRowsToEntries([{ entry: line }])[0]?.id, "e2");
+	});
+
+	it("falls back to entry_id/role/text when there is no entry", () => {
+		const row = messageRowsToEntries([{ entry_id: "e3", role: "tool", text: "ran", ts: "t3" }])[0];
+		assert.equal(row?.id, "e3");
+		assert.equal(row?.message?.role, "tool");
+		assert.equal(row?.timestamp, "t3");
+	});
+
+	it("drops a row with no id rather than inventing one", () => {
+		// An invented id means the same message arriving on the socket prints twice.
+		assert.deepEqual(messageRowsToEntries([{ role: "user", text: "orphan" }]), []);
+		assert.deepEqual(messageRowsToEntries([{ entry: "{not json", entry_id: "" }]), []);
+	});
+
+	it("survives the body shapes the daemon has used", () => {
+		for (const body of [null, undefined, {}, "nope", { messages: null }]) {
+			assert.doesNotThrow(() => messageRowsToEntries(body));
+		}
+		assert.equal(messageRowsToEntries({ messages: [{ entry_id: "m", text: "y" }] })[0]?.id, "m");
+		assert.equal(messageRowsToEntries({ rows: [{ entry_id: "r", text: "y" }] })[0]?.id, "r");
 	});
 });

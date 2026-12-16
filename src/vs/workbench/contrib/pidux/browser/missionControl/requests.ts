@@ -16,7 +16,7 @@
  * caller cannot fix after the fact.
  */
 
-import type { ExecutionMode, HttpRequest, InvolvedStrategy, SlashCommand } from '../protocol.js';
+import type { ExecutionMode, HttpRequest, InvolvedStrategy, MessageEntry, SlashCommand } from '../protocol.js';
 
 export const EXECUTION_MODES: readonly ExecutionMode[] = ['auto', 'involved'];
 export const INVOLVED_STRATEGIES: readonly InvolvedStrategy[] = ['virtual', 'worktree'];
@@ -145,6 +145,74 @@ export function buildCommandPalette(
 export function buildCommandRequest(sessionId: string, entry: PaletteEntry | string): HttpRequest {
 	const text = typeof entry === 'string' ? entry : entry.insertText;
 	return buildPromptRequest(sessionId, text.trim());
+}
+
+/** How many transcript rows one hydrate pulls. The pane shows a glance, not a pager. */
+export const MESSAGES_PAGE = 50;
+
+/**
+ * `GET /api/sessions/{id}/messages?limit=` — the transcript the daemon already
+ * parsed out of pi's jsonl.
+ *
+ * The panels need this because a hub frame only carries what happened while this
+ * window was open: without it, clicking a session that has been talking for an
+ * hour opens an empty box and the product looks broken.
+ */
+export function buildMessagesRequest(sessionId: string, limit: number = MESSAGES_PAGE): HttpRequest {
+	// The daemon clamps what it reads, but a caller asking for 10 million rows
+	// would be asking for a frozen panel, and the mistake is ours to catch.
+	if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+		throw new Error(`limit must be an integer between 1 and 200, got ${String(limit)}`);
+	}
+	return { method: 'GET', path: `/api/sessions/${enc(sessionId, 'session id')}/messages`, query: { limit } };
+}
+
+/**
+ * Rows from `/messages` → the `message` entries the reducer already understands.
+ *
+ * The daemon stores pi's raw jsonl line and hands it back in `entry`, and feeding
+ * that through unchanged is what makes dedupe work: the live hub frame carries
+ * the same object with the same id, so hydrating and then hearing about it does
+ * not print it twice. Rows that only carry entry_id/role/text still dedupe on
+ * entry_id. A row with no id at all is dropped rather than given an invented one
+ * — an invented id means the same message arriving live prints twice.
+ */
+export function messageRowsToEntries(body: unknown): MessageEntry[] {
+	const wrapper = body as { messages?: unknown; rows?: unknown } | null;
+	const rows = Array.isArray(body) ? body : wrapper?.messages ?? wrapper?.rows;
+	if (!Array.isArray(rows)) {
+		return [];
+	}
+	const out: MessageEntry[] = [];
+	for (const raw of rows) {
+		const row = raw as { entry_id?: unknown; entry?: unknown; role?: unknown; text?: unknown; ts?: unknown };
+		let entry: MessageEntry | undefined;
+		if (typeof row?.entry === 'string') {
+			// Stored as the jsonl text it came in as, so it has to be read back.
+			try {
+				entry = JSON.parse(row.entry) as MessageEntry;
+			} catch {
+				entry = undefined;
+			}
+		} else if (row?.entry && typeof row.entry === 'object') {
+			entry = row.entry as MessageEntry;
+		}
+		if (typeof entry?.id === 'string' && entry.id !== '') {
+			out.push(entry);
+			continue;
+		}
+		const id = typeof row?.entry_id === 'string' && row.entry_id.trim() !== '' ? row.entry_id : undefined;
+		if (!id || typeof row?.text !== 'string') {
+			continue;
+		}
+		out.push({
+			type: 'message',
+			id,
+			timestamp: typeof row.ts === 'string' ? row.ts : '',
+			message: { role: typeof row.role === 'string' ? row.role : 'assistant', content: row.text },
+		});
+	}
+	return out;
 }
 
 /**

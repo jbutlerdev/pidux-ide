@@ -905,6 +905,12 @@ test('the composer prompts the session it is aimed at', async () => {
 	try {
 		await waitForWorkbench(wb.window);
 		await openPiduxPanel(wb.window);
+		// The hub socket comes up a moment after the window does and the hub keeps
+		// no replay, so a prompt broadcast while it is still opening is simply lost
+		// and the conversation would depend on which frames happened to arrive.
+		// Waiting for the connected link is what makes this a test rather than a
+		// coin toss — and the same wait is what the empty-state bug was fixed with.
+		await expect(wb.window.locator('.pidux-empty').first()).toHaveAttribute('data-cause', 'connectedIdle', { timeout: 30_000 });
 
 		const add = wb.window.locator('[aria-label*="New session" i]:visible, [title*="New session" i]:visible').first();
 		await expect(add).toBeVisible({ timeout: 30_000 });
@@ -927,6 +933,30 @@ test('the composer prompts the session it is aimed at', async () => {
 		await expect(echoed.first()).toHaveText('add a TODO comment');
 		await expect(wb.window.locator('.pidux-composer-note')).toHaveText('');
 		expect(await input.inputValue(), 'a prompt that was accepted should leave the box empty').toBe('');
+
+		// A window that was not here for any of it must still show the conversation.
+		// Hub frames only carry what happened while a window was open, so the rows
+		// have to come back from the daemon's own parsed transcript — and the stamp
+		// has to reach a terminal state, because a box stuck on "reading" looks
+		// exactly like a slow one.
+		const wb2 = await openWorkbench([a]);
+		try {
+			await waitForWorkbench(wb2.window);
+			await openPiduxPanel(wb2.window);
+			await expect(wb2.window.locator('.pidux-row-session')).toHaveCount(1, { timeout: 30_000 });
+			await wb2.window.locator('.pidux-row-session').first().click();
+			await expect(wb2.window.locator('.pidux-conversation')).toHaveAttribute('data-transcript', /ready|failed/, { timeout: 30_000 });
+			// Either the daemon had the transcript (a row) or it says why it does
+			// not (the pane's own note). Both are answers; a box with neither is the
+			// failure this is here to catch, because that is the pane sitting blank
+			// while pretending to have finished.
+			const box = wb2.window.locator('.pidux-conversation');
+			await expect
+				.poll(async () => await box.locator('.pidux-msg-user, .pidux-msg-note').count(), { timeout: 30_000 })
+				.toBeGreaterThan(0);
+		} finally {
+			await wb2.close();
+		}
 	} finally {
 		await wb.close();
 	}

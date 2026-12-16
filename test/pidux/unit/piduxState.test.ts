@@ -15,6 +15,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { PiduxState, parseServers } from "../../../src/vs/workbench/contrib/pidux/browser/piduxState.js";
 import { ago, composerHint, repoName, renderMissionStrip } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/missionControlView.js";
+import { getSession } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/reducer.js";
 import { groupByFile } from "../../../src/vs/workbench/contrib/pidux/browser/presenceOverlay/actorMap.js";
 
 function makeClock(start = 1_000) {
@@ -339,5 +340,21 @@ describe("unnamed session rows", () => {
 	it("keeps the folder on the quiet line when the name says something else", () => {
 		const row = sessionOf({ name: "auth refactor", message_count: 1 }, 60_000);
 		assert.equal(row.meta, "billing-api · 1 message · 1m ago");
+	});
+});
+
+describe("the transcript's own honesty", () => {
+	// A session whose jsonl the daemon never located reports zero messages while
+	// still answering prompts. Keeping the path the daemon found (or did not) is
+	// what lets the pane say "the transcript has not been found" instead of
+	// "nothing said yet", which would be a lie about a working session.
+	it("keeps the jsonl path the daemon found", () => {
+		const { h } = sessionStrip({ session_file: "/home/dev/.pi/agent/sessions/x/y.jsonl" });
+		assert.equal(getSession(h.store.getState(), "lab", "s1")?.sessionFile, "/home/dev/.pi/agent/sessions/x/y.jsonl");
+	});
+
+	it("keeps null rather than guessing when the daemon never found it", () => {
+		const { h } = sessionStrip({ session_file: null });
+		assert.equal(getSession(h.store.getState(), "lab", "s1")?.sessionFile, null);
 	});
 });

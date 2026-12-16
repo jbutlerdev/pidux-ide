@@ -45,6 +45,12 @@ export interface HttpRequest {
 	method: 'GET' | 'POST' | 'PUT' | 'DELETE';
 	/** Path only, ids already encoded. The glue prepends the base URL and adds auth. */
 	path: string;
+	/**
+	 * Query parameters, carried apart from `path` on purpose: the bridge's route
+	 * table refuses a path containing `?` (that is what stops a parameter being
+	 * smuggled past it), so a builder that legitimately needs one says so here.
+	 */
+	query?: Record<string, string | number>;
 	body?: unknown;
 }
 

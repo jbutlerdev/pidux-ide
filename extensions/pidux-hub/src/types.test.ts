@@ -8,7 +8,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { bridgeRequestError } from './types.js';
+import { bridgeRequestError, querySuffix } from './types.js';
 
 describe('bridge request whitelist', () => {
 	// pidux._bridge.request signs with the user's bearer token and any extension
@@ -21,6 +21,9 @@ describe('bridge request whitelist', () => {
 		['POST', '/api/sessions/s1/abort'],
 		['POST', '/api/sessions/s1/prompt'],
 		['POST', '/api/sessions/s1/mode'],
+		// The transcript the daemon parsed from pi's jsonl. Read-only, and the panels
+		// need it because a hub frame only carries what happened while they were open.
+		['GET', '/api/sessions/s1/messages'],
 		['POST', '/api/sessions/s1/ui'],
 		['POST', '/api/sessions/s1/changes/apply'],
 		['POST', '/api/sessions/s1/changes/reject'],
@@ -61,5 +64,32 @@ describe('bridge request whitelist', () => {
 
 	it('refuses an object that is not a request at all', () => {
 		assert.match(bridgeRequestError(undefined as unknown as { method?: unknown; path?: unknown }) ?? '', /needs a string method/);
+	});
+});
+
+describe('querySuffix', () => {
+	// The route table refuses a path carrying `?`, which is what stops a parameter
+	// being smuggled past it. That only works if a builder that legitimately needs
+	// a parameter has somewhere to put it, so the query travels apart and is
+	// joined here, in one place, with the encoding done.
+	it('is empty when there is nothing to ask for', () => {
+		assert.equal(querySuffix(undefined), '');
+		assert.equal(querySuffix({}), '');
+	});
+
+	it('encodes keys and values rather than trusting them', () => {
+		assert.equal(querySuffix({ limit: 50 }), '?limit=50');
+		assert.equal(
+			querySuffix({ before: '1?after=2', session: '/home/dev/src' }),
+			'?before=1%3Fafter%3D2&session=%2Fhome%2Fdev%2Fsrc',
+		);
+	});
+
+	it('keeps the path itself clean so the route table still matches', () => {
+		// The pair a builder produces must still be a permitted route: the query is
+		// never part of what bridgeRequestError looks at.
+		const request = { method: 'GET', path: '/api/sessions/s1/messages', query: { limit: 50 } };
+		assert.equal(bridgeRequestError(request), undefined);
+		assert.match(bridgeRequestError({ method: 'GET', path: request.path + querySuffix(request.query) }) ?? '', /not a route/);
 	});
 });

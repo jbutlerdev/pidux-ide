@@ -126,6 +126,13 @@ export interface SessionState {
 	 */
 	model: string | null;
 	messageCount: number;
+	/**
+	 * Absolute path of pi's jsonl on the daemon host, null until the daemon finds
+	 * it. Null is a diagnosis, not an absence: a session whose file was never
+	 * located reports zero messages while still answering prompts, and a panel
+	 * that said "no messages yet" there would be lying.
+	 */
+	sessionFile: string | null;
 	/** bumped on every change to this session so views can diff cheaply. */
 	revision: number;
 }
@@ -189,6 +196,7 @@ export function touchSession(state: MissionState, serverId: ServerId, sessionId:
 				lastActiveAt: null,
 				model: null,
 				messageCount: 0,
+				sessionFile: null,
 				revision: 0,
 			},
 		},
@@ -251,6 +259,7 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 				lastActiveAt: row.last_active_at || prev.lastActiveAt,
 				model: row.model ?? prev.model,
 				messageCount: row.message_count ?? prev.messageCount,
+				sessionFile: row.session_file ?? prev.sessionFile,
 				stale: false,
 			};
 			// A row only speaks for `status` before any live frame has (late
