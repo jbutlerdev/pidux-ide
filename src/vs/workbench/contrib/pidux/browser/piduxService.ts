@@ -291,7 +291,7 @@ export class PiduxService extends Disposable implements IPiduxService {
 		}
 		for (const srv of state.getServers()) {
 			try {
-				const reply = await this.commandService.executeCommand<{ sessions?: unknown; changes?: unknown; status?: unknown; body?: unknown }>(BRIDGE_HYDRATE_COMMAND, { serverId: srv.id });
+				const reply = await this.commandService.executeCommand<{ sessions?: unknown; changes?: unknown; status?: unknown; body?: unknown; link?: unknown }>(BRIDGE_HYDRATE_COMMAND, { serverId: srv.id });
 				const rows = Array.isArray(reply?.sessions) ? reply.sessions as SessionRow[] : undefined;
 				if (!rows) {
 					this.hydrateFailed.add(srv.id);
@@ -312,6 +312,17 @@ export class PiduxService extends Disposable implements IPiduxService {
 				// a server the retry ladder must stop chasing.
 				this.hydrateFailed.delete(srv.id);
 				state.ingestRows(srv.id, rows);
+				// The link travels with the rows rather than only from the hub's own push.
+				// That push is edge-triggered, so a window whose bridge handler came up
+				// after the last transition never hears the news, and its panels said
+				// "reconnecting" for their whole life over a socket the daemon counted as
+				// connected. Asking is what makes the link level-triggered.
+				const link = reply?.link === 'connected' || reply?.link === 'reconnecting' || reply?.link === 'down'
+					? reply.link
+					: undefined;
+				if (link) {
+					state.link(srv.id, link, { latencyMs: null, error: null });
+				}
 				if (Array.isArray(reply?.changes)) {
 					for (const change of reply!.changes as Array<{ session_id?: string; id?: string }>) {
 						if (!change?.session_id || !change.id) {

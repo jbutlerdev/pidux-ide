@@ -290,14 +290,19 @@ async function launchWorkbench(list: Server[], workspaceFolders: Array<{ uri: st
 		args: [
 			'.', wsFile,
 			'--no-sandbox', '--disable-gpu', '--disable-workspace-trust',
-			// The copilot-chat built-in scans the workspace for .github/agents and
-			// MCP servers, and git walks the root too — all of it through the
-			// pidux:// provider, so those scans sat in front of this extension's
-			// activation and the hub socket came up tens of seconds late. The
-			// panels do not need either, and a test that waits for a socket should
-			// not be racing an unrelated extension.
+			// Copilot walks the workspace for .github/agents and MCP servers through
+			// the pidux:// provider, and with it enabled the hub socket never came up
+			// at all — not within 120s, measured three times. Disabling it is a
+			// crutch, not a fix: the real answer is that a fork we own should not ship
+			// Copilot to walk anything, which is what the product.json/strip work is
+			// for. When it is gone from the build this line goes with it.
+			//
+			// vscode.git used to be here too. It does not belong: the suite is 10/10
+			// with git enabled (measured 2026-12-16), and git over pidux:// is a
+			// feature the product needs, not a flake to route around.
+			// shortcut: hides Copilot's activation starvation from CI; upgrade by
+			// deleting Copilot from the build and dropping this flag.
 			'--disable-extension', 'GitHub.copilot-chat',
-			'--disable-extension', 'vscode.git',
 			`--user-data-dir=${dataDir}`,
 			`--extensions-dir=${extDir}`,
 			'--disable-updates',
@@ -497,6 +502,13 @@ test('an empty Mission Control says why rather than showing nothing', async () =
 		await openPiduxPanel(wb.window);
 		await expect(wb.window.locator('.pidux-empty').first()).toBeVisible({ timeout: 30_000 });
 		await expect(wb.window.locator('.pidux-list').first()).toHaveAttribute('data-count', '0');
+		// Visible is not enough — this passed while the pane told the user "Connecting
+		// to <server>…" on a socket the daemon counted as connected. The cause is the
+		// assertion: a connected link with nothing to draw must say *idle*, and the
+		// words must not blame the connection.
+		await expect(wb.window.locator('.pidux-empty').first()).toHaveAttribute('data-cause', 'connectedIdle', { timeout: 30_000 });
+		await expect(wb.window.locator('.pidux-empty').first()).not.toContainText(/connecting|reconnect|trying to reach/i);
+		await expect(wb.window.locator('.pidux-empty').first()).toContainText(/no sessions/i);
 	} finally {
 		await wb.close();
 	}
