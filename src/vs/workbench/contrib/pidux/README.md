@@ -3,67 +3,92 @@
 The workbench side of protocol v2 (see `docs/protocol-v2.md` at the repo root —
 that file is the contract, this directory is one side of it).
 
+Three panels ship: **Mission Control** (servers, sessions, subagent cards, steer
+and abort), **Changes to review** (involved-mode hunks, per-hunk accept/reject)
+and **Presence** (who is in which file). They are registered from
+`browser/pidux.contribution.ts`, which `workbench.common.main.ts` imports —
+container, three `ViewPane`s, the commands behind their buttons.
+
+## Where the network lives, and why it is not here
+
+**Not in this process.** The workbench runs under
+`Content-Security-Policy: default-src 'none'` with no `connect-src`, so a
+`WebSocket` or `fetch` built here is refused by the document's own policy. That
+was measured, not assumed: with a window open, the daemon's access log held no
+`/ws` and no `/api/sessions` from it.
+
+So the hub client stays where it already exists — the extension host
+(`extensions/pidux-hub/`), which has no such restriction and already owns the
+fs/LSP/FIM channel. The panels are a pure render of state the host pushes to
+them over four internal commands (an internal seam, not in `package.json` or
+the palette):
+
+| direction | command | carried |
+|---|---|---|
+| host → workbench | `pidux._bridge.frames` | one hub frame, verbatim from the daemon |
+| host → workbench | `pidux._bridge.status` | what each socket claims |
+| workbench → host | `pidux._bridge.request` | a request built by `protocol.ts` |
+| workbench → host | `pidux._bridge.hydrate` | sessions **and** pending changes, per server |
+
+Hydration is not a nicety: the hub has no replay, so without it a window opened
+after a turn happened shows *nothing to review* — the most expensive wrong thing
+a review panel can say.
+
 ## Layout
 
 | path | role |
 |---|---|
 | `protocol.ts` | the wire types, transcribed from the contract. Only place they exist here. |
-| `missionControl/` | hub-stream fold: server badges, session rows, subagent cards, strip ordering; mode toggle, slash palette, ctx.ui dialog correlation, steer/abort builders |
+| `browser/piduxState.ts` | the fold: frames in (as the daemon sends them), rows out. Evicts peers on §3's TTL — a peer whose process died stops relaying frames silently, so a stale cursor is indistinguishable from a live person unless the client applies the timeout itself. |
+| `browser/piduxService.ts` | DI singleton: bridge in, commands out, hydration, problem reporting |
+| `browser/pidux.contribution.ts` | container, `ViewPane`s, commands, menus, startup contribution |
+| `missionControl/` | hub-stream fold helpers: strip ordering, subagent cards, mode toggle, slash palette, steer/abort builders |
 | `diffWorkbench/` | involved-mode review: per-hunk accept/reject model, hunk-subset preview (`applyHunks`), Comment-to-Steer |
 | `presenceOverlay/` | actor map (join/update/leave/TTL), colours, remote cursors, follow-mode viewport math |
-| `*Contribution.ts` | host interfaces + the exact vscode/workbench APIs the vendored registration file must call |
-| `*View.ts` | read model → render rows/paints. "read model → call vscode API", nothing else |
 
 ## The rule that makes this verifiable
 
-**No file a test imports may import `vscode` or anything from the workbench.**
-Dependencies (fetch, sockets, sha256, the clock, Monaco) are injected as
-function parameters or host interfaces. The `*Contribution.ts` files therefore
-also have no `vscode` import: they declare the minimum structural interface the
-fork must satisfy (`IMissionControlHost`, `IDiffWorkbenchHost`,
-`IPresenceHost`) and list the API calls. The vendored contribution file becomes
-"implement the host, pass it in".
+**No file a unit test imports may import `vscode` or anything from the
+workbench.** Everything under `missionControl/`, `diffWorkbench/`,
+`presenceOverlay/` and `protocol.ts` is pure data in, data out; the clock is a
+parameter, `IMarkdownRenderer` is a constructor argument. `browser/` is the only
+place allowed to touch the workbench, and it is thin: it registers, subscribes
+and paints.
 
 Consequences worth knowing:
 
-- every pure function takes `now: number` — nothing in here reads a wall clock,
-  which is what makes the TTL/hysteresis/duplicate-window tests deterministic.
+- every pure function takes `now: number`, which is what makes the TTL and
+  duplicate-window tests deterministic;
 - `applyHunks` must agree byte-for-byte with the daemon's
   `POST /api/sessions/{id}/changes/apply`; the expectations in
-  `diffWorkbench/hunks.test.ts` are hand-computed from §4 and are the vectors
-  the Go side should reuse.
+  `diffWorkbench/hunks.test.ts` are hand-computed from §4 and are the vectors the
+  Go side reuses;
+- presence frames are read **at the top level** (`{"type":"presence_update",
+  "actor":…,"file":…}`), because that is what `daemon/internal/presence` marshals
+  and what §3 documents. A fold that reads them out of `data` never errors, never
+  logs, and shows an empty presence list forever.
 
 ## Tests
 
-House runner, no package.json, no vitest:
+Pure modules, house runner (no package.json, no vitest):
 
 ```sh
-node --experimental-strip-types --test "src/vs/workbench/contrib/pidux/**/*.test.ts"
+node --experimental-strip-types --import ./test/pidux/registerTsHooks.mjs \
+  --test test/pidux/unit/*.test.ts
 ```
 
-(From this directory: `--test **/*.test.ts`.)
+The panels themselves are asserted in a real Electron window against real
+daemons — `test/e2e/pidux.spec.ts`, run by `scripts/integration.sh` when it can
+find the prerequisites:
 
-153 tests: reducer across out-of-order + duplicate frames and a disconnect
-mid-turn, subagent card lifecycle, mode-toggle payload, the hunk-subset table
-(first/middle/last/all/none/create/delete/stale/overlapping/no-newline),
-follow-mode hysteresis + mouse-break, presence TTL with an injected clock,
-colour stability across reconnects.
+```sh
+PIDUXD_BIN=… PIDUX_FAKE_PI_BIN=… DISPLAY=:99 \
+  npx playwright test test/e2e/pidux.spec.ts
+```
 
-## Status — read-models only, and not yet contributed
+They click the panes, accept a change and then verify the file over HTTP — a pane
+can render anything and still look accepted.
 
-Nothing here is imported by `workbench.common.main.ts` yet, so it is dead
-weight in no bundle and registers no view, action or context key. That is
-deliberate: `*Contribution.ts` files declare host *interfaces*
-(`IMissionControlHost`, `IDiffWorkbenchHost`, `IPresenceHost`) and the
-read-model→render mappers, but the `Registry.as(...)` / `registerAction2` /
-`registerEditorContribution` calls that make them appear are not written, and
-cannot be verified without a running workbench. The extension side
-(`extensions/pidux-hub`) does run and is checked in the real extension host by
-`test/pidux/smoke.sh`; these panels are the next layer, and the reason they are
-not written yet is the same one the rest of this repo follows: UI that no
-harness has ever rendered is a gap described honestly, not a feature delivered.
-
-The hunk numbers this code renders are the daemon's, not the UI's — the Go
-side runs the same vectors byte-for-byte in
-`daemon/internal/changes/hunk_vectors_test.go` in the pidux repo, so a
-preview the user accepts is what lands.
+Known gap, recorded in `presenceOverlay/presenceOverlayView.ts`: a peer who has
+not moved since this window opened is absent, because the daemon snapshots
+presence on actor events rather than on client joins.

@@ -325,3 +325,125 @@ describe("HubManager connection-state reporting", () => {
     assert.equal(seen.filter((s) => s === "a:disconnected").length, 1, seen.join(","));
   });
 });
+
+/**
+ * The extension host does not hand extensions node's plain WebSocket: vscode
+ * swaps in @vscode/proxy-agent's wrapper so http.proxy is honoured, and that
+ * wrapper dispatches events only. A hub that assigned ws.onmessage got a socket
+ * that said "connected" and then went deaf forever — which is exactly what
+ * happened to the panels, and no test above could see it because the shared fake
+ * speaks the property style.
+ */
+class EventOnlySocket {
+  static instances: EventOnlySocket[] = [];
+  readonly url: string;
+  readyState = 1;
+  closed = false;
+  private listeners = new Map<string, Array<(ev: any) => void>>();
+  constructor(url: string) {
+    this.url = url;
+    EventOnlySocket.instances.push(this);
+    queueMicrotask(() => this.dispatch("open", {}));
+  }
+  addEventListener(type: string, fn: (ev: any) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+  removeEventListener(type: string, fn: (ev: any) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    const i = list.indexOf(fn);
+    if (i >= 0) { list.splice(i, 1); }
+  }
+  close(): void { this.closed = true; }
+  send(): void { /* not used by the hub */ }
+  dispatch(type: string, ev: any): void {
+    for (const fn of [...(this.listeners.get(type) ?? [])]) { fn(ev); }
+  }
+  emit(data: unknown): void { this.dispatch("message", { data: JSON.stringify(data) }); }
+}
+
+describe("HubManager against an event-only socket (the extension host's patched WebSocket)", () => {
+  it("delivers frames, and stops delivering after stop()", async () => {
+    EventOnlySocket.instances = [];
+    const events: HubEvent[] = [];
+    const hub = new HubManager({
+      servers: [makeServer()],
+      WebSocketCtor: EventOnlySocket as never,
+      fetch: async () => new Response("{}"),
+    });
+    hub.subscribe(e => events.push(e));
+    hub.start();
+    await new Promise(r => setTimeout(r, 0));
+    const sock = EventOnlySocket.instances[0];
+    assert.ok(sock, "the hub opened a socket");
+
+    sock.emit({ type: "presence_update", session_id: "s1", actor: { id: "amy", name: "Amy", kind: "human" }, file: "a.ts" });
+    sock.emit({ type: "ping" });
+    sock.emit({ type: "proposed_change", session_id: "s1", data: { id: "c1", path: "a.ts", status: "pending" } });
+    assert.deepEqual(events.map(e => e.type), ["presence_update", "proposed_change"], "pings stay internal, everything else reaches subscribers");
+
+    hub.stop();
+    sock.emit({ type: "session", session_id: "s1", data: { id: "s1" } });
+    assert.equal(events.length, 2, "a torn-down connection must not keep feeding the panels");
+  });
+});
+
+/**
+ * The daemon sends a text-frame ping every 30s, so a connection that has not
+ * delivered one frame inside that interval is not carrying traffic. This is not
+ * hypothetical: opened during the extension host's activation storm, a hub
+ * reported "connected", was listed as a client by the daemon, and stayed silent
+ * forever — presence and review stayed empty with nothing in any log.
+ */
+describe("HubManager recycles a connection that never delivers anything", () => {
+  it("arms a first-frame watchdog and dials again when silence outlasts it", async () => {
+    FakeWS.instances = [];
+    const scheduled: { fn: () => void; ms: number }[] = [];
+    const real = globalThis.setTimeout;
+    // Record the delay, still schedule for real: a fake that never queues also
+    // breaks the test's own tick(), which then hangs on its own await.
+    (globalThis as any).setTimeout = (fn: any, ms?: number) => { scheduled.push({ fn, ms: ms ?? 0 }); return real(fn, ms); };
+    try {
+      const mgr = new HubManager({
+        servers: [makeServer()],
+        WebSocketCtor: FakeWS as any,
+        fetch: (async () => new Response("{}")) as any,
+        baseBackoffMs: 250,
+      });
+      mgr.start();
+      await tick();
+      const watchdogs = scheduled.filter(s => s.ms === 40_000);
+      assert.equal(watchdogs.length, 1, `expected one 40s first-frame watchdog, saw delays ${scheduled.map(s => s.ms).join(",")}`);
+      watchdogs[0].fn();                                  // one keepalive interval of silence
+      assert.ok(FakeWS.instances[0].closed, "the silent connection was closed");
+      await tick();                            // onclose runs, which arms the reconnect
+      scheduled.filter(s => s.ms !== 40_000 && s.ms > 0).forEach(s => s.fn());
+      await tick();
+      assert.equal(FakeWS.instances.length, 2, "a replacement was dialled rather than the badge left frozen");
+      mgr.stop();
+    } finally { globalThis.setTimeout = real; }
+  });
+
+  it("gives a connection that has spoken the full keepalive window", async () => {
+    FakeWS.instances = [];
+    const scheduled: { fn: () => void; ms: number }[] = [];
+    const real = globalThis.setTimeout;
+    // Record the delay, still schedule for real: a fake that never queues also
+    // breaks the test's own tick(), which then hangs on its own await.
+    (globalThis as any).setTimeout = (fn: any, ms?: number) => { scheduled.push({ fn, ms: ms ?? 0 }); return real(fn, ms); };
+    try {
+      const mgr = new HubManager({
+        servers: [makeServer()],
+        WebSocketCtor: FakeWS as any,
+        fetch: (async () => new Response("{}")) as any,
+      });
+      mgr.start();
+      await tick();
+      FakeWS.instances[0].emit({ type: "session", session_id: "s1", data: { id: "s1" } });
+      const last = scheduled.filter(s => s.ms === 70_000);
+      assert.ok(last.length >= 1, `after a frame the watchdog should return to 70s, saw ${scheduled.map(s => s.ms).join(",")}`);
+      mgr.stop();
+    } finally { globalThis.setTimeout = real; }
+  });
+});

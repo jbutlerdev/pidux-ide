@@ -17,6 +17,7 @@
  * a different server than the provider does tests nothing.
  */
 import * as vscode from "vscode";
+import { HubManager } from "./hubManager";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as http from "node:http";
@@ -526,6 +527,77 @@ export async function run(): Promise<number> {
 			`the model was not given the document prefix: ${JSON.stringify(String(last.prompt).slice(0, 60))}`);
 		assert(last.model === "fake-model", `settings' model never reached the wire: ${JSON.stringify(last.model)}`);
 		return `prompt ${String(last.prompt).length} chars, ${seen.length} request(s)`;
+	});
+
+
+	// ── the hub socket, in the process that really runs it ───────────────────
+	// Every other check here talks over fetch, which the extension host is free
+	// to do. The panels' frames arrive over a WebSocket opened *in this process*,
+	// where vscode has replaced globalThis.WebSocket with its proxy-aware wrapper
+	// — a socket that reports itself connected and then receives nothing keeps
+	// presence and change review empty with no error anywhere. So the smoke opens
+	// one for real and requires a frame back.
+	await check("the hub socket receives frames from a real daemon", async () => {
+		const patched = (globalThis as any).WebSocket;
+		const original = (globalThis as any).__vscodeOriginalWebSocket ?? patched;
+		const flavour = `patched=${typeof patched} original=${typeof original}`;
+		const mkSession = async () => {
+			const r = await fetch(`${DAEMON_URL}/api/sessions`, {
+				method: "POST",
+				headers: { Authorization: `Bearer ${DAEMON_TOKEN}`, "Content-Type": "application/json" },
+				body: JSON.stringify({ cwd: EXPECT_ROOT || ".", name: `smoke-hub-${Date.now()}` }),
+			});
+			assert(r.ok, `could not create a session to publish presence into: ${r.status}`);
+			return String((await r.json() as { id?: string }).id);
+		};
+		const openPeer = async (ctor: any, url: string) => {
+			const peer = new ctor(url);
+			await new Promise<void>((resolve, reject) => {
+				const boom = (e: unknown) => reject(new Error(`peer socket failed: ${String(e)}`));
+				if (typeof peer.addEventListener === "function") {
+					peer.addEventListener("open", () => resolve(), { once: true });
+					peer.addEventListener("error", boom, { once: true });
+				} else {
+					peer.onopen = () => resolve();
+					peer.onerror = boom;
+				}
+			});
+			return peer;
+		};
+		const wsUrl = `${DAEMON_URL.replace(/^http/, "ws")}/ws?token=${encodeURIComponent(DAEMON_TOKEN)}`;
+		const notes: string[] = [];
+
+		for (const [label, ctor] of [["patched", patched], ["original", original]] as const) {
+			const hub = new HubManager({
+				servers: [{ id: "test", name: "test", baseUrl: DAEMON_URL, token: DAEMON_TOKEN }],
+				WebSocketCtor: ctor,
+				fetch: (u: string, o?: unknown) => fetch(u, o as RequestInit),
+			});
+			const got: string[] = [];
+			hub.subscribe(e => got.push(e.type));
+			hub.start();
+			let peer: any;
+			try {
+				// A daemon-originated frame: the hub must see events it did not ask for.
+				const sid = await mkSession();
+				for (let i = 0; i < 40 && got.length === 0; i++) { await new Promise(r => setTimeout(r, 100)); }
+				// A peer-originated frame, which is what presence is.
+				peer = await openPeer(ctor, wsUrl);
+				peer.send(JSON.stringify({
+					type: "presence", session_id: sid,
+					actor: { id: `smoke-peer-${label}`, name: "Smoke Peer", kind: "human" },
+					file: "hub.txt", cursor: { line: 1, character: 0 },
+				}));
+				for (let i = 0; i < 60 && !got.includes("presence_update"); i++) { await new Promise(r => setTimeout(r, 100)); }
+			} finally {
+				hub.stop();
+				try { peer?.close(); } catch { /* already gone */ }
+			}
+			notes.push(`${label}: ${got.join(",") || "NOTHING"}`);
+			assert(got.includes("presence_update"),
+				`${label} socket: no presence_update in 6s (saw ${got.join(",") || "nothing"}; daemon frames seen at all: ${got.length > 0})`);
+		}
+		return `${notes.join(" | ")}; ${flavour}`;
 	});
 
 	// ── report ───────────────────────────────────────────────────────────────

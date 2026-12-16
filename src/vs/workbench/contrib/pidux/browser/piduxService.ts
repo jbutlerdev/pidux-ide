@@ -155,6 +155,10 @@ export class PiduxService extends Disposable implements IPiduxService {
 		}, () => this._onDidChange.fire()));
 		this.state.start();
 		this._onDidChange.fire();
+		// Hydrate from here rather than only from start(): the window lifecycle can
+		// reach start() before a single setting has been read, and a panel that
+		// hydrated against an empty server list stays blank until something moves.
+		void this.hydrateAll();
 	}
 
 	/**
@@ -168,6 +172,7 @@ export class PiduxService extends Disposable implements IPiduxService {
 		}
 		this.bridgeTaken = true;
 		this._register(CommandsRegistry.registerCommand(BRIDGE_FRAMES_COMMAND, (accessor, args: { serverId?: unknown; event?: unknown }) => {
+			console.log('pidux: bridge recv frames', JSON.stringify(args)?.slice(0, 160));
 			const service = accessor.get<IPiduxService>(IPiduxService);
 			if (typeof args?.serverId !== 'string' || !args.event) {
 				return false;
@@ -176,6 +181,7 @@ export class PiduxService extends Disposable implements IPiduxService {
 			return true;
 		}));
 		this._register(CommandsRegistry.registerCommand(BRIDGE_STATUS_COMMAND, (accessor, args: { serverId?: unknown; link?: unknown; latencyMs?: unknown; error?: unknown }) => {
+			console.log('pidux: bridge recv status', JSON.stringify(args)?.slice(0, 160));
 			const service = accessor.get<IPiduxService>(IPiduxService);
 			if (typeof args?.serverId !== 'string') {
 				return false;

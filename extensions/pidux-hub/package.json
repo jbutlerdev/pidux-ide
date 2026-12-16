@@ -6,7 +6,7 @@
   "publisher": "pidux",
   "license": "MIT",
   "engines": {
-    "vscode": "*"
+    "vscode": "^1.152.0"
   },
   "categories": [
     "Other",

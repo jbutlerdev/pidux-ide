@@ -28,6 +28,15 @@ const DEFAULT_BASE_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30_000;
 /** The daemon pings every 30s; nothing for over two intervals means the socket lies. */
 const LIVENESS_TIMEOUT_MS = 70_000;
+/**
+ * A connection that has not delivered a *single* frame within one keepalive
+ * interval is not a connection: the daemon's 30s ping is a text frame, so a
+ * healthy socket always says something inside that window. Observed in the real
+ * thing: a hub opened during the activation storm reported "connected", was
+ * listed as a client by the daemon, and then stayed silent forever — presence
+ * and change review stayed empty with no error to follow. Reconnect it.
+ */
+const FIRST_FRAME_TIMEOUT_MS = 40_000;
 
 interface ServerStateEntry {
   state: ServerState;
@@ -36,6 +45,27 @@ interface ServerStateEntry {
   backoffMs: number;
   /** Fires when a connection has gone a full keepalive interval without a frame. */
   livenessTimer: any | null;
+  /** Frames received on this connection; 0 after one keepalive interval is a dud. */
+  frames: number;
+  /** Silences the handlers of the connection that is being torn down. */
+  teardown?: () => void;
+}
+
+/**
+ * Attach a socket handler either way round. The extension host does not hand
+ * extensions node's plain WebSocket: vscode replaces globalThis.WebSocket with
+ * @vscode/proxy-agent's wrapper (src/vs/workbench/api/node/proxyResolver.ts) so
+ * extensions honour http.proxy, and that wrapper dispatches *events* only —
+ * assigning ws.onmessage on it produced a socket that reported "connected" and
+ * then received nothing, forever, with no error anywhere. The ctor is injected,
+ * so both spellings are honoured instead of betting on which one is in play.
+ */
+function listen(ws: any, type: string, fn: (ev: any) => void): void {
+  if (typeof ws?.addEventListener === "function") {
+    ws.addEventListener(type, fn);
+  } else {
+    ws[`on${type}`] = fn;
+  }
 }
 
 export class HubManager {
@@ -58,7 +88,7 @@ export class HubManager {
     this.baseBackoffMs = opts.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
     this.onState = opts.onState;
     for (const s of opts.servers) {
-      this.states.set(s.id, { state: "idle", ws: null, reconnectTimer: null, backoffMs: this.baseBackoffMs, livenessTimer: null });
+      this.states.set(s.id, { state: "idle", ws: null, reconnectTimer: null, backoffMs: this.baseBackoffMs, livenessTimer: null, frames: 0 });
     }
   }
 
@@ -85,6 +115,8 @@ export class HubManager {
         entry.livenessTimer = null;
       }
       if (entry.ws) {
+        entry.teardown?.();
+        entry.teardown = undefined;
         entry.ws.onclose = null;
         entry.ws.onerror = null;
         entry.ws.onmessage = null;
@@ -171,17 +203,23 @@ export class HubManager {
       return;
     }
     entry.ws = ws;
+    entry.frames = 0;
+    let torn = false;
+    entry.teardown = () => { torn = true; };
 
-    ws.onopen = () => {
+    listen(ws, "open", () => {
+      if (torn) { return; }
       this.setState(srv.id, "connected");
       this.armLiveness(entry);
       // The backoff is NOT reset here: a daemon behind a load balancer that
       // accepts the upgrade and then dies (crash loop) would otherwise pin
       // reconnects at baseBackoffMs forever. It resets on the first frame,
       // which is the first proof the server is actually alive.
-    };
+    });
 
-    ws.onmessage = (ev: { data: string }) => {
+    listen(ws, "message", (ev: { data: string }) => {
+      if (torn) { return; }
+      entry.frames++;
       // First frame from the daemon: this connection earned a fresh backoff.
       entry.backoffMs = this.baseBackoffMs;
       this.armLiveness(entry);
@@ -196,19 +234,21 @@ export class HubManager {
       for (const fn of this.subscribers) {
         fn(frame, srv.id);
       }
-    };
+    });
 
-    ws.onclose = () => {
+    listen(ws, "close", () => {
+      if (torn) { return; }
       if (!this.running) return;
       entry.ws = null;
       if (entry.livenessTimer) { clearTimeout(entry.livenessTimer); entry.livenessTimer = null; }
       this.setState(srv.id, "reconnecting");
       this.scheduleReconnect(srv, entry);
-    };
+    });
 
-    ws.onerror = () => {
-      // onclose will follow; nothing to do here
-    };
+    listen(ws, "error", () => {
+      if (torn) { return; }
+      // close follows; nothing to do here
+    });
   }
 
   /**
@@ -223,7 +263,7 @@ export class HubManager {
     entry.livenessTimer = setTimeout(() => {
       entry.livenessTimer = null;
       try { entry.ws?.close(); } catch { /* onclose has already fired or will */ }
-    }, LIVENESS_TIMEOUT_MS);
+    }, entry.frames === 0 ? FIRST_FRAME_TIMEOUT_MS : LIVENESS_TIMEOUT_MS);
   }
 
   /** Backoff + jitter, shared by the close path and the failed-constructor path. */
