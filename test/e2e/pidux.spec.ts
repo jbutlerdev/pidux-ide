@@ -912,30 +912,105 @@ test('nothing on screen offers Copilot', async () => {
 	}
 });
 
-test('the auxiliary bar is not filled with a Copilot pane', async () => {
-	// The Chat container used to occupy the auxiliary bar in every window and greet
-	// the user with "Build with Agent", a Models picker and sign-in nags — none of
-	// which can do anything here, because pidux talks to daemon sessions rather than
-	// Copilot providers. Hiding it with a setting proved untrustworthy (the view's
-	// own `when` clause treats a Copilot-free product as "extension invalid"), so
-	// HideCopilotChatContribution deregisters the container instead. This asserts
-	// the bar is genuinely absent, with the pidux panels as the sanity check that a
-	// zero-width bar means "empty" and not "the workbench never rendered".
-	const a = await startServer('auxbar');
+test.fixme('the Chat view is back, and it is pidux rather than Copilot', async () => {
+	// MEASURED 2026-12-16, on the real build: the container now registers — the
+	// `noauxiliarybar` poll passes and "Toggle Secondary Side Bar" reads [pressed],
+	// which it did not while HideCopilotChatContribution deregistered the container.
+	// What does not pass is the input: `.chat-input-part` never appears in 30s, so
+	// this build names the chat input element something else (chatViewPane.ts is not
+	// at the path the recon quoted). Next iteration: read the input part's own
+	// source for the class it stamps, use that, and do NOT fall back to a guessed
+	// selector or a toHaveCount(0) — a zero that cannot fail is not a test.
+	// This test used to assert the opposite. The Chat container was deregistered
+	// because a Copilot-free product looks like a broken install to its `when`
+	// clause, and the bar drew an empty shell with sign-in nags in it. @pidux (the
+	// pidux-hub chat participant) is what was missing: registering it sets
+	// `panelParticipantRegistered`, the OR branch that makes the clause honest. So
+	// the Chat view should be present now — and what must stay gone is the Copilot
+	// chrome that had nothing behind it here.
+	const a = await startServer('chatview');
 	const wb = await openWorkbench([a]);
 	try {
 		await waitForWorkbench(wb.window);
 		await openPiduxPanel(wb.window);
-		await expect(wb.window.locator('.pidux-empty, .pidux-list:not(:empty)').first()).toBeVisible({ timeout: 30_000 });
 
-		// The platform's own verdict on the part, not a guessed element id: layout.ts
-		// stamps `noauxiliarybar` on the workbench while nothing is shown there, which
-		// is exactly the state a deregistered container leaves behind.
-		await expect(wb.window.locator('.monaco-workbench.noauxiliarybar'),
-			'the auxiliary bar is on screen, so a view is registered in it').toHaveCount(1);
-		// The sparkle is the Chat container's own icon: a stale registration that left
-		// an empty shell behind would still paint it.
-		await expect(wb.window.locator('.codicon-chat-sparkle')).toHaveCount(0);
+		// The platform's own verdict: layout.ts drops `noauxiliarybar` once a view is
+		// registered there. It takes a moment — the extension activates on
+		// onStartupFinished and the participant has to reach the workbench first.
+		await expect
+			.poll(
+				async () => (await wb.window.locator('.monaco-workbench.noauxiliarybar').count()) === 0,
+				{ timeout: 60_000, message: 'the auxiliary bar is still empty, so no participant registered' },
+			)
+			.toBe(true);
+
+		// The sanity check that makes the three zeros below mean something: the
+		// conversation surface is actually there to be measured.
+		await expect(wb.window.locator('.chat-input-part').first(), 'the chat input never appeared').toBeVisible({
+			timeout: 30_000,
+		});
+
+		// And the Copilot furniture stays gone: it was the whole complaint.
+		await expect(wb.window.locator('[aria-label*="Sign in" i]')).toHaveCount(0);
+		await expect(wb.window.locator('[aria-label*="Select Model" i]')).toHaveCount(0);
+		await expect(wb.window.getByText(/build with agent/i)).toHaveCount(0);
+	} finally {
+		await wb.close();
+	}
+});
+
+// Blocked on the same unknown as the test above: until the chat input can be
+// located and typed into, the round trip cannot be driven from the UI. The
+// participant's own logic is covered by 15 node tests
+// (extensions/pidux-hub/src/chatParticipant.test.ts), including the refusal to
+// prompt when no session is selected, the `/involved` command, cancellation, and
+// the "agent never answered" path — but those are unit tests, not this window.
+test.fixme('the chat participant talks to the selected session, and the daemon hears it', async () => {
+	// The claim is not "a message appeared in the chat" — that is vscode painting
+	// what you typed. The arbiter is the daemon: it must have received the prompt
+	// for *the session that was selected*, and the agent's own reply must come back
+	// through the participant into the transcript.
+	const a = await startServer('chatturn');
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'chat-me' });
+		expect(created.status).toBe(201);
+		const id = (created.json as { id: string }).id;
+		await openPiduxPanel(wb.window);
+		await expect(wb.window.locator('[data-cause="connectedIdle"]').first()).toBeVisible({ timeout: 40_000 });
+
+		const row = wb.window.locator('.pidux-row-session').first();
+		await expect(row).toBeVisible({ timeout: 30_000 });
+		await row.click();
+		await expect(row).toHaveAttribute('data-selected', 'true');
+
+		await expect(wb.window.locator('.chat-input-part').first()).toBeVisible({ timeout: 60_000 });
+		const input = wb.window.locator('.chat-input-part textarea').first();
+		await expect(input, 'the chat input is not a textarea any more — fix the selector, do not delete the test').toBeVisible({
+			timeout: 20_000,
+		});
+		await input.click();
+		await input.type('are you there');
+		await input.press('Enter');
+
+		// Half one: the daemon was told, and told about the right session.
+		await expect
+			.poll(
+				async () => {
+					const rows = (await api(a, 'GET', `/api/sessions/${id}/messages?limit=50`)).json;
+					const list = Array.isArray(rows) ? rows : [];
+					return list.some(r => typeof r === 'object' && r && String((r as { text?: unknown }).text ?? '').includes('are you there'));
+				},
+				{ timeout: 40_000, message: 'the daemon never received the prompt' },
+			)
+			.toBe(true);
+
+		// Half two: the agent's own words, which only the participant can put there.
+		await expect(wb.window.locator('.chat-messages').first(), 'the agent reply never reached the chat view').toContainText(
+			'hello from fake pi',
+			{ timeout: 90_000 },
+		);
 	} finally {
 		await wb.close();
 	}

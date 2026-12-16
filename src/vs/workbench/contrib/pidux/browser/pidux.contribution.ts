@@ -23,7 +23,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
-import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -43,8 +43,6 @@ import { IQuickInputService } from '../../../../platform/quickinput/common/quick
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
 import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
-import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
-import { ChatViewContainerId } from '../../chat/browser/chat.js';
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptorService, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { buildReviewModel } from './diffWorkbench/hunks.js';
@@ -872,6 +870,14 @@ class AbortSessionCommand extends Action2 {
 	}
 }
 
+// The chat participant runs in the extension host, which has no view of what the
+// panels have selected. "Which session do my words go to?" is the workbench's
+// answer to give, and null is a better answer than guessing.
+CommandsRegistry.registerCommand('pidux.chat.target', (accessor: ServicesAccessor) => {
+	const selected = accessor.get(IPiduxService).getSelectedSession();
+	return selected ? { serverId: selected.serverId, sessionId: selected.sessionId, name: undefined } : null;
+});
+
 class SetModeCommand extends Action2 {
 	constructor() {
 		super({ id: PIDUX_SET_MODE_COMMAND, title: localize2('piduxSetMode', 'pidux: Switch a session between auto and involved'), icon: Codicon.splitVertical, f1: true });
@@ -1077,28 +1083,26 @@ registerWorkbenchContribution2(PiduxAIDefaults.ID, PiduxAIDefaults, WorkbenchPha
 class HideCopilotChatContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.pidux.hideCopilotChat';
 
-	constructor(
-		@IContextKeyService contextKeyService: IContextKeyService,
-		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
-	) {
+	// No services: everything this class used to do is now done at source, and
+	// injecting a service it no longer touches would only make the reader look
+	// for the effect.
+	constructor() {
 		super();
-		// setForceHidden is the switch upstream provides for exactly this (the account
-		// policy gate uses it too) and it survives the entitlement service's own
-		// context-key updates; the raw key is the documented fallback for a product
-		// with no defaultChatAgent, which is closer to what pidux is.
-		chatEntitlementService.setForceHidden(true);
-		ChatEntitlementContextKeys.Setup.hidden.bindTo(contextKeyService).set(true);
-		// …and the key is not enough on its own: the view also shows when the Copilot
-		// extension is missing or no participant is registered, which is exactly what a
-		// Copilot-free product looks like to that `when` clause. Deregistering the
-		// container is the same thing that happens when an extension is disabled, so
-		// the auxiliary bar drops it — and any restored layout that named it — instead
-		// of rendering a pane with nothing behind it.
-		const chatContainer = viewContainers.get(ChatViewContainerId);
-		if (chatContainer) {
-			viewsRegistry.deregisterViews(viewsRegistry.getViews(chatContainer), chatContainer);
-			viewContainers.deregisterViewContainer(chatContainer);
-		}
+		// Deliberately NOT forcing `chatSetupHidden` any more. It was the answer to
+		// "the Copilot pane greets me with sign-in nags", and those nags are gone for
+		// a better reason now: their contributions are unregistered at source (see
+		// the chat.shared.contribution list, enforced by
+		// scripts/pidux-no-microsoft-junk.sh). Forcing the key hid the Chat view too,
+		// because that same key is one of the two OR branches the view's `when`
+		// clause reads — so a product with a real @pidux participant could not show
+		// it. Hiding the wrong thing to fix a symptom is still hiding the wrong thing.
+		// The container is deliberately left registered. It used to be deregistered
+		// here because a Copilot-free product looks like a broken install to that
+		// `when` clause, and the pane drew with nothing behind it. @pidux (the
+		// pidux-hub chat participant) is the thing that was missing: registering it
+		// sets `panelParticipantRegistered`, the OR branch that makes the clause
+		// honest — so the Chat view comes back with something real on the other
+		// side, and the sign-in nags stay suppressed by the two lines above.
 	}
 }
 registerWorkbenchContribution2(HideCopilotChatContribution.ID, HideCopilotChatContribution, WorkbenchPhase.BlockStartup);

@@ -21,6 +21,13 @@ import { bridgeRequestError, querySuffix } from './types.js';
 import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from './vscodeFsProvider.js';
 import { PiduxLanguageFeatures, type LspServerSpec } from './vscodeLsp.js';
 import { PiduxInlineCompletionProvider, type FimSettings } from './vscodeFim.js';
+import {
+  assistantTextsFromRows,
+  assistantTextFrom,
+  runChatTurn,
+  waitForReply,
+  type ChatTarget,
+} from './chatParticipant.js';
 
 const SCHEME = 'pidux';
 const CONFIG_SECTION = 'pidux';
@@ -416,6 +423,103 @@ export function activate(context: vscode.ExtensionContext): void {
   // It is deliberately not --extensionTestsPath: that route needs vscode's
   // smoke-driver payload, and this drives the identical paths — real
   // activation, real provider registrations, real daemon — from the inside.
+  // ── chat participant ──────────────────────
+  //
+  // @pidux is the conversation surface: the Chat view is vscode's own, and this
+  // is what makes it talk to a daemon session instead of to Copilot. Two things
+  // are worth knowing about the shape of this:
+  //
+  //   * which session the words go to is the workbench's answer, not ours — the
+  //     extension host has no view of what Mission Control has selected, so it
+  //     asks (and gets null when nothing is picked, which the turn logic turns
+  //     into a sentence rather than a silent no-op).
+  //   * one turn is one message. The daemon has no token-level stream: a
+  //     `message` event carries a finished message, and the transcript route
+  //     carries the same bytes if the frame is missed while the socket is busy
+  //     reconnecting.
+  const chatTarget = async (): Promise<ChatTarget | null> => {
+    try {
+      const got: unknown = await vscode.commands.executeCommand('pidux.chat.target');
+      const t = got as ChatTarget | null;
+      return t && typeof t.serverId === 'string' && typeof t.sessionId === 'string' ? t : null;
+    } catch {
+      // No workbench to ask (a unit test, or a window without the contribution).
+      return null;
+    }
+  };
+  // `vscode.chat` is missing entirely on a build whose Chat contribution did not
+  // load, and a participant that fails to register leaves the user with an empty
+  // auxiliary bar and no explanation. Both cases say so rather than going quiet.
+  const chatApi: typeof vscode.chat | undefined = (vscode as unknown as { chat?: typeof vscode.chat }).chat;
+  if (!chatApi) {
+    log('vscode.chat is unavailable — no @pidux participant');
+    void vscode.window.showWarningMessage('pidux: the Chat API is not available in this window, so @pidux is not registered.');
+  } else {
+    try {
+  const chatParticipant = chatApi?.createChatParticipant('pidux.agent', async (request, _context, stream, token) => {
+      await runChatTurn(
+        {
+          target: chatTarget,
+          prompt: (t, text) =>
+            performFor(t.serverId, {
+              method: 'POST',
+              path: `/api/sessions/${encodeURIComponent(t.sessionId)}/prompt`,
+              body: { text },
+            }),
+          // `/involved` and `/auto` instead of chat modes: vscode never tells a
+          // participant which mode is selected (modes only filter the @ list), but
+          // it does deliver `request.command`.
+          setMode: (t, mode) =>
+            performFor(t.serverId, {
+              method: 'PUT',
+              path: `/api/sessions/${encodeURIComponent(t.sessionId)}/mode`,
+              body: { execution_mode: mode, involved_strategy: 'virtual' },
+            }),
+          awaitReply: (t, isCancelled) =>
+            waitForReply({
+              onMessage: (emit) =>
+                hub?.subscribe((event, serverId) => {
+                  if (serverId !== t.serverId) {
+                    return;
+                  }
+                  const text = assistantTextFrom(event, t.sessionId);
+                  if (text) {
+                    emit(text);
+                  }
+                }) ?? (() => undefined),
+              readAssistantTexts: async () => {
+                const res = await performFor(t.serverId, {
+                  method: 'GET',
+                  path: `/api/sessions/${encodeURIComponent(t.sessionId)}/messages`,
+                  query: { limit: 50 },
+                });
+                return assistantTextsFromRows(res.body);
+              },
+              isCancelled,
+              now: () => Date.now(),
+              sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+            }),
+        },
+        request.prompt,
+        request.command,
+        {
+          progress: (value) => stream.progress(value),
+          markdown: (value) => stream.markdown(value),
+        },
+        () => token.isCancellationRequested,
+      );
+    });
+    chatParticipant.iconPath = new vscode.ThemeIcon('rocket');
+  context.subscriptions.push(chatParticipant);
+  } catch (err) {
+    log('chat participant could not be registered', err);
+    void vscode.window.showWarningMessage(
+      `pidux: the chat participant could not be registered (${err instanceof Error ? err.message : String(err)}).`,
+    );
+    }
+  }
+
+
   if (process.env['PIDUX_SMOKE'] === '1') {
     void import('./smoke.js')
       .then((m) => m.run())
