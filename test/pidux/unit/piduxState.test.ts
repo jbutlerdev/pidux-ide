@@ -167,3 +167,39 @@ describe("PiduxState", () => {
 		assert.equal(h.clock.pending(), before, "dispose must not leave a timer rescheduling itself");
 	});
 });
+
+describe("applyServers — a settings edit without a window reload", () => {
+	// The extension reloads its hub sockets when pidux.servers changes. A
+	// workbench that never re-reads the list keeps a deleted daemon's sessions on
+	// screen forever, and keeps folding frames under an id the user removed.
+	it("removes a deleted daemon together with what it owned", () => {
+		const h = store();
+		h.store.ingest("lab", SESSION_FRAME as any);
+		assert.ok(h.store.getState().sessions["lab\u0000s1"], "precondition: the session is on screen");
+		h.store.applyServers([]);
+		assert.equal(h.store.getState().sessions["lab\u0000s1"], undefined, "removing the server must remove its sessions");
+		assert.equal(h.store.getState().servers["lab"], undefined, "and its badge");
+		assert.deepEqual(h.store.getServers(), []);
+	});
+
+	it("keeps what is still configured and adopts what was added", () => {
+		const h = store();
+		h.store.ingest("lab", SESSION_FRAME as any);
+		h.store.applyServers([
+			{ id: "lab", baseUrl: "http://h:8899", token: "t", name: "Lab box" },
+			{ id: "other", baseUrl: "http://h2:8899", token: "t2" },
+		]);
+		assert.deepEqual(h.store.getServers().map(s => s.id), ["lab", "other"]);
+		assert.ok(h.store.getState().sessions["lab\u0000s1"], "the kept daemon keeps its rows");
+		assert.ok(h.store.getState().servers["other"], "the new daemon gets a badge");
+	});
+
+	it("a daemon that comes back starts from its own rows, not stale ones", () => {
+		const h = store();
+		h.store.ingest("lab", SESSION_FRAME as any);
+		h.store.applyServers([]);
+		h.store.applyServers([{ id: "lab", baseUrl: "http://h:8899", token: "t", name: "Lab box" }]);
+		assert.equal(h.store.getState().sessions["lab\u0000s1"], undefined, "a removed daemon's rows must not survive a round trip");
+		assert.ok(h.store.getState().servers["lab"], "but the badge is back, waiting for hydration");
+	});
+});

@@ -511,6 +511,11 @@ test('a configured panel explains a server it cannot reach', async () => {
 		// Not a silent blank: the reason the panel is empty is the reason the user
 		// needs, and it is the same string the node tests assert on.
 		await expect(wb.window.locator('.pidux-empty').first()).toBeVisible({ timeout: 30_000 });
+		// Visible is not enough: "Connecting to dead…" is visible forever if the pane
+		// cannot tell a quiet server from a refused one, which is the distinction this
+		// test exists to make.
+		await expect(wb.window.locator('.pidux-empty').first()).toContainText(
+			/could not list sessions|fetch failed|ECONNREFUSED|refus|unreach|reconnect|down/i);
 	} finally {
 		await wb.close();
 	}
@@ -599,18 +604,20 @@ test('a peer that publishes a cursor shows up in the presence pane', async () =>
 	try {
 		await waitForWorkbench(wb.window);
 		await openPiduxPanel(wb.window);
+		// Precondition with a name, taken before any test socket exists: the window's
+		// hub must be a registered client of THIS daemon. Polled after the peer
+		// connects it proves nothing — the peer is a client too, so a window whose own
+		// socket is deaf still satisfies ">= 1" and the failure message blames the
+		// daemon's fan-out.
+		await expect.poll(async () => {
+			const h = await api(a, 'GET', '/api/health');
+			return h.json?.clients ?? -1;
+		}, { timeout: 60_000, interval: 1_000, message: 'the window never registered a hub socket with the daemon' }).toBeGreaterThanOrEqual(1);
 		const peer = new WebSocket(`${a.url}/ws?token=${encodeURIComponent(a.token)}`);
 		await new Promise<void>((resolve, reject) => {
 			peer.addEventListener('open', () => resolve(), { once: true });
 			peer.addEventListener('error', e => reject(new Error(`peer socket: ${String(e)}`)), { once: true });
 		});
-		// Precondition with a name: the window's hub must be a registered client
-		// of THIS daemon before a peer's frame can be expected anywhere. Without
-		// it a deaf socket and a missing fold look identical from the outside.
-		await expect.poll(async () => {
-			const h = await api(a, 'GET', '/api/health');
-			return h.json?.clients ?? -1;
-		}, { timeout: 60_000, interval: 1_000, message: 'the window never registered a hub socket with the daemon' }).toBeGreaterThanOrEqual(1);
 		const listener = new WebSocket(`${a.url}/ws?token=${encodeURIComponent(a.token)}`);
 		const seen: string[] = [];
 		await new Promise<void>(r => listener.addEventListener('open', () => r(), { once: true }));
@@ -665,4 +672,39 @@ test('two daemons stay separate: one cannot read the other\'s exported root', as
 	// And it is the root list that refused, not a missing file: A can read its own.
 	const own = await api(a, 'GET', `/api/fs/read?root=${encodeURIComponent(a.root)}&path=README.md`);
 	expect(own.status).toBe(200);
+});
+
+/**
+ * Rewrite `pidux.servers` under a live window. The extension reloads its hub
+ * sockets when the setting changes, and the workbench has to re-read the list
+ * too — a pane that cached it at startup keeps showing a daemon the user
+ * deleted, and never shows the one they added.
+ */
+function setServers(wb: Workbench, list: Server[]): void {
+	const file = path.join(wb.dir, 'user-data', 'User', 'settings.json');
+	const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+	raw['pidux.servers'] = list.map(s => ({ id: s.id, name: s.id, baseUrl: s.url, token: s.token }));
+	fs.writeFileSync(file, JSON.stringify(raw, undefined, 2));
+}
+
+test('the panels follow a pidux.servers edit without a window reload', async () => {
+	const a = await startServer('added-later');
+	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'added later' });
+	expect(created.status).toBe(201); // §1: creating a session is a 201
+
+	const wb = await openWorkbenchWithNoServers([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		await expect(wb.window.locator('.pidux-empty').first()).toContainText(/pidux\.servers/i, { timeout: 30_000 });
+
+		setServers(wb, [a]);
+
+		// Not "something appeared": the row is the session that daemon owns, so the
+		// read-model was rebuilt against the newly adopted server and hydrated —
+		// which is the part a stale server list would silently skip.
+		await expect(wb.window.locator('.pidux-row-session').first()).toContainText('added later', { timeout: 60_000 });
+	} finally {
+		await wb.close();
+	}
 });

@@ -130,3 +130,47 @@ export interface FimOptions {
   /** Stop sequences */
   stop?: string[];
 }
+
+/**
+ * The bridge's privileged surface, as a closed set.
+ *
+ * `pidux._bridge.request` performs a request with the user's bearer token, and
+ * `executeCommand` is callable by *any* extension in the host — so an
+ * open-ended "any `/api/` path" relay is a prompt-injection primitive against
+ * running agents and a way to apply proposed changes nobody approved. The
+ * panels need exactly these routes, so these are the only ones accepted.
+ *
+ * Session ids cannot contain `/` (encodeURIComponent escapes it) and the
+ * patterns are anchored, so neither traversal nor a query-string smuggle can
+ * widen them.
+ */
+const BRIDGE_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
+  { method: "GET", path: /^\/api\/sessions$/ },
+  { method: "GET", path: /^\/api\/sessions\/[^/]+\/changes$/ },
+  { method: "GET", path: /^\/api\/fs\/roots$/ },
+  {
+    method: "POST",
+    path: /^\/api\/sessions\/[^/]+\/(?:mode|prompt|abort|ui|changes\/(?:apply|reject|steer))$/,
+  },
+];
+
+/** Why this request is not something the panels are allowed to ask for — undefined if it is. */
+export function bridgeRequestError(request: {
+  method?: unknown;
+  path?: unknown;
+}): string | undefined {
+  const method = request?.method;
+  const path = request?.path;
+  if (typeof method !== "string" || typeof path !== "string") {
+    return "a bridge request needs a string method and path";
+  }
+  if (!path.startsWith("/api/")) {
+    // A relative or absolute URL here means a builder was bypassed, and
+    // fetching it with the bearer token would send the token somewhere the
+    // settings never named.
+    return `refusing to fetch ${path}`;
+  }
+  return BRIDGE_ROUTES.some((route) => route.method === method && route.path.test(path))
+    ? undefined
+    : `${method} ${path} is not a route the panels may request`;
+}

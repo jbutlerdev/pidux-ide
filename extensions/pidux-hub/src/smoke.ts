@@ -567,7 +567,18 @@ export async function run(): Promise<number> {
 		const wsUrl = `${DAEMON_URL.replace(/^http/, "ws")}/ws?token=${encodeURIComponent(DAEMON_TOKEN)}`;
 		const notes: string[] = [];
 
-		for (const [label, ctor] of [["patched", patched], ["original", original]] as const) {
+		// "Both flavours" only means both when the host actually kept the original:
+		// __vscodeOriginalWebSocket appears when the proxy wrapper is installed, so if
+		// the network stack has not initialised yet they are the same object — and
+		// reporting two green passes there would claim coverage that does not exist.
+		const flavours: Array<["patched" | "original", any]> = [["patched", patched]];
+		if (original !== patched) {
+			flavours.push(["original", original]);
+		} else {
+			notes.push("original: not covered (same object as patched)");
+		}
+
+		for (const [label, ctor] of flavours) {
 			const hub = new HubManager({
 				servers: [{ id: "test", name: "test", baseUrl: DAEMON_URL, token: DAEMON_TOKEN }],
 				WebSocketCtor: ctor,

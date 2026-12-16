@@ -193,10 +193,14 @@ function applySnapshot(book: PresenceBook, data: PresenceStateData | undefined, 
 		colorOf[id] = assignColor(book, id, actor.color);
 		actors[id] = {
 			actor,
-			file: entry?.file ?? prev?.file ?? null,
-			cursor: normalizePos(entry?.cursor ?? prev?.cursor),
-			selection: normalizeSel(entry?.selection ?? prev?.selection),
-			following: entry?.following ?? prev?.following ?? null,
+			// A snapshot is the daemon's statement of what is alive *now*, so what it
+			// omits it denies. `presence_state` marshals these with omitempty, and
+			// inheriting the previous value here kept a peer on the file they had just
+			// closed (and on a cursor they had cleared) until the TTL sweep.
+			file: entry?.file ?? null,
+			cursor: normalizePos(entry?.cursor),
+			selection: normalizeSel(entry?.selection),
+			following: entry?.following ?? null,
 			// The snapshot is the daemon's statement of what is alive *now*.
 			lastSeenAt: now,
 		};

@@ -447,3 +447,45 @@ describe("HubManager recycles a connection that never delivers anything", () => 
     } finally { globalThis.setTimeout = real; }
   });
 });
+
+describe("HubManager arms one reconnect per server", () => {
+  // The premise of this file is that the host's patched socket does things the
+  // spec does not describe. A wrapper that dispatches `close` twice would
+  // otherwise arm two timers, connect two sockets, and let the orphan's own
+  // close arm more — a slow socket leak per flaky daemon.
+  it("two close events from one socket leave exactly one armed reconnect", async () => {
+    EventOnlySocket.instances = [];
+    const pending = new Map<number, number>();
+    let handles = 0;
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    (globalThis as any).setTimeout = (fn: () => void, ms?: number) => {
+      const h = ++handles;
+      if (ms && ms > 0) { pending.set(h, ms); }
+      realSetTimeout(() => { pending.delete(h); try { fn(); } catch { /* torn down mid-fire */ } }, ms);
+      return h as any;
+    };
+    (globalThis as any).clearTimeout = (h: any) => { pending.delete(h as number); realClearTimeout(h); };
+    try {
+      const mgr = new HubManager({
+        servers: [makeServer()],
+        WebSocketCtor: EventOnlySocket as any,
+        fetch: async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" }) as any,
+        baseBackoffMs: 1000,
+      });
+      mgr.start();
+      await tick();
+      const first = EventOnlySocket.instances[0];
+      assert.ok(first, "the hub never opened a socket");
+      first.dispatch("close", {});
+      first.dispatch("close", {});
+      // 40s and 70s are the two watchdogs; anything shorter is a reconnect.
+      const reconnects = [...pending.values()].filter(ms => ms < 40_000);
+      assert.equal(reconnects.length, 1, `armed ${reconnects.length} reconnect timers: ${JSON.stringify(reconnects)}`);
+      mgr.stop();
+    } finally {
+      (globalThis as any).setTimeout = realSetTimeout;
+      (globalThis as any).clearTimeout = realClearTimeout;
+    }
+  });
+});
