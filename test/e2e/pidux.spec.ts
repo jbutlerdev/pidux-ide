@@ -865,3 +865,69 @@ test('nothing on screen offers Copilot', async () => {
 		await wb.close();
 	}
 });
+
+test('the auxiliary bar is not filled with a Copilot pane', async () => {
+	// The Chat container used to occupy the auxiliary bar in every window and greet
+	// the user with "Build with Agent", a Models picker and sign-in nags — none of
+	// which can do anything here, because pidux talks to daemon sessions rather than
+	// Copilot providers. Hiding it with a setting proved untrustworthy (the view's
+	// own `when` clause treats a Copilot-free product as "extension invalid"), so
+	// HideCopilotChatContribution deregisters the container instead. This asserts
+	// the bar is genuinely absent, with the pidux panels as the sanity check that a
+	// zero-width bar means "empty" and not "the workbench never rendered".
+	const a = await startServer('auxbar');
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		await expect(wb.window.locator('.pidux-empty, .pidux-list:not(:empty)').first()).toBeVisible({ timeout: 30_000 });
+
+		// The platform's own verdict on the part, not a guessed element id: layout.ts
+		// stamps `noauxiliarybar` on the workbench while nothing is shown there, which
+		// is exactly the state a deregistered container leaves behind.
+		await expect(wb.window.locator('.monaco-workbench.noauxiliarybar'),
+			'the auxiliary bar is on screen, so a view is registered in it').toHaveCount(1);
+		// The sparkle is the Chat container's own icon: a stale registration that left
+		// an empty shell behind would still paint it.
+		await expect(wb.window.locator('.codicon-chat-sparkle')).toHaveCount(0);
+	} finally {
+		await wb.close();
+	}
+});
+
+test('the composer prompts the session it is aimed at', async () => {
+	// Starting a session without being able to talk to it is only half a product.
+	// The echo below is only painted when the daemon accepted the prompt (a rejected
+	// one leaves the text in the box and a reason in the note), so a visible echo
+	// means the whole way round worked: bridge route, whitelist, POST /prompt.
+	const a = await startServer('composer');
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+
+		const add = wb.window.locator('[aria-label*="New session" i]:visible, [title*="New session" i]:visible').first();
+		await expect(add).toBeVisible({ timeout: 30_000 });
+		await add.click();
+		await expect(wb.window.locator('.pidux-row-session')).toHaveCount(1, { timeout: 30_000 });
+
+		// Nothing can be sent until a session is aimed at, and the box says so.
+		const input = wb.window.locator('.pidux-input').first();
+		await expect(input).toBeDisabled();
+		await wb.window.locator('.pidux-row-session').first().click();
+		await expect(input, 'aiming at a session must enable the composer').toBeEnabled({ timeout: 30_000 });
+
+		await input.fill('add a TODO comment');
+		await wb.window.keyboard.press('Enter');
+
+		// Exactly once: the daemon owns the echo, and an echo painted here as well
+		// would show up as two rows (it did, before the local echo was dropped).
+		const echoed = wb.window.locator('.pidux-msg-user .pidux-msg-text');
+		await expect(echoed, 'the prompt must appear exactly once').toHaveCount(1, { timeout: 30_000 });
+		await expect(echoed.first()).toHaveText('add a TODO comment');
+		await expect(wb.window.locator('.pidux-composer-note')).toHaveText('');
+		expect(await input.inputValue(), 'a prompt that was accepted should leave the box empty').toBe('');
+	} finally {
+		await wb.close();
+	}
+});

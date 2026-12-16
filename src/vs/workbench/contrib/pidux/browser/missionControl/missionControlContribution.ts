@@ -60,6 +60,12 @@ export interface StripRow {
 	label: string;
 	tone: 'ok' | 'warn' | 'error' | 'muted';
 	description?: string;
+	/** One word for what the session is doing — "running", "waiting for you". */
+	status?: string;
+	/** The small quiet line: repo, size, model, how long since it moved. */
+	meta?: string;
+	/** Tooltip. Carries what the compact lines leave out (the full cwd). */
+	title?: string;
 	/** context keys the menus read (see the header's IContextKeyService list). */
 	context: Record<string, string | boolean | number>;
 }
