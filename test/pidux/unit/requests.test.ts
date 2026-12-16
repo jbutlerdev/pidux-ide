@@ -9,6 +9,7 @@ import {
 	buildAbortRequest,
 	buildCommandPalette,
 	buildCommandRequest,
+	buildCreateSessionRequest,
 	buildDialogAnswer,
 	buildDialogResponseRequest,
 	buildFollowUpRequest,
@@ -155,5 +156,39 @@ describe("ctx.ui dialog responses", () => {
 		assert.deepEqual(buildDialogAnswer("input", { cancelled: true, value: "x" }), { kind: "cancel" });
 		// unknown methods keep the user's text rather than throwing it away
 		assert.deepEqual(buildDialogAnswer("weird", { value: "x" }), { kind: "value", value: "x" });
+	});
+});
+
+describe("buildCreateSessionRequest", () => {
+	// The cwd is absolute ON THE DAEMON. A relative or empty one would start the
+	// agent wherever the daemon process happens to be sitting, so the builder
+	// refuses it rather than letting the daemon guess what the user meant.
+	it("starts a session in a server-side folder", () => {
+		assert.deepEqual(buildCreateSessionRequest("/srv/repo", "repo"), {
+			method: "POST",
+			path: "/api/sessions",
+			body: { cwd: "/srv/repo", name: "repo" },
+		});
+	});
+
+	it("omits the name when there is none to offer", () => {
+		assert.deepEqual(buildCreateSessionRequest("/srv/repo").body, { cwd: "/srv/repo" });
+		assert.deepEqual(buildCreateSessionRequest("/srv/repo", "   ").body, { cwd: "/srv/repo" });
+	});
+
+	for (const [cwd, why] of [
+		["", "an empty cwd"],
+		["   ", "a blank cwd"],
+		["srv/repo", "a relative cwd, which the daemon would resolve against itself"],
+		["/srv/../etc", "traversal out of the intended folder"],
+		["~/repo", "a shell home the daemon was never asked to expand"],
+	] as const) {
+		it(`refuses ${why}`, () => {
+			assert.throws(() => buildCreateSessionRequest(cwd), /absolute server-side cwd/);
+		});
+	}
+
+	it("refuses a cwd that is not a string at all", () => {
+		assert.throws(() => buildCreateSessionRequest(undefined as unknown as string), /absolute server-side cwd/);
 	});
 });

@@ -64,6 +64,18 @@ export interface IPiduxService {
 	/** The server list as accepted by parseServers (junk entries already dropped). */
 	getServers(): readonly ServerRef[];
 
+	/**
+	 * `getServers()`, but re-reading `pidux.servers` first when the startup read
+	 * found nothing. The settings file can be written a moment *after* the
+	 * workbench starts (a script that launches the app and then writes the
+	 * profile, a profile still being restored), and `onDidChangeConfiguration`
+	 * only fires for a change after that first read — so a service that read an
+	 * empty file once would report "no servers configured" forever with a good
+	 * file sitting on disk. Asking again where the answer is actually needed is
+	 * cheaper than a timer and cannot go stale.
+	 */
+	ensureServers(): Promise<readonly ServerRef[]>;
+
 	/** Anything the panels should say out loud instead of silently being empty. */
 	getProblems(): readonly string[];
 
@@ -134,6 +146,13 @@ export class PiduxService extends Disposable implements IPiduxService {
 	}
 
 	getServers(): readonly ServerRef[] {
+		return this.servers;
+	}
+
+	async ensureServers(): Promise<readonly ServerRef[]> {
+		if (!this.servers.length) {
+			await this.applyServers();
+		}
 		return this.servers;
 	}
 
@@ -285,6 +304,8 @@ export class PiduxService extends Disposable implements IPiduxService {
 	}
 
 	private async doHydrateAll(): Promise<void> {
+		// A server list that landed after the startup read is still the user's list.
+		await this.ensureServers();
 		const state = this.state ?? (await this.start(), this.state);
 		if (!state) {
 			return;

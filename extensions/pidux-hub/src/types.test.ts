@@ -25,6 +25,11 @@ describe('bridge request whitelist', () => {
 		['POST', '/api/sessions/s1/changes/apply'],
 		['POST', '/api/sessions/s1/changes/reject'],
 		['POST', '/api/sessions/s1/changes/steer'],
+		// Deliberate: starting a session is the one POST not scoped to an id. It is
+		// no wider than `prompt` (an extension that can drive a running agent can
+		// already make it act), the daemon validates `cwd` against its own roots,
+		// and the panels only offer it for a folder the window has open.
+		['POST', '/api/sessions'],
 	];
 	for (const [method, path] of allowed) {
 		it(`allows ${method} ${path}`, () => {
@@ -38,7 +43,8 @@ describe('bridge request whitelist', () => {
 		['GET', '/api/sessions/../secrets', /not a route/, 'traversal inside /api/'],
 		['POST', '/api/fs/write', /not a route/, `the filesystem is the provider's, not the panels'`],
 		['DELETE', '/api/sessions', /not a route/, 'wrong verb for a permitted path'],
-		['POST', '/api/sessions', /not a route/, 'no session creation from a panel'],
+		['POST', '/api/sessions/', /not a route/, 'a trailing slash is not the create route'],
+		['POST', '/api/sessions?token=x', /not a route/, 'a query string on the create route'],
 		['GET', '/api/sessions/s1/changes?admin=1', /not a route/, 'a query string is not a route'],
 		['GET', '/api/sessions/s1/changes/../x', /not a route/, 'traversal after a valid prefix'],
 		['GET', '/api/sessions/a/b/changes', /not a route/, 'an id cannot contain a slash'],
