@@ -25,17 +25,29 @@ Both vendored trees keep their logic vscode-free and run on node alone — no
 `node_modules`, no Electron:
 
 ```sh
-cd extensions/pidux-hub && node --experimental-strip-types --test src/*.test.ts
-node --experimental-strip-types --test "src/vs/workbench/contrib/pidux/**/*.test.ts"
+# extension half, from extensions/pidux-hub (what CI runs)
+node --experimental-strip-types --import ../../test/pidux/registerTsHooks.mjs \
+  --test $(find src -name '*.test.ts' | sort)
+
+# workbench half, from the repo root
+node --experimental-strip-types --import ./test/pidux/registerTsHooks.mjs \
+  --test $(find test/pidux/unit -name '*.test.ts' | sort)
 ```
 
-312 tests (146 extension, 166 workbench). The rule that keeps them runnable — and the code honest — is that
+Both need `--import`: the sources import each other with `.js` specifiers (what
+the compiler and the workbench loader want), so without that resolver whole
+files fail to load and node still reports a green run over the survivors — a
+suite can pass while most of it is absent. The workbench half lives in
+`test/pidux/unit/`, not beside the code it tests, because the build globs `src/`
+itself and dies on `*.test.ts` it was not told about.
+
+313 tests (147 extension, 166 workbench). The rule that keeps them runnable — and the code honest — is that
 **no file a test imports may contain `import … from "vscode"`**; the host API
 lives in `register.ts` / `pidux.contribution.ts` / the panes, which are thin on
 purpose and covered instead by the two harnesses below — because a mock
 extension host is what let four real bugs (a wrong URI, a save that overwrote
 the winner, a presence frame read from the wrong key, a socket that only
-dispatched events) stay invisible behind 312 greens.
+dispatched events) stay invisible behind 313 greens.
 
 `pnpm install` and the build need node 24.22.3 per `.nvmrc`; CI runs
 `pnpm install --frozen-lockfile && npm run compile-client` on every push, and
