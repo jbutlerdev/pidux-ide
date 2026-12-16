@@ -159,8 +159,12 @@ const BRIDGE_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
   { method: 'GET', path: /^\/api\/fs\/roots$/ },
   {
     method: 'POST',
-    path: /^\/api\/sessions\/[^/]+\/(?:mode|prompt|abort|ui|changes\/(?:apply|reject|steer))$/,
+    path: /^\/api\/sessions\/[^/]+\/(?:prompt|abort|ui|changes\/(?:apply|reject|steer))$/,
   },
+  // PUT, not POST: the daemon registers `PUT /api/sessions/{id}/mode`. Listing it
+  // as POST (as this did) means the mode switch is refused by the relay and no
+  // caller — panel or palette — can ever change a session's execution mode.
+  { method: 'PUT', path: /^\/api\/sessions\/[^/]+\/mode$/ },
   // Starting a session is the one POST not scoped to an existing id, so it is
   // worth stating why it is no wider a door than `prompt`: an extension that
   // could already drive a running agent can already make the agent act, and the

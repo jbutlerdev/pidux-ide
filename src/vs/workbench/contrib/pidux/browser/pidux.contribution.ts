@@ -55,7 +55,7 @@ import { getSession, orderServers, orderSessions, pendingChanges, type MissionSt
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
 import { buildCreateSessionRequest, buildMessagesRequest, buildModeToggleRequest, buildPromptRequest, messageRowsToEntries } from './missionControl/requests.js';
 import { IPiduxService } from './piduxService.js';
-import type { ProposedChange } from './protocol.js';
+import type { ExecutionMode, InvolvedStrategy, ProposedChange } from './protocol.js';
 
 export const PIDUX_CONTAINER_ID = 'pidux.container';
 export const MISSION_CONTROL_ID = 'pidux.missionControl';
@@ -253,7 +253,9 @@ export class MissionControlPane extends PiduxPane {
 	static readonly TITLE = localize2('piduxMissionControl', 'Sessions');
 
 	/** The session the composer talks to. Clicking a row chooses it. */
-	private selected: { serverId: string; sessionId: string } | undefined;
+	private get selected(): { readonly serverId: string; readonly sessionId: string } | undefined {
+			return this.pidux.getSelectedSession();
+		}
 	private conversation: HTMLElement | undefined;
 	private input: HTMLTextAreaElement | undefined;
 	private sendButton: HTMLButtonElement | undefined;
@@ -477,7 +479,7 @@ export class MissionControlPane extends PiduxPane {
 				el.classList.add('pidux-row-clickable');
 				el.tabIndex = 0;
 				const choose = () => {
-					this.selected = { serverId, sessionId };
+					this.pidux.setSelectedSession(serverId, sessionId);
 					this.transcript = 'idle';
 					this.transcriptWhy = undefined;
 					this.repaint();
@@ -858,20 +860,53 @@ class AbortSessionCommand extends Action2 {
 
 class SetModeCommand extends Action2 {
 	constructor() {
-		super({ id: PIDUX_SET_MODE_COMMAND, title: localize2('piduxSetMode', 'pidux: Switch a session between auto and involved') });
+		super({ id: PIDUX_SET_MODE_COMMAND, title: localize2('piduxSetMode', 'pidux: Switch a session between auto and involved'), icon: Codicon.splitVertical, f1: true });
 	}
 	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; executionMode?: string; involvedStrategy?: string }): Promise<void> {
-		if (!args?.serverId || !args.sessionId) {
+		// Every accessor.get before the first await: vscode's accessor is only
+		// valid during the synchronous part of run().
+		const pidux = accessor.get(IPiduxService);
+		const quick = accessor.get(IQuickInputService);
+		const notifications = accessor.get(INotificationService);
+		const report = failureReporter(accessor);
+		// This command used to require both ids and `return` silently without
+		// them, so the one person who found it in the palette got nothing — and
+		// it was in no menu either, which is how "switch to review mode" ended up
+		// unreachable. The panel's selection is the only sensible subject
+		// otherwise, and no selection deserves a message rather than a shrug.
+		const target = args?.serverId && args?.sessionId
+			? { serverId: args.serverId, sessionId: args.sessionId }
+			: pidux.getSelectedSession();
+		if (!target) {
+			notifications.warn(localize('piduxSetModeNoTarget', 'Select a session in the pidux panel first.'));
 			return;
 		}
-		const next = args.executionMode === 'involved' ? 'auto' : 'involved';
-		const strategy = args.involvedStrategy === 'worktree' ? 'worktree' : 'virtual';
+		let executionMode = args?.executionMode as ExecutionMode | undefined;
+		if (executionMode !== 'auto' && executionMode !== 'involved') {
+			const pick = await quick.pick([
+				{ id: 'auto', label: localize('piduxModeAuto', 'auto'), description: localize('piduxModeAutoDesc', 'pi edits files itself; nothing waits for you') },
+				{ id: 'involved', label: localize('piduxModeInvolved', 'involved'), description: localize('piduxModeInvolvedDesc', 'every edit is proposed, and you approve each one') },
+			], { title: localize('piduxModeTitle', 'Execution mode for this session') });
+			if (!pick) {
+				return;
+			}
+			executionMode = (pick as unknown as { id: ExecutionMode }).id;
+		}
+		let strategy = args?.involvedStrategy as InvolvedStrategy | undefined;
+		if (executionMode === 'involved' && strategy !== 'virtual' && strategy !== 'worktree') {
+			const pick = await quick.pick([
+				{ id: 'virtual', label: localize('piduxStrategyVirtual', 'virtual'), description: localize('piduxStrategyVirtualDesc', 'proposals are checked against the files on disk') },
+				{ id: 'worktree', label: localize('piduxStrategyWorktree', 'worktree'), description: localize('piduxStrategyWorktreeDesc', 'pi works in a separate git worktree') },
+			], { title: localize('piduxStrategyTitle', 'How involved mode works') });
+			if (!pick) {
+				return;
+			}
+			strategy = (pick as unknown as { id: InvolvedStrategy }).id;
+		}
 		// Both axes are always sent: the daemon's SetExecutionMode takes the pair
 		// and a partial body would silently pin the strategy (see requests.ts).
-		const pidux = accessor.get(IPiduxService);
-		const report = failureReporter(accessor);
-		const res = await pidux.perform(args.serverId, buildModeToggleRequest(args.sessionId, next, strategy));
-		report(`mode → ${next}`, args.serverId, res?.status, res?.body);
+		const res = await pidux.perform(target.serverId, buildModeToggleRequest(target.sessionId, executionMode, strategy ?? 'virtual'));
+		report(`mode \u2192 ${executionMode}`, target.serverId, res?.status, res?.body);
 	}
 }
 
@@ -930,6 +965,15 @@ MenuRegistry.appendMenuItem(MenuId.ViewContainerTitle, {
 	when: ContextKeyExpr.equals('viewContainer', PIDUX_CONTAINER_ID),
 	group: 'navigation',
 	order: 1,
+});
+
+// The mode switch has to be somewhere a person can see, not only in the palette
+// behind two required arguments.
+MenuRegistry.appendMenuItem(MenuId.ViewContainerTitle, {
+	command: { id: PIDUX_SET_MODE_COMMAND, title: localize('piduxSetModeContainer', 'Switch session mode'), icon: Codicon.splitVertical },
+	when: ContextKeyExpr.equals('viewContainer', PIDUX_CONTAINER_ID),
+	group: 'navigation',
+	order: 2,
 });
 
 // ─── startup ─────────────────────────────────────────────────────────────────
