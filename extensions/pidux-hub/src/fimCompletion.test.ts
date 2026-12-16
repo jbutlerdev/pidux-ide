@@ -297,6 +297,28 @@ it('an aborted stream resolves to empty even when chunks were buffered', async (
   assert.equal(result, '', 'a cancelled request must not produce text');
 });
 
+// The other abort exit: the fetch itself rejecting. The reason is the engine's
+// DOMException, which need not inherit Error — so the check is on `name`, and a
+// narrowing to `instanceof Error` would turn "cancelled, insert nothing" into a
+// rejected completion (the provider's catch re-throws anything it does not
+// recognise as a cancellation).
+it('a non-Error AbortError rejection still means cancelled, not failed', async () => {
+  // rejected, not thrown: a throw of a non-Error is exactly what is under test
+  // (the engine's abort reason is not an Error), and a rejection is what fetch
+  // gives the code under test either way.
+  const fetch = () => Promise.reject({ name: 'AbortError', message: 'the user typed again' });
+  const provider = new FimProvider({
+    fetch: fetch as unknown as FetchFn,
+    readFile: async () => '',
+    baseUrl: 'http://api',
+    token: 't',
+    model: 'm',
+    debounceMs: 0,
+  });
+  const result = await provider.complete('prefix', 'suffix', 'file.ts', []);
+  assert.equal(result, '', 'a cancelled completion resolves empty, it never rejects');
+});
+
 describe('FimProvider request body', () => {
   it('actually sends the configured token cap', async () => {
     // pidux.fim.maxTokens is a user-facing setting. It was stored on the

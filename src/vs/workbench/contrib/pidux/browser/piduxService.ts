@@ -22,7 +22,7 @@
  * they are an internal seam, prefixed to keep a user's setting or another
  * extension from colliding with them by accident.
  */
-import { Emitter, type Event } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { ICommandService, CommandsRegistry } from '../../../../platform/commands/common/commands.js';
