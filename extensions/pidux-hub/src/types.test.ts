@@ -20,7 +20,7 @@ describe('bridge request whitelist', () => {
 		['GET', '/api/fs/roots'],
 		['POST', '/api/sessions/s1/abort'],
 		['POST', '/api/sessions/s1/prompt'],
-		['POST', '/api/sessions/s1/mode'],
+		['PUT', '/api/sessions/s1/mode'],
 		// The transcript the daemon parsed from pi's jsonl. Read-only, and the panels
 		// need it because a hub frame only carries what happened while they were open.
 		['GET', '/api/sessions/s1/messages'],
@@ -46,6 +46,7 @@ describe('bridge request whitelist', () => {
 		['GET', '/api/sessions/../secrets', /not a route/, 'traversal inside /api/'],
 		['POST', '/api/fs/write', /not a route/, `the filesystem is the provider's, not the panels'`],
 		['DELETE', '/api/sessions', /not a route/, 'wrong verb for a permitted path'],
+		['POST', '/api/sessions/s1/mode', /not a route/, 'the mode route is PUT, and a POST must not reach it either'],
 		['POST', '/api/sessions/', /not a route/, 'a trailing slash is not the create route'],
 		['POST', '/api/sessions?token=x', /not a route/, 'a query string on the create route'],
 		['GET', '/api/sessions/s1/changes?admin=1', /not a route/, 'a query string is not a route'],

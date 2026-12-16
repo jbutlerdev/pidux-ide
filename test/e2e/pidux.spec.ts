@@ -1007,3 +1007,58 @@ test('the composer prompts the session it is aimed at', async () => {
 		await wb.close();
 	}
 });
+
+test('the mode switch reaches the daemon: a session can be put into involved mode', async () => {
+	// The review queue is only ever filled by a session running in involved mode,
+	// so anyone who cannot *get* to involved mode can never review anything. The
+	// command existed but was unreachable: palette-only, and it returned without a
+	// word when invoked with no arguments — which is why "where do I switch to
+	// review mode?" had no answer at all. The click is the claim, the daemon is the
+	// arbiter.
+	const a = await startServer('modeswitch');
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'mode-me' });
+		expect(created.status).toBe(201);
+		const id = (created.json as { id: string }).id;
+		await openPiduxPanel(wb.window);
+		await expect(wb.window.locator('[data-cause="connectedIdle"]').first()).toBeVisible({ timeout: 40_000 });
+
+		const row = wb.window.locator('.pidux-row-session').first();
+		await expect(row).toBeVisible({ timeout: 30_000 });
+		await row.click();
+		await expect(row).toHaveAttribute('data-selected', 'true');
+
+		// The instrument checks itself: if the daemon already said "involved", the
+		// assertion at the bottom would prove nothing.
+		const before = await api(a, 'GET', `/api/sessions/${id}`);
+		expect((before.json as { execution_mode?: string }).execution_mode).not.toBe('involved');
+
+		const gear = wb.window
+			.locator('[aria-label*="Switch session mode" i]:visible, [title*="Switch session mode" i]:visible')
+			.first();
+		await expect(gear, 'the mode switch is not in the panel header').toBeVisible({ timeout: 20_000 });
+		await gear.click();
+
+		const pick = async (text: string): Promise<void> => {
+			const widget = wb.window.locator('.quick-input-widget').first();
+			await widget.waitFor({ state: 'visible', timeout: 10_000 });
+			const hit = widget.locator('.monaco-list-row', { hasText: text }).first();
+			await expect(hit, `no "${text}" choice in the quick pick`).toBeVisible({ timeout: 10_000 });
+			await hit.click();
+			await wb.window.waitForTimeout(400);
+		};
+		await pick('involved');
+		await pick('virtual');
+
+		await expect
+			.poll(
+				async () => ((await api(a, 'GET', `/api/sessions/${id}`)).json as { execution_mode?: string }).execution_mode,
+				{ timeout: 20_000, message: 'the daemon never recorded involved mode' },
+			)
+			.toBe('involved');
+	} finally {
+		await wb.close();
+	}
+});
