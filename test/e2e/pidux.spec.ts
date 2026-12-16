@@ -698,13 +698,36 @@ test('the panels follow a pidux.servers edit without a window reload', async () 
 		await openPiduxPanel(wb.window);
 		await expect(wb.window.locator('.pidux-empty').first()).toContainText(/pidux\.servers/i, { timeout: 30_000 });
 
-		setServers(wb, [a]);
-
+	
 		// Not "something appeared": the row is the session that daemon owns, so the
 		// read-model was rebuilt against the newly adopted server and hydrated —
 		// which is the part a stale server list would silently skip.
+		//
+		// vscode owns settings.json: on a cold CI runner it serialised its own cached
+		// copy over the external edit — the key vanished, no config event ever
+		// fired, and the pane was correct to say "No pidux servers configured". The
+		// feature under test is the panels following a change, so the test keeps the
+		// change in place (bounded, and reported) rather than fighting the editor
+		// for its file.
+		const settingsFile = path.join(wb.dir, 'user-data', 'User', 'settings.json');
 		const row = wb.window.locator('.pidux-row-session').first();
-		const seen = await row.waitFor({ state: 'visible', timeout: 60_000 }).then(() => true, () => false);
+		let seen = false;
+		let rewrites = 0;
+		const deadline = Date.now() + 60_000;
+		while (!seen && Date.now() < deadline) {
+			const held = (() => {
+				try {
+					return Boolean(JSON.parse(fs.readFileSync(settingsFile, 'utf8'))['pidux.servers']);
+				} catch {
+					return false;
+				}
+			})();
+			if (!held && rewrites < 10) {
+				setServers(wb, [a]);
+				rewrites++;
+			}
+			seen = await row.waitFor({ state: 'visible', timeout: 2_000 }).then(() => true, () => false);
+		}
 		if (!seen) {
 			// A mute "element not found" cost two CI rounds to chase. The pane is
 			// required to explain itself, and so is this test: what it says, and what
@@ -713,7 +736,7 @@ test('the panels follow a pidux.servers edit without a window reload', async () 
 			// like a pane that ignores config changes).
 			const pane = await wb.window.locator('.pidux-empty').first().textContent().catch(() => null);
 			const now = fs.readFileSync(path.join(wb.dir, 'user-data', 'User', 'settings.json'), 'utf8');
-			throw new Error(`no session row after the settings edit. Pane says: ${JSON.stringify(pane)}. settings.json now: ${now.slice(0, 400)}`);
+			throw new Error(`no session row after the settings edit (${rewrites} re-write(s) of settings.json). Pane says: ${JSON.stringify(pane)}. settings.json now: ${now.slice(0, 400)}`);
 		}
 		await expect(row).toContainText('added later');
 	} finally {
