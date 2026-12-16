@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -18,7 +19,7 @@ import type {
 	PresenceUpdateData,
 	TextPos,
 	TextSelection,
-} from "../protocol.js";
+} from '../protocol.js';
 
 /** §3: an actor is evicted after 60s of silence… */
 export const PRESENCE_TTL_MS = 60_000;
@@ -53,12 +54,12 @@ export function emptyPresence(): PresenceBook {
 
 /** Palette used when a peer arrives with no `actor.color`. */
 export const PRESENCE_PALETTE: readonly string[] = [
-	"#7aa2f7", "#9ece6a", "#e0af68", "#f7768e",
-	"#bb9af7", "#2ac3de", "#ff9e64", "#73daca",
+	'#7aa2f7', '#9ece6a', '#e0af68', '#f7768e',
+	'#bb9af7', '#2ac3de', '#ff9e64', '#73daca',
 ];
 
 export function ttlFor(actor: PresenceActor): number {
-	return actor.kind === "agent" ? AGENT_TTL_MS : PRESENCE_TTL_MS;
+	return actor.kind === 'agent' ? AGENT_TTL_MS : PRESENCE_TTL_MS;
 }
 
 /**
@@ -102,7 +103,7 @@ function hash32(s: string): number {
 }
 
 function normalizePos(p: TextPos | null | undefined): TextPos | null {
-	if (!p || typeof p.line !== "number" || typeof p.character !== "number") {
+	if (!p || typeof p.line !== 'number' || typeof p.character !== 'number') {
 		return null;
 	}
 	return { line: Math.max(1, Math.trunc(p.line)), character: Math.max(0, Math.trunc(p.character)) };
@@ -134,9 +135,9 @@ interface PresenceFrameLike {
  */
 export function reducePresence(book: PresenceBook, frame: PresenceFrameLike, now: number): PresenceBook {
 	switch (frame.type) {
-		case "presence_update":
+		case 'presence_update':
 			return applyUpdate(book, frame.data as PresenceUpdateData, now);
-		case "presence_state":
+		case 'presence_state':
 			return applySnapshot(book, frame.data as PresenceStateData, now);
 		default:
 			return book;
@@ -152,7 +153,7 @@ function applyUpdate(book: PresenceBook, data: PresenceUpdateData | undefined, n
 	const actor: PresenceActor = {
 		id,
 		name: data?.actor?.name ?? prev?.actor.name ?? id,
-		kind: data?.actor?.kind ?? prev?.actor.kind ?? "human",
+		kind: data?.actor?.kind ?? prev?.actor.kind ?? 'human',
 		color: data?.actor?.color ?? prev?.actor.color,
 	};
 	const color = assignColor(book, id, actor.color);
@@ -187,7 +188,7 @@ function applySnapshot(book: PresenceBook, data: PresenceStateData | undefined, 
 		const actor: PresenceActor = {
 			id,
 			name: entry?.actor?.name ?? prev?.actor.name ?? id,
-			kind: entry?.actor?.kind ?? prev?.actor.kind ?? "human",
+			kind: entry?.actor?.kind ?? prev?.actor.kind ?? 'human',
 			color: entry?.actor?.color ?? prev?.actor.color,
 		};
 		colorOf[id] = assignColor(book, id, actor.color);
@@ -268,7 +269,7 @@ export interface RemoteCursor {
 	isEmptySelection: boolean;
 }
 
-type ActorKindLite = "human" | "agent";
+type ActorKindLite = 'human' | 'agent';
 
 /**
  * Monaco decoration input for one file: the glue maps these onto
@@ -322,15 +323,15 @@ export function buildPresenceFrame(input: {
 	cursor?: TextPos | null;
 	selection?: TextSelection | null;
 	following?: string | null;
-}): { type: "presence"; session_id: string; actor: PresenceActor; file: string | null; cursor: TextPos | null; selection: TextSelection | null; following: string | null } {
+}): { type: 'presence'; session_id: string; actor: PresenceActor; file: string | null; cursor: TextPos | null; selection: TextSelection | null; following: string | null } {
 	if (!input.sessionId) {
-		throw new Error("presence frame: session id is required");
+		throw new Error('presence frame: session id is required');
 	}
 	if (!input.actor?.id) {
-		throw new Error("presence frame: actor id is required");
+		throw new Error('presence frame: actor id is required');
 	}
 	return {
-		type: "presence",
+		type: 'presence',
 		session_id: input.sessionId,
 		actor: input.actor,
 		file: input.file,

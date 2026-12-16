@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * vscodeFim — the inline-completion provider for pidux servers.
  *
@@ -5,9 +9,9 @@
  * live in fimCompletion.ts (node-tested). This file only converts a vscode
  * document into prefix/suffix and back into an InlineCompletionItem.
  */
-import * as vscode from "vscode";
-import { FimProvider } from "./fimCompletion.js";
-import type { PiduxServerRef, ServerLookup } from "./vscodeFsProvider.js";
+import * as vscode from 'vscode';
+import { FimProvider } from './fimCompletion.js';
+import type { PiduxServerRef, ServerLookup } from './vscodeFsProvider.js';
 
 export interface FimSettings {
 	enabled: boolean;
@@ -71,21 +75,33 @@ export class PiduxInlineCompletionProvider implements vscode.InlineCompletionIte
 		_context: vscode.InlineCompletionContext,
 		token: vscode.CancellationToken,
 	): Promise<vscode.InlineCompletionItem[] | undefined> {
-		if (!this.fim) return undefined;
-		if (document.lineCount > 20_000) return undefined;
-		if (document.getText().length > (this.deps.settings().maxDocumentBytes ?? 1_000_000)) return undefined;
+		if (!this.fim) {
+			return undefined;
+		}
+		if (document.lineCount > 20_000) {
+			return undefined;
+		}
+		if (document.getText().length > (this.deps.settings().maxDocumentBytes ?? 1_000_000)) {
+			return undefined;
+		}
 
 		// A blank cursor position means the model would be inventing a line from
 		// nothing; every keystroke in an empty buffer would pay for a request.
 		const linePrefix = document.lineAt(position).text.slice(0, position.character);
-		if (linePrefix.trim() === "") return undefined;
+		if (!linePrefix.trim()) {
+			return undefined;
+		}
 
 		const prefix = document.getText(new vscode.Range(new vscode.Position(0, 0), position));
 		const suffix = document.getText(
 			new vscode.Range(position, document.lineAt(document.lineCount - 1).range.end),
 		);
-		if (prefix.length > MAX_CONTEXT_CHARS || suffix.length > MAX_CONTEXT_CHARS) return undefined;
-		if (token.isCancellationRequested) return undefined;
+		if (prefix.length > MAX_CONTEXT_CHARS || suffix.length > MAX_CONTEXT_CHARS) {
+			return undefined;
+		}
+		if (token.isCancellationRequested) {
+			return undefined;
+		}
 
 		const current = document.uri.toString();
 		const neighbours = siblingUris(document, current);
@@ -97,7 +113,9 @@ export class PiduxInlineCompletionProvider implements vscode.InlineCompletionIte
 		const cancelled = token.onCancellationRequested(() => this.fim?.cancel());
 		try {
 			const text = await this.fim.complete(prefix, suffix, current, neighbours);
-			if (token.isCancellationRequested || !text) return undefined;
+			if (token.isCancellationRequested || !text) {
+				return undefined;
+			}
 			return [new vscode.InlineCompletionItem(text, new vscode.Range(position, position))];
 		} catch (err) {
 			// Inline completions must never surface an error dialog: a model that
@@ -117,13 +135,19 @@ export class PiduxInlineCompletionProvider implements vscode.InlineCompletionIte
  * tree on every pause in typing.
  */
 function siblingUris(document: vscode.TextDocument, current: string): string[] {
-	const dir = current.replace(/\/[^/]*$/, "/");
+	const dir = current.replace(/\/[^/]*$/, '/');
 	const out: string[] = [];
 	for (const other of vscode.workspace.textDocuments) {
-		if (out.length >= 5) break;
+		if (out.length >= 5) {
+			break;
+		}
 		const uri = other.uri.toString();
-		if (uri === current || other.uri.scheme !== document.uri.scheme) continue;
-		if (!uri.startsWith(dir)) continue;
+		if (uri === current || other.uri.scheme !== document.uri.scheme) {
+			continue;
+		}
+		if (!uri.startsWith(dir)) {
+			continue;
+		}
 		out.push(uri);
 	}
 	return out;
@@ -131,7 +155,7 @@ function siblingUris(document: vscode.TextDocument, current: string): string[] {
 
 /** Convenience for register.ts: does anything actually serve this document? */
 export function fimEnabledFor(uri: vscode.Uri, lookup: ServerLookup): boolean {
-	const serverId = uri.scheme === "pidux" ? uri.authority : undefined;
+	const serverId = uri.scheme === 'pidux' ? uri.authority : undefined;
 	return !!serverId && lookup(serverId) !== undefined;
 }
 

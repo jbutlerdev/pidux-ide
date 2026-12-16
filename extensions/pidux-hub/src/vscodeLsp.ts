@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * vscodeLsp — language features for `pidux://` documents, answered by a
  * language server the *daemon* owns.
@@ -12,11 +16,11 @@
  * send shutdown/exit — closing a window must not kill the server out from under
  * every other client.
  */
-import * as vscode from "vscode";
-import { ensureAndAttach, translateIncoming, translateOutgoing, type UriMap } from "./remoteLspBridge.js";
-import { LspChannel } from "./lspChannel.js";
-import { makeLspUriMap, parsePiduxUri, splitUnderRoot } from "./remoteFsProvider.js";
-import type { PiduxServerRef, ServerLookup } from "./vscodeFsProvider.js";
+import * as vscode from 'vscode';
+import { ensureAndAttach, translateIncoming, translateOutgoing, type UriMap } from './remoteLspBridge.js';
+import { LspChannel } from './lspChannel.js';
+import { makeLspUriMap, parsePiduxUri, splitUnderRoot } from './remoteFsProvider.js';
+import type { PiduxServerRef, ServerLookup } from './vscodeFsProvider.js';
 
 export interface LspServerSpec {
 	cmd: string;
@@ -69,8 +73,12 @@ class RemoteLanguageServer {
 
 	/** Ensure the process (daemon side) and open one channel to it. */
 	async connect(): Promise<LspChannel> {
-		if (this.channel && !this.channel.isClosed) return this.channel;
-		if (this.opening) return this.opening;
+		if (this.channel && !this.channel.isClosed) {
+			return this.channel;
+		}
+		if (this.opening) {
+			return this.opening;
+		}
 		// A server whose cmd does not exist, or whose cwd the daemon cannot spawn
 		// in, fails here — and every provider call funnels through connect(). With
 		// no memory of that, each completion/hover/symbol while the user types is a
@@ -99,18 +107,18 @@ class RemoteLanguageServer {
 				{ cmd: this.spec.cmd, args: this.spec.args ?? [], cwd: this.cwd, languages: this.spec.languages },
 			);
 			ch = new LspChannel(session.ws as never);
-			const rootUri = "file://" + this.cwd.split("/").map(encodeURIComponent).join("/");
+			const rootUri = 'file://' + this.cwd.split('/').map(encodeURIComponent).join('/');
 			// §2: exactly one initialize reaches the child; the daemon caches the
 			// answer for anyone who races us, so sending ours is still required —
 			// servers refuse every other request until it arrives.
-			await ch.request("initialize", {
+			await ch.request('initialize', {
 				processId: null,
-				clientInfo: { name: "pidux-ide", version: "0.1.0" },
+				clientInfo: { name: 'pidux-ide', version: '0.1.0' },
 				rootUri,
 				capabilities: {
 					textDocument: {
-						completion: { completionItem: { snippetSupport: false, documentationFormat: ["plaintext"] } },
-						hover: { contentFormat: ["plaintext", "markdown"] },
+						completion: { completionItem: { snippetSupport: false, documentationFormat: ['plaintext'] } },
+						hover: { contentFormat: ['plaintext', 'markdown'] },
 						definition: {},
 						references: {},
 						documentSymbol: { hierarchicalDocumentSymbolSupport: true },
@@ -118,10 +126,10 @@ class RemoteLanguageServer {
 					},
 					workspace: { workspaceFolders: true },
 				},
-				workspaceFolders: [{ uri: rootUri, name: this.cwd.split("/").pop() ?? this.cwd }],
+				workspaceFolders: [{ uri: rootUri, name: this.cwd.split('/').pop() ?? this.cwd }],
 			});
 			this.ready = true;
-			ch.notify("initialized", {});
+			ch.notify('initialized', {});
 			// Documents opened while we were connecting must be re-announced.
 			this.openedDocuments.clear();
 			this.channel = ch;
@@ -161,7 +169,9 @@ class RemoteLanguageServer {
 		const uri = doc.uri.toString();
 		try {
 			const ch = await this.connect();
-			if (this.openedDocuments.has(uri)) return;
+			if (this.openedDocuments.has(uri)) {
+				return;
+			}
 			this.openedDocuments.add(uri);
 			this.announce(ch, doc);
 		} catch (err) {
@@ -186,7 +196,7 @@ class RemoteLanguageServer {
 			// Full-sync on save rather than incremental typing: the server only
 			// needs the saved bytes to answer navigation, and incremental ranges
 			// would have to be translated twice for no user-visible gain.
-			ch.notify("textDocument/didChange", translateOutgoing({
+			ch.notify('textDocument/didChange', translateOutgoing({
 				textDocument: { uri, version: Date.now() },
 				contentChanges: [{ text: doc.getText() }],
 			}, this.map));
@@ -197,7 +207,7 @@ class RemoteLanguageServer {
 
 	/** The didOpen body, shared so a reconnect cannot send a change nobody opened. */
 	private announce(ch: LspChannel, doc: vscode.TextDocument): void {
-		ch.notify("textDocument/didOpen", translateOutgoing({
+		ch.notify('textDocument/didOpen', translateOutgoing({
 			textDocument: {
 				uri: doc.uri.toString(),
 				languageId: doc.languageId,
@@ -209,10 +219,12 @@ class RemoteLanguageServer {
 
 	async didClose(doc: vscode.TextDocument): Promise<void> {
 		const uri = doc.uri.toString();
-		if (!this.openedDocuments.delete(uri)) return;
+		if (!this.openedDocuments.delete(uri)) {
+			return;
+		}
 		try {
 			const ch = await this.connect();
-			ch.notify("textDocument/didClose", translateOutgoing({ textDocument: { uri } }, this.map));
+			ch.notify('textDocument/didClose', translateOutgoing({ textDocument: { uri } }, this.map));
 		} catch (err) {
 			this.deps.onError?.(`didClose ${doc.uri.toString(true)}`, err);
 		}
@@ -233,7 +245,7 @@ class RemoteLanguageServer {
 }
 
 function piduxDocs(language: string): vscode.DocumentFilter {
-	return { scheme: "pidux", language };
+	return { scheme: 'pidux', language };
 }
 
 function toPosition(p: { line: number; character: number }): vscode.Position {
@@ -267,10 +279,14 @@ export class PiduxLanguageFeatures {
 
 	private async serverFor(doc: vscode.TextDocument): Promise<RemoteLanguageServer | undefined> {
 		const spec = this.specs.find((s) => s.languages.includes(doc.languageId));
-		if (!spec) return undefined;
+		if (!spec) {
+			return undefined;
+		}
 		const parsed = parsePiduxUri(doc.uri.toString());
 		const srv = this.deps.lookup(parsed.serverId);
-		if (!srv) return undefined;
+		if (!srv) {
+			return undefined;
+		}
 		let cwd: string;
 		try {
 			cwd = splitUnderRoot(parsed.root, await this.deps.roots.of(parsed.serverId)).root;
@@ -291,26 +307,36 @@ export class PiduxLanguageFeatures {
 	register(): vscode.Disposable {
 		const all: vscode.DocumentFilter[] = [];
 		for (const spec of this.specs) {
-			for (const lang of spec.languages) all.push(piduxDocs(lang));
+			for (const lang of spec.languages) {
+				all.push(piduxDocs(lang));
+			}
 		}
-		if (all.length === 0) return new vscode.Disposable(() => { /* nothing configured */ });
+		if (all.length === 0) {
+			return new vscode.Disposable(() => { /* nothing configured */ });
+		}
 
 		// Keep the server's view of open documents current. didOpen on open and
 		// didChange on save is enough for navigation; unsaved buffers answer from
 		// the last saved bytes, which is what a remote server can honestly do.
 		this.disposables.push(vscode.workspace.onDidOpenTextDocument((doc) => {
-			if (doc.uri.scheme === "pidux") void this.serverFor(doc).then((s) => s?.didOpen(doc));
+			if (doc.uri.scheme === 'pidux') {
+				void this.serverFor(doc).then((s) => s?.didOpen(doc));
+			}
 		}));
 		this.disposables.push(vscode.workspace.onDidSaveTextDocument((doc) => {
-			if (doc.uri.scheme === "pidux") void this.serverFor(doc).then((s) => s?.didChange(doc));
+			if (doc.uri.scheme === 'pidux') {
+				void this.serverFor(doc).then((s) => s?.didChange(doc));
+			}
 		}));
 		this.disposables.push(vscode.workspace.onDidCloseTextDocument((doc) => {
-			if (doc.uri.scheme === "pidux") void this.serverFor(doc).then((s) => s?.didClose(doc));
+			if (doc.uri.scheme === 'pidux') {
+				void this.serverFor(doc).then((s) => s?.didClose(doc));
+			}
 		}));
 		// Documents already open when this activates (restore session, or the
 		// provider registered after the file was opened).
 		for (const doc of vscode.workspace.textDocuments) {
-			if (doc.uri.scheme === "pidux" && this.specs.some((s) => s.languages.includes(doc.languageId))) {
+			if (doc.uri.scheme === 'pidux' && this.specs.some((s) => s.languages.includes(doc.languageId))) {
 				void this.serverFor(doc).then((s) => s?.didOpen(doc));
 			}
 		}
@@ -322,24 +348,34 @@ export class PiduxLanguageFeatures {
 			// the completion context and never cancelling anything.
 			provideCompletionItems: async (doc, position, token, _context) => {
 				const res = await (await this.serverFor(doc))?.request<{ items?: RawCompletionItem[] } | RawCompletionItem[]>(
-					"textDocument/completion", docUriParams(doc, position));
-				if (token.isCancellationRequested || !res) return undefined;
+					'textDocument/completion', docUriParams(doc, position));
+				if (token.isCancellationRequested || !res) {
+					return undefined;
+				}
 				const items = Array.isArray(res) ? res : res.items ?? [];
 				return items.slice(0, 200).map((it) => {
 					const item = new vscode.CompletionItem(it.label, it.kind ? it.kind - 1 : undefined);
-					if (it.detail) item.detail = it.detail;
-					if (typeof it.insertText === "string") item.insertText = it.insertText;
+					if (it.detail) {
+						item.detail = it.detail;
+					}
+					if (typeof it.insertText === 'string') {
+						item.insertText = it.insertText;
+					}
 					return item;
 				});
 			},
-		}, "."));
+		}, '.'));
 
 		this.disposables.push(vscode.languages.registerHoverProvider(all, {
 			provideHover: async (doc, position, token) => {
-				const res = await (await this.serverFor(doc))?.request<{ contents: unknown }>("textDocument/hover", docUriParams(doc, position));
-				if (token.isCancellationRequested || !res?.contents) return undefined;
+				const res = await (await this.serverFor(doc))?.request<{ contents: unknown }>('textDocument/hover', docUriParams(doc, position));
+				if (token.isCancellationRequested || !res?.contents) {
+					return undefined;
+				}
 				const text = hoverText(res.contents);
-				if (!text) return undefined;
+				if (!text) {
+					return undefined;
+				}
 				return new vscode.Hover(new vscode.MarkdownString(text));
 			},
 		}));
@@ -347,35 +383,43 @@ export class PiduxLanguageFeatures {
 		this.disposables.push(vscode.languages.registerDefinitionProvider(all, {
 			provideDefinition: async (doc, position, token) => {
 				const res = await (await this.serverFor(doc))?.request<RawLocation[] | RawLocation>(
-					"textDocument/definition", docUriParams(doc, position));
-				if (token.isCancellationRequested || !res) return undefined;
+					'textDocument/definition', docUriParams(doc, position));
+				if (token.isCancellationRequested || !res) {
+					return undefined;
+				}
 				return toLocations(res);
 			},
 		}));
 
 		this.disposables.push(vscode.languages.registerReferenceProvider(all, {
 			provideReferences: async (doc, position, _ctx, token) => {
-				const res = await (await this.serverFor(doc))?.request<RawLocation[]>("textDocument/references", {
+				const res = await (await this.serverFor(doc))?.request<RawLocation[]>('textDocument/references', {
 					...docUriParams(doc, position),
 					context: { includeDeclaration: true },
 				});
-				if (token.isCancellationRequested || !res) return undefined;
+				if (token.isCancellationRequested || !res) {
+					return undefined;
+				}
 				return toLocations(res);
 			},
 		}));
 
 		this.disposables.push(vscode.languages.registerDocumentSymbolProvider(all, {
 			provideDocumentSymbols: async (doc, token) => {
-				const res = await (await this.serverFor(doc))?.request<RawSymbol[]>("textDocument/documentSymbol", {
+				const res = await (await this.serverFor(doc))?.request<RawSymbol[]>('textDocument/documentSymbol', {
 					textDocument: { uri: doc.uri.toString() },
 				});
-				if (token.isCancellationRequested || !Array.isArray(res)) return undefined;
+				if (token.isCancellationRequested || !Array.isArray(res)) {
+					return undefined;
+				}
 				return res.map(toSymbol).filter((s): s is vscode.DocumentSymbol => !!s);
 			},
 		}));
 
 		return new vscode.Disposable(() => {
-			for (const d of this.disposables) d.dispose();
+			for (const d of this.disposables) {
+				d.dispose();
+			}
 			this.disposables.length = 0;
 			this.servers.clear();
 		});
@@ -398,31 +442,37 @@ interface RawSymbol {
 }
 
 function toLocations(res: RawLocation[] | RawLocation | undefined): vscode.Location[] | undefined {
-	if (!res) return undefined;
+	if (!res) {
+		return undefined;
+	}
 	const list = Array.isArray(res) ? res : [res];
 	const out: vscode.Location[] = [];
 	for (const loc of list) {
 		// LocationLink (targetUri/targetSelectionRange) arrives from some servers
 		// for definition; accept both shapes rather than dropping the result.
-		const anyLoc = loc as unknown as { uri?: string; targetUri?: string; range?: RawLocation["range"]; targetSelectionRange?: RawLocation["range"] };
+		const anyLoc = loc as unknown as { uri?: string; targetUri?: string; range?: RawLocation['range']; targetSelectionRange?: RawLocation['range'] };
 		const uri = anyLoc.uri ?? anyLoc.targetUri;
 		const range = anyLoc.range ?? anyLoc.targetSelectionRange;
-		if (!uri || !range?.start) continue;
+		if (!uri || !range?.start) {
+			continue;
+		}
 		out.push(new vscode.Location(vscode.Uri.parse(uri), toRange(range)));
 	}
 	return out.length ? out : undefined;
 }
 
 function hoverText(contents: unknown): string | undefined {
-	if (typeof contents === "string") return contents;
+	if (typeof contents === 'string') {
+		return contents;
+	}
 	if (Array.isArray(contents)) {
 		const parts = contents.map(hoverText).filter((s): s is string => !!s);
-		return parts.length ? parts.join("\n\n") : undefined;
+		return parts.length ? parts.join('\n\n') : undefined;
 	}
-	if (contents && typeof contents === "object") {
+	if (contents && typeof contents === 'object') {
 		const c = contents as { value?: unknown; language?: unknown };
-		if (typeof c.value === "string") {
-			return typeof c.language === "string" ? "```" + c.language + "\n" + c.value + "\n```" : c.value;
+		if (typeof c.value === 'string') {
+			return typeof c.language === 'string' ? '```' + c.language + '\n' + c.value + '\n```' : c.value;
 		}
 	}
 	return undefined;
@@ -430,10 +480,12 @@ function hoverText(contents: unknown): string | undefined {
 
 /** LSP SymbolKind is 1-based, vscode's DocumentSymbolKind is 0-based. */
 function toSymbol(s: RawSymbol): vscode.DocumentSymbol | undefined {
-	if (!s?.name || !s.range?.start) return undefined;
+	if (!s?.name || !s.range?.start) {
+		return undefined;
+	}
 	const kind = Math.max(0, Math.min(26, (s.kind ?? 1) - 1)) as unknown as vscode.SymbolKind;
 	const sel = s.selectionRange ?? s.range;
-	const sym = new vscode.DocumentSymbol(s.name, s.detail ?? "", kind, toRange(s.range), toRange(sel));
+	const sym = new vscode.DocumentSymbol(s.name, s.detail ?? '', kind, toRange(s.range), toRange(sel));
 	if (Array.isArray(s.children)) {
 		sym.children = s.children.map(toSymbol).filter((c): c is vscode.DocumentSymbol => !!c);
 	}

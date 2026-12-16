@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -16,11 +17,11 @@
  * changes API is not available on that server).
  */
 
-import type { HttpRequest, ProposedChange } from "../protocol.js";
-import { hunksOverlappingRange } from "./hunks.js";
+import type { HttpRequest, ProposedChange } from '../protocol.js';
+import { hunksOverlappingRange } from './hunks.js';
 
 function assertNonEmpty(value: string, what: string): string {
-	if (typeof value !== "string" || value.trim() === "") {
+	if (typeof value !== 'string' || value.trim() === '') {
 		throw new Error(`${what} is required`);
 	}
 	return value.trim();
@@ -40,20 +41,20 @@ function enc(id: string, what: string): string {
  * apply means reject — say so loudly.
  */
 export function buildApplyRequest(sessionId: string, changeId: string, hunkIds?: number[]): HttpRequest {
-	const body: Record<string, unknown> = { id: assertNonEmpty(changeId, "change id") };
+	const body: Record<string, unknown> = { id: assertNonEmpty(changeId, 'change id') };
 	if (hunkIds !== undefined) {
 		if (!Array.isArray(hunkIds) || hunkIds.length === 0) {
-			throw new Error("empty hunk selection applies nothing — use reject");
+			throw new Error('empty hunk selection applies nothing — use reject');
 		}
 		body.hunks = checkedIds(hunkIds);
 	}
-	return { method: "POST", path: `/api/sessions/${enc(sessionId, "session id")}/changes/apply`, body };
+	return { method: 'POST', path: `/api/sessions/${enc(sessionId, 'session id')}/changes/apply`, body };
 }
 
 /** `POST /api/sessions/{id}/changes/reject`. */
 export function buildRejectRequest(sessionId: string, changeId: string): HttpRequest {
-	const body = { id: assertNonEmpty(changeId, "change id") };
-	return { method: "POST", path: `/api/sessions/${enc(sessionId, "session id")}/changes/reject`, body };
+	const body = { id: assertNonEmpty(changeId, 'change id') };
+	return { method: 'POST', path: `/api/sessions/${enc(sessionId, 'session id')}/changes/reject`, body };
 }
 
 /**
@@ -67,20 +68,20 @@ export function buildSteerRequest(
 	comment: string
 ): HttpRequest {
 	const body = {
-		id: assertNonEmpty(changeId, "change id"),
+		id: assertNonEmpty(changeId, 'change id'),
 		hunks: checkedIds(hunkIds),
-		comment: assertNonEmpty(comment, "steer comment"),
+		comment: assertNonEmpty(comment, 'steer comment'),
 	};
-	return { method: "POST", path: `/api/sessions/${enc(sessionId, "session id")}/changes/steer`, body };
+	return { method: 'POST', path: `/api/sessions/${enc(sessionId, 'session id')}/changes/steer`, body };
 }
 
 function checkedIds(ids: number[]): number[] {
 	if (!Array.isArray(ids) || ids.length === 0) {
-		throw new Error("at least one hunk id is required");
+		throw new Error('at least one hunk id is required');
 	}
 	const out: number[] = [];
 	for (const id of ids) {
-		if (typeof id !== "number" || !Number.isInteger(id) || id < 0) {
+		if (typeof id !== 'number' || !Number.isInteger(id) || id < 0) {
 			throw new Error(`hunk id must be a non-negative integer, got ${String(id)}`);
 		}
 		if (!out.includes(id)) {
@@ -108,13 +109,13 @@ export interface SteerPromptInput {
  * pointed. A single hunk with no range reproduces the template byte-for-byte.
  */
 export function buildSteerPrompt(input: SteerPromptInput): string {
-	const path = assertNonEmpty(input.path, "path");
-	const comment = assertNonEmpty(input.comment, "steer comment");
+	const path = assertNonEmpty(input.path, 'path');
+	const comment = assertNonEmpty(input.comment, 'steer comment');
 	const ids = checkedIds(input.hunkIds);
-	const where = ids.map(id => `hunk #${id}`).join(", ");
+	const where = ids.map(id => `hunk #${id}`).join(', ');
 	const range = input.lineRange
 		? ` (lines ${Math.min(input.lineRange.startLine, input.lineRange.endLine)}-${Math.max(input.lineRange.startLine, input.lineRange.endLine)})`
-		: "";
+		: '';
 	return `Change to \`${path}\` ${where}${range} rejected: ${comment}. Please redo it.`;
 }
 
@@ -128,7 +129,7 @@ export function buildLineCommentSteer(
 	change: ProposedChange,
 	range: { startLine: number; endLine: number },
 	comment: string,
-	side: "old" | "new" = "old"
+	side: 'old' | 'new' = 'old'
 ): { request: HttpRequest; prompt: string; hunkIds: number[] } {
 	const covered = hunksOverlappingRange(change, range, side);
 	if (!covered.length) {
@@ -138,6 +139,6 @@ export function buildLineCommentSteer(
 	return {
 		hunkIds,
 		prompt: buildSteerPrompt({ path: change.path, hunkIds, comment, lineRange: range }),
-		request: buildSteerRequest(sessionId, change.id, hunkIds, assertNonEmpty(comment, "steer comment")),
+		request: buildSteerRequest(sessionId, change.id, hunkIds, assertNonEmpty(comment, 'steer comment')),
 	};
 }

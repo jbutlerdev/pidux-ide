@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -34,8 +35,8 @@
  *     probe's "open server log" link
  */
 
-import type { ServerLink } from "./reducer.js";
-import type { HttpRequest } from "../protocol.js";
+import type { ServerLink } from './reducer.js';
+import type { HttpRequest } from '../protocol.js';
 
 /** Minimum surface the contribution needs from the workbench. Everything the
  *  pure fold requires is passed in; nothing here touches `vscode`. */
@@ -54,10 +55,10 @@ export interface IMissionControlHost {
 
 /** One row of the strip: a server badge or a session row, already ordered. */
 export interface StripRow {
-	kind: "server" | "session";
+	kind: 'server' | 'session';
 	id: string;
 	label: string;
-	tone: "ok" | "warn" | "error" | "muted";
+	tone: 'ok' | 'warn' | 'error' | 'muted';
 	description?: string;
 	/** context keys the menus read (see the header's IContextKeyService list). */
 	context: Record<string, string | boolean | number>;

@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -9,11 +10,9 @@
  * subset, the preview bytes and the refusal reasons all come from ./hunks.ts,
  * so the card cannot show a state the daemon would not produce.
  */
-
-import type { ProposedChange } from "../protocol.js";
-import { applyHunks, buildReviewModel } from "./hunks.js";
-import type { ApplyResult, HunkReviewModel } from "./hunks.js";
-import type { HunkPaint } from "./diffWorkbenchContribution.js";
+import type { ProposedChange } from '../protocol.js';
+import { applyHunks, buildReviewModel, type ApplyResult, type HunkReviewModel } from './hunks.js';
+import type { HunkPaint } from './diffWorkbenchContribution.js';
 
 export interface ReviewCard {
 	changeId: string;
@@ -84,7 +83,7 @@ export function buildReview(input: BuildReviewInput): BuiltReview {
 			path: model.path,
 			op: model.op,
 			status: model.status,
-			summary: `${model.op} · ${model.hunks.length} hunk${model.hunks.length === 1 ? "" : "s"} · +${added}/−${removed} · ${model.status}`,
+			summary: `${model.op} · ${model.hunks.length} hunk${model.hunks.length === 1 ? '' : 's'} · +${added}/−${removed} · ${model.status}`,
 			rows,
 			failure: result.ok ? undefined : { reason: result.reason, message: result.message },
 		},

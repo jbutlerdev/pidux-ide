@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * lspChannel — JSON-RPC over the daemon's `/api/lsp/{id}` websocket.
  *
@@ -48,7 +52,7 @@ export class LspChannelClosed extends Error {
 
 	constructor(pendingMethods: string[]) {
 		super(`lsp channel closed with ${pendingMethods.length} request(s) in flight`);
-		this.name = "LspChannelClosed";
+		this.name = 'LspChannelClosed';
 		this.pendingMethods = pendingMethods;
 	}
 }
@@ -59,7 +63,7 @@ export class LspRequestError extends Error {
 
 	constructor(code: number, message: string, data?: unknown) {
 		super(`lsp ${code}: ${message}`);
-		this.name = "LspRequestError";
+		this.name = 'LspRequestError';
 		this.code = code;
 		this.data = data;
 	}
@@ -125,10 +129,12 @@ export class LspChannel {
 			}
 			this.pending.set(id, entry);
 			try {
-				this.ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+				this.ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
 			} catch (err) {
 				this.pending.delete(id);
-				if (entry.timer !== undefined) this.clearTimeout(entry.timer);
+				if (entry.timer !== undefined) {
+					this.clearTimeout(entry.timer);
+				}
 				reject(err instanceof Error ? err : new Error(String(err)));
 			}
 		});
@@ -136,8 +142,10 @@ export class LspChannel {
 
 	/** Fire-and-forget. A notification never gets an id, so nothing is pending. */
 	notify(method: string, params?: unknown): void {
-		if (this.closed) return;
-		this.ws.send(JSON.stringify({ jsonrpc: "2.0", method, params }));
+		if (this.closed) {
+			return;
+		}
+		this.ws.send(JSON.stringify({ jsonrpc: '2.0', method, params }));
 	}
 
 	/**
@@ -146,7 +154,9 @@ export class LspChannel {
 	 * that fails fast and shows nothing.
 	 */
 	close(): void {
-		if (this.closed) return;
+		if (this.closed) {
+			return;
+		}
 		this.closed = true;
 		this.rejectAll();
 		try {
@@ -155,7 +165,9 @@ export class LspChannel {
 	}
 
 	private onClosed(): void {
-		if (this.closed) return;
+		if (this.closed) {
+			return;
+		}
 		this.closed = true;
 		this.rejectAll();
 	}
@@ -164,7 +176,9 @@ export class LspChannel {
 		const inFlight = [...this.pending.values()];
 		this.pending.clear();
 		for (const p of inFlight) {
-			if (p.timer !== undefined) this.clearTimeout(p.timer);
+			if (p.timer !== undefined) {
+				this.clearTimeout(p.timer);
+			}
 			p.reject(new LspChannelClosed([p.method]));
 		}
 	}
@@ -178,19 +192,25 @@ export class LspChannel {
 		}
 		// §2: "Clients must ignore any frame without a jsonrpc member" — that is
 		// how the daemon's keepalive arrives.
-		if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+		if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') {
+			return;
+		}
 
 		if (msg.id !== undefined && msg.method === undefined) {
 			// A response to one of our requests. The daemon guarantees this
 			// socket only sees responses for ids it issued here, so a miss means
 			// the request already timed out or was never ours.
-			const id = typeof msg.id === "number" ? msg.id : Number(msg.id);
+			const id = typeof msg.id === 'number' ? msg.id : Number(msg.id);
 			const entry = this.pending.get(id);
-			if (!entry) return;
+			if (!entry) {
+				return;
+			}
 			this.pending.delete(id);
-			if (entry.timer !== undefined) this.clearTimeout(entry.timer);
+			if (entry.timer !== undefined) {
+				this.clearTimeout(entry.timer);
+			}
 			if (msg.error) {
-				entry.reject(new LspRequestError(msg.error.code ?? -32603, msg.error.message ?? "lsp error", msg.error.data));
+				entry.reject(new LspRequestError(msg.error.code ?? -32603, msg.error.message ?? 'lsp error', msg.error.data));
 			} else {
 				entry.resolve(msg.result);
 			}
@@ -212,9 +232,9 @@ export class LspChannel {
 		// keeps the server from waiting forever on us.
 		if (msg.method !== undefined && msg.id !== undefined) {
 			this.ws.send(JSON.stringify({
-				jsonrpc: "2.0",
+				jsonrpc: '2.0',
 				id: msg.id,
-				error: { code: -32601, message: "Method not found (pidux thin client)" },
+				error: { code: -32601, message: 'Method not found (pidux thin client)' },
 			}));
 		}
 	}

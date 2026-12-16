@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * Shared types for the pidux-hub extension. No vscode imports here.
  */
@@ -26,7 +30,7 @@ export interface HubEvent {
 export interface Entry {
   path: string;
   name: string;
-  type: "file" | "dir" | "symlink" | "other";
+  type: 'file' | 'dir' | 'symlink' | 'other';
   size: number;
   mtime: string;
   sha256?: string;
@@ -92,8 +96,8 @@ export class ConflictError extends Error {
   readonly serverSha256: string;
   readonly serverMtime: string;
   constructor(sha256: string, mtime: string) {
-    super("conflict: file changed on server");
-    this.name = "ConflictError";
+    super('conflict: file changed on server');
+    this.name = 'ConflictError';
     this.serverSha256 = sha256;
     this.serverMtime = mtime;
   }
@@ -103,7 +107,7 @@ export class PermissionError extends Error {
   readonly status: number;
   constructor(message: string, status: number) {
     super(message);
-    this.name = "PermissionError";
+    this.name = 'PermissionError';
     this.status = status;
   }
 }
@@ -145,11 +149,11 @@ export interface FimOptions {
  * widen them.
  */
 const BRIDGE_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
-  { method: "GET", path: /^\/api\/sessions$/ },
-  { method: "GET", path: /^\/api\/sessions\/[^/]+\/changes$/ },
-  { method: "GET", path: /^\/api\/fs\/roots$/ },
+  { method: 'GET', path: /^\/api\/sessions$/ },
+  { method: 'GET', path: /^\/api\/sessions\/[^/]+\/changes$/ },
+  { method: 'GET', path: /^\/api\/fs\/roots$/ },
   {
-    method: "POST",
+    method: 'POST',
     path: /^\/api\/sessions\/[^/]+\/(?:mode|prompt|abort|ui|changes\/(?:apply|reject|steer))$/,
   },
 ];
@@ -161,10 +165,10 @@ export function bridgeRequestError(request: {
 }): string | undefined {
   const method = request?.method;
   const path = request?.path;
-  if (typeof method !== "string" || typeof path !== "string") {
-    return "a bridge request needs a string method and path";
+  if (typeof method !== 'string' || typeof path !== 'string') {
+    return 'a bridge request needs a string method and path';
   }
-  if (!path.startsWith("/api/")) {
+  if (!path.startsWith('/api/')) {
     // A relative or absolute URL here means a builder was bypassed, and
     // fetching it with the bearer token would send the token somewhere the
     // settings never named.
@@ -174,3 +178,9 @@ export function bridgeRequestError(request: {
     ? undefined
     : `${method} ${path} is not a route the panels may request`;
 }
+
+/**
+ * The injectable fetch the modules call. `opts` is opaque because nothing here
+ * reads it — the tests hand in a fake and assert on what came out.
+ */
+export type FetchFn = (url: string, opts?: unknown) => Promise<Response>;

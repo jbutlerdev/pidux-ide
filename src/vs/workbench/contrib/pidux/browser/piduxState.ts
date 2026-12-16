@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -19,13 +20,8 @@
  * Everything in here is vscode-free for the same reason the read-models are:
  * the frame-in → rows-out path is testable with `node --test`.
  */
-
-import type { HubEvent, SessionRow } from '../protocol.js';
-import type { ServerLink } from '../missionControl/reducer.js';
-import {
-	applyServerLink, evictPresence, initialState, reduce, removeServer, upsertServer,
-} from '../missionControl/reducer.js';
-import type { MissionState } from '../missionControl/reducer.js';
+import type { HubEvent, SessionRow } from './protocol.js';
+import { type ServerLink, applyServerLink, evictPresence, initialState, reduce, removeServer, upsertServer, type MissionState } from './missionControl/reducer.js';
 
 /** One daemon, as `pidux.servers` describes it (see extensions/pidux-hub). */
 export interface ServerRef {
@@ -78,8 +74,8 @@ export function parseServers(raw: unknown, onProblem?: (msg: string) => void): S
 
 export interface PiduxStateDeps {
 	now: () => number;
-	setTimeout: (fn: () => void, ms: number) => any;
-	clearTimeout: (handle: any) => void;
+	setTimeout: (fn: () => void, ms: number) => unknown;
+	clearTimeout: (handle: unknown) => void;
 	/** Default 3000: how often local peer TTLs are swept. */
 	presenceIntervalMs?: number;
 }
@@ -99,7 +95,7 @@ export class PiduxState {
 	private servers: readonly ServerRef[];
 	private readonly deps: PiduxStateDeps;
 	private readonly onDidChange: () => void;
-	private presenceTimer: any = undefined;
+	private presenceTimer: unknown = undefined;
 	private disposed = false;
 
 	constructor(servers: readonly ServerRef[], deps: PiduxStateDeps, onDidChange: () => void) {

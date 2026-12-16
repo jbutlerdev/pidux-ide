@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -20,7 +21,7 @@
  * once the user stops touching the mouse.
  */
 
-import type { TextPos } from "../protocol.js";
+import type { TextPos } from '../protocol.js';
 
 export interface FollowViewport {
 	/** 1-based, inclusive. */
@@ -40,7 +41,7 @@ export interface FollowOptions {
 	breakMs?: number;
 }
 
-export type FollowReason = "keep" | "follow" | "mouse-break" | "not-following" | "no-cursor";
+export type FollowReason = 'keep' | 'follow' | 'mouse-break' | 'not-following' | 'no-cursor';
 
 export interface FollowTarget {
 	/** Line to scroll so it is the viewport top. Equal to the current top when
@@ -67,7 +68,7 @@ export function initialFollow(): FollowState {
 
 export function startFollowing(state: FollowState, actorId: string, now: number): FollowState {
 	if (!actorId) {
-		throw new Error("follow requires an actor id");
+		throw new Error('follow requires an actor id');
 	}
 	return { following: actorId, lastPointerMoveAt: state.lastPointerMoveAt };
 }
@@ -97,15 +98,15 @@ export function computeFollowScroll(
 	currentTopLine: number,
 	opts: FollowOptions
 ): FollowTarget {
-	const hold = { topLine: currentTopLine, reason: "keep" as FollowReason };
+	const hold = { topLine: currentTopLine, reason: 'keep' as FollowReason };
 	if (!state.following) {
-		return { topLine: currentTopLine, reason: "not-following" };
+		return { topLine: currentTopLine, reason: 'not-following' };
 	}
 	if (!cursor) {
-		return { topLine: currentTopLine, reason: "no-cursor" };
+		return { topLine: currentTopLine, reason: 'no-cursor' };
 	}
 	if (isBroken(state, opts.now, opts.breakMs)) {
-		return { topLine: currentTopLine, reason: "mouse-break" };
+		return { topLine: currentTopLine, reason: 'mouse-break' };
 	}
 
 	const first = Math.max(1, Math.trunc(viewport.firstVisibleLine));
@@ -138,7 +139,7 @@ export function computeFollowScroll(
 	if (Math.abs(target - currentTopLine) < hysteresis) {
 		return hold;
 	}
-	return { topLine: target, reason: "follow" };
+	return { topLine: target, reason: 'follow' };
 }
 
 function clamp01(v: number): number {

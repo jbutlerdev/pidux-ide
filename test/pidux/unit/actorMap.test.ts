@@ -1,7 +1,7 @@
 /**
  * Presence actor map: join/update/leave/TTL, grouping, colours, decorations.
  * Run: node --experimental-strip-types --test \
- *   pidux-ide/src/vs/workbench/contrib/pidux/presenceOverlay/actorMap.test.ts
+ *   pidux-ide/src/vs/workbench/contrib/pidux/browser/presenceOverlay/actorMap.test.ts
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -18,9 +18,9 @@ import {
 	groupByFile,
 	reducePresence,
 	ttlFor,
-} from "../../../src/vs/workbench/contrib/pidux/presenceOverlay/actorMap.js";
-import type { PresenceBook } from "../../../src/vs/workbench/contrib/pidux/presenceOverlay/actorMap.js";
-import type { PresenceActor } from "../../../src/vs/workbench/contrib/pidux/protocol.js";
+} from "../../../src/vs/workbench/contrib/pidux/browser/presenceOverlay/actorMap.js";
+import type { PresenceBook } from "../../../src/vs/workbench/contrib/pidux/browser/presenceOverlay/actorMap.js";
+import type { PresenceActor } from "../../../src/vs/workbench/contrib/pidux/browser/protocol.js";
 
 const T0 = 1_000_000;
 

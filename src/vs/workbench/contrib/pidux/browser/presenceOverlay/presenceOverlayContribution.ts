@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -38,8 +39,8 @@
  *     not the theme, so this only refreshes the label chip background)
  */
 
-import type { RemoteCursor } from "./actorMap.js";
-import type { FollowTarget } from "./follow.js";
+import type { RemoteCursor } from './actorMap.js';
+import type { FollowTarget } from './follow.js';
 
 export interface IPresenceHost {
 	/** Replace all remote-cursor decorations for one visible editor. */

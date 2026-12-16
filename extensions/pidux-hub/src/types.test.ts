@@ -1,26 +1,30 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * The bridge's request whitelist. Run:
  *   node --experimental-strip-types --test extensions/pidux-hub/src/types.test.ts
  */
-import { describe, it } from "node:test";
-import assert from "node:assert/strict";
-import { bridgeRequestError } from "./types.js";
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { bridgeRequestError } from './types.js';
 
-describe("bridge request whitelist", () => {
+describe('bridge request whitelist', () => {
 	// pidux._bridge.request signs with the user's bearer token and any extension
 	// can executeCommand, so "anything under /api/" would be a prompt-injection
 	// primitive against running agents and a way to apply changes unapproved.
 	const allowed = [
-		["GET", "/api/sessions"],
-		["GET", "/api/sessions/s%201/changes"],
-		["GET", "/api/fs/roots"],
-		["POST", "/api/sessions/s1/abort"],
-		["POST", "/api/sessions/s1/prompt"],
-		["POST", "/api/sessions/s1/mode"],
-		["POST", "/api/sessions/s1/ui"],
-		["POST", "/api/sessions/s1/changes/apply"],
-		["POST", "/api/sessions/s1/changes/reject"],
-		["POST", "/api/sessions/s1/changes/steer"],
+		['GET', '/api/sessions'],
+		['GET', '/api/sessions/s%201/changes'],
+		['GET', '/api/fs/roots'],
+		['POST', '/api/sessions/s1/abort'],
+		['POST', '/api/sessions/s1/prompt'],
+		['POST', '/api/sessions/s1/mode'],
+		['POST', '/api/sessions/s1/ui'],
+		['POST', '/api/sessions/s1/changes/apply'],
+		['POST', '/api/sessions/s1/changes/reject'],
+		['POST', '/api/sessions/s1/changes/steer'],
 	];
 	for (const [method, path] of allowed) {
 		it(`allows ${method} ${path}`, () => {
@@ -29,27 +33,27 @@ describe("bridge request whitelist", () => {
 	}
 
 	const refused: Array<[unknown, unknown, RegExp, string]> = [
-		["GET", "/etc/passwd", /refusing to fetch/, "absolute path outside the API"],
-		["GET", "https://evil.example/api/sessions", /refusing to fetch/, "absolute URL that would leak the token"],
-		["GET", "/api/sessions/../secrets", /not a route/, "traversal inside /api/"],
-		["POST", "/api/fs/write", /not a route/, "the filesystem is the provider's, not the panels'"],
-		["DELETE", "/api/sessions", /not a route/, "wrong verb for a permitted path"],
-		["POST", "/api/sessions", /not a route/, "no session creation from a panel"],
-		["GET", "/api/sessions/s1/changes?admin=1", /not a route/, "a query string is not a route"],
-		["GET", "/api/sessions/s1/changes/../x", /not a route/, "traversal after a valid prefix"],
-		["GET", "/api/sessions/a/b/changes", /not a route/, "an id cannot contain a slash"],
-		["GET", "/api/sessions/s1/changes#frag", /not a route/, "a fragment is not a route"],
-		[undefined, "/api/sessions", /needs a string method/, "no method"],
-		["GET", undefined, /needs a string method/, "no path"],
-		[42, "/api/sessions", /needs a string method/, "a non-string method"],
+		['GET', '/etc/passwd', /refusing to fetch/, 'absolute path outside the API'],
+		['GET', 'https://evil.example/api/sessions', /refusing to fetch/, 'absolute URL that would leak the token'],
+		['GET', '/api/sessions/../secrets', /not a route/, 'traversal inside /api/'],
+		['POST', '/api/fs/write', /not a route/, `the filesystem is the provider's, not the panels'`],
+		['DELETE', '/api/sessions', /not a route/, 'wrong verb for a permitted path'],
+		['POST', '/api/sessions', /not a route/, 'no session creation from a panel'],
+		['GET', '/api/sessions/s1/changes?admin=1', /not a route/, 'a query string is not a route'],
+		['GET', '/api/sessions/s1/changes/../x', /not a route/, 'traversal after a valid prefix'],
+		['GET', '/api/sessions/a/b/changes', /not a route/, 'an id cannot contain a slash'],
+		['GET', '/api/sessions/s1/changes#frag', /not a route/, 'a fragment is not a route'],
+		[undefined, '/api/sessions', /needs a string method/, 'no method'],
+		['GET', undefined, /needs a string method/, 'no path'],
+		[42, '/api/sessions', /needs a string method/, 'a non-string method'],
 	];
 	for (const [method, path, want, why] of refused) {
 		it(`refuses ${String(method)} ${String(path)} — ${why}`, () => {
-			assert.match(bridgeRequestError({ method, path }) ?? "", want);
+			assert.match(bridgeRequestError({ method, path }) ?? '', want);
 		});
 	}
 
-	it("refuses an object that is not a request at all", () => {
-		assert.match(bridgeRequestError(undefined as any) ?? "", /needs a string method/);
+	it('refuses an object that is not a request at all', () => {
+		assert.match(bridgeRequestError(undefined as unknown as { method?: unknown; path?: unknown }) ?? '', /needs a string method/);
 	});
 });

@@ -1,7 +1,7 @@
 /**
  * Follow mode: viewport locking, hysteresis, mouse-break.
  * Run: node --experimental-strip-types --test \
- *   pidux-ide/src/vs/workbench/contrib/pidux/presenceOverlay/follow.test.ts
+ *   pidux-ide/src/vs/workbench/contrib/pidux/browser/presenceOverlay/follow.test.ts
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -14,8 +14,8 @@ import {
 	startFollowing,
 	stopFollowing,
 	type FollowViewport,
-} from "../../../src/vs/workbench/contrib/pidux/presenceOverlay/follow.js";
-import type { TextPos } from "../../../src/vs/workbench/contrib/pidux/protocol.js";
+} from "../../../src/vs/workbench/contrib/pidux/browser/presenceOverlay/follow.js";
+import type { TextPos } from "../../../src/vs/workbench/contrib/pidux/browser/protocol.js";
 
 const T0 = 1_000_000;
 const following = startFollowing(initialFollow(), "c2", T0);
