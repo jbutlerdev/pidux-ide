@@ -29,17 +29,20 @@ cd extensions/pidux-hub && node --experimental-strip-types --test src/*.test.ts
 node --experimental-strip-types --test "src/vs/workbench/contrib/pidux/**/*.test.ts"
 ```
 
-282 tests (121 extension, 161 workbench). The rule that keeps them runnable — and the code honest — is that
+312 tests (146 extension, 166 workbench). The rule that keeps them runnable — and the code honest — is that
 **no file a test imports may contain `import … from "vscode"`**; the host API
 lives in `register.ts` / `pidux.contribution.ts` / the panes, which are thin on
 purpose and covered instead by the two harnesses below — because a mock
 extension host is what let four real bugs (a wrong URI, a save that overwrote
 the winner, a presence frame read from the wrong key, a socket that only
-dispatched events) stay invisible behind 282 greens.
+dispatched events) stay invisible behind 312 greens.
 
 `pnpm install` and the build need node 24.22.3 per `.nvmrc`; CI runs
 `pnpm install --frozen-lockfile && npm run compile-client` on every push, and
-that job — not a mock — is what catches a wrong `vscode` API signature.
+that job — not a mock — is what catches a wrong `vscode` API signature. It also
+runs the playwright suite in a real window (`panels e2e`), building `piduxd`
+from the pidux repo: for a while "CI green" meant nothing about the panels,
+because nothing in CI ever launched one.
 
 For the layer above unit tests there are two harnesses, both self-skipping
 without binaries:
