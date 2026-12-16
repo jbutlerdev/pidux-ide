@@ -14,10 +14,10 @@ git fetch upstream && git merge upstream/main
 | path | change |
 |---|---|
 | `product.json` | `extensionsGallery` → **Open VSX**. Code - OSS ships with no gallery at all, so the extension UI is inert; the Marketplace ToS bars a non-VS-Code client, which makes Open VSX the only legal gallery here. |
-| `extensions/pidux-hub/` | the client extension: multi-server hub aggregator, `pidux://` filesystem provider, remote LSP URI bridge, FIM completions. **Read its README** — the logic is done and unit-tested, the `vscode` adapters are not. |
+| `extensions/pidux-hub/` | the client extension: multi-server hub aggregator, `pidux://` filesystem provider, remote LSP URI bridge, FIM completions, and the bridge that feeds the panels. **Read its README** — the logic and the `vscode` adapters are both done, and `test/pidux/smoke.sh` exercises them in a real extension host against a real daemon. |
 | `build/gulpfile.extensions.ts` | one line: compile `extensions/pidux-hub`. |
-| `src/vs/workbench/contrib/pidux/` | Mission Control strip, involved-mode diff review, multiplayer presence + follow mode. **Vendored, not contributed**: nothing imports it yet, so it is not in any bundle. |
-| `test/e2e/pidux.spec.ts` | the two-daemon full-stack spec (Playwright). |
+| `src/vs/workbench/contrib/pidux/` | Mission Control strip, involved-mode diff review, multiplayer presence + follow mode — contributed as a sidebar container with three view panes. It does **no networking**: the workbench runs under CSP `default-src 'none'`, so every frame arrives from the extension host. See its README for the four-command bridge and why. |
+| `test/e2e/pidux.spec.ts` | the Playwright suite: real Electron window against one or two real daemons — explorer mount, save-through, all three panes (accept verified by reading the file back over HTTP), two-daemon isolation. |
 
 ## Tests that run without a build
 
@@ -29,10 +29,13 @@ cd extensions/pidux-hub && node --experimental-strip-types --test src/*.test.ts
 node --experimental-strip-types --test "src/vs/workbench/contrib/pidux/**/*.test.ts"
 ```
 
-257 tests (104 extension, 153 workbench read-models). The rule that keeps them runnable — and the code honest — is that
+282 tests (121 extension, 161 workbench). The rule that keeps them runnable — and the code honest — is that
 **no file a test imports may contain `import … from "vscode"`**; the host API
-lives in `register.ts` / `*Contribution.ts` / `*View.ts`, which are thin on
-purpose and not covered by those suites.
+lives in `register.ts` / `pidux.contribution.ts` / the panes, which are thin on
+purpose and covered instead by the two harnesses below — because a mock
+extension host is what let four real bugs (a wrong URI, a save that overwrote
+the winner, a presence frame read from the wrong key, a socket that only
+dispatched events) stay invisible behind 282 greens.
 
 `pnpm install` and the build need node 24.22.3 per `.nvmrc`; CI runs
 `pnpm install --frozen-lockfile && npm run compile-client` on every push, and
