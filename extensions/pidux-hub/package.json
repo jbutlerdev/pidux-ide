@@ -164,6 +164,12 @@
           }
         ]
       }
+    ],
+    "languageModelChatProviders": [
+      {
+        "vendor": "pidux",
+        "displayName": "pidux"
+      }
     ]
   },
   "enabledApiProposals": [

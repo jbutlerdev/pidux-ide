@@ -22,6 +22,12 @@ import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from './vsco
 import { PiduxLanguageFeatures, type LspServerSpec } from './vscodeLsp.js';
 import { PiduxInlineCompletionProvider, type FimSettings } from './vscodeFim.js';
 import {
+  approximateTokens,
+  piduxModelInformation,
+  PIDUX_VENDOR,
+  providerResponseParts,
+} from './modelProvider.js';
+import {
   assistantTextsFromRows,
   assistantTextFrom,
   runChatTurn,
@@ -437,6 +443,24 @@ export function activate(context: vscode.ExtensionContext): void {
   //     `message` event carries a finished message, and the transcript route
   //     carries the same bytes if the frame is missed while the socket is busy
   //     reconnecting.
+  // ── chat model provider ──────────────────────
+  //
+  // The widget refuses to invoke a participant until a model is selected for that
+  // mode, and a Copilot-free product has no model provider at all — so every turn
+  // died at "Language model unavailable" before our handler was called. This is
+  // the one entry the picker needs. It answers no tokens (./modelProvider.ts
+  // explains why that is the whole point), so the daemon session stays the only
+  // thing that can produce an answer.
+  const modelProvider: vscode.LanguageModelChatProvider = {
+    provideLanguageModelChatInformation: () => [piduxModelInformation()],
+    provideLanguageModelChatResponse: () => {
+      providerResponseParts();
+    },
+    provideTokenCount: (_model, text) =>
+      Promise.resolve(approximateTokens(typeof text === 'string' ? text : JSON.stringify(text))),
+  };
+  context.subscriptions.push(vscode.lm.registerLanguageModelChatProvider(PIDUX_VENDOR, modelProvider));
+
   const chatTarget = async (): Promise<ChatTarget | null> => {
     try {
       const got: unknown = await vscode.commands.executeCommand('pidux.chat.target');

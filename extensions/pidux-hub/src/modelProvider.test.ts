@@ -1,0 +1,50 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+	approximateTokens,
+	PIDUX_MODEL_ID,
+	PIDUX_VENDOR,
+	piduxModelInformation,
+	providerResponseParts,
+} from './modelProvider.ts';
+
+test('the offered model satisfies every required field of the API', () => {
+	const m = piduxModelInformation();
+	// An empty id or name makes the entry invisible in the Models picker, which
+	// puts the chat straight back to "Language model unavailable".
+	const strings: Array<[string, string]> = [
+		['id', m.id], ['name', m.name], ['family', m.family], ['version', m.version],
+		['tooltip', m.tooltip], ['detail', m.detail],
+	];
+	for (const [field, value] of strings) {
+		assert.ok(typeof value === 'string' && value.trim().length > 0, `${field} must be non-empty`);
+	}
+	assert.ok(m.maxInputTokens > 0 && m.maxOutputTokens > 0, 'token limits must be positive');
+	assert.deepEqual(m.capabilities, { imageInput: false, toolCalling: false }, 'it claims no abilities it cannot serve');
+	assert.equal(m.id, PIDUX_MODEL_ID, 'the id is what the workbench remembers as the selection');
+	assert.equal(PIDUX_VENDOR, 'pidux');
+});
+
+test('approximateTokens is a meter reading, never zero and never negative', () => {
+	const cases: Array<[string | undefined, (n: number) => boolean, string]> = [
+		[undefined, n => n === 1, 'no text'],
+		['', n => n === 1, 'empty text'],
+		['abcd', n => n === 1, 'four characters'],
+		['abcde', n => n === 2, 'a partial block rounds up rather than down'],
+		['x'.repeat(4000), n => n === 1000, 'a long prompt scales'],
+	];
+	for (const [input, check, why] of cases) {
+		assert.ok(check(approximateTokens(input)), `${why}: got ${approximateTokens(input)}`);
+	}
+});
+
+test('the provider generates nothing — the daemon session is the only agent', () => {
+	// If anyone ever makes this return text, the UI gains a second "agent" that is
+	// indistinguishable from the real one. This is the line that says otherwise.
+	assert.deepEqual(providerResponseParts(), []);
+	assert.equal(providerResponseParts().length, 0);
+});
