@@ -1,7 +1,7 @@
 /**
  * Hunk subset application + review model.
  * Run: node --experimental-strip-types --test \
- *   pidux-ide/src/vs/workbench/contrib/pidux/diffWorkbench/hunks.test.ts
+ *   pidux-ide/src/vs/workbench/contrib/pidux/browser/diffWorkbench/hunks.test.ts
  *
  * Every expected buffer below was hand-computed from protocol-v2 §4's hunk
  * semantics (1-based starts, +/-/space bodies, `old_lines` base lines consumed
@@ -18,8 +18,8 @@ import {
 	buildReviewModel,
 	classifyHunkLines,
 	hunksOverlappingRange,
-} from "../../../src/vs/workbench/contrib/pidux/diffWorkbench/hunks.js";
-import type { Hunk, ProposedChange } from "../../../src/vs/workbench/contrib/pidux/protocol.js";
+} from "../../../src/vs/workbench/contrib/pidux/browser/diffWorkbench/hunks.js";
+import type { Hunk, ProposedChange } from "../../../src/vs/workbench/contrib/pidux/browser/protocol.js";
 
 const BASE = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
 

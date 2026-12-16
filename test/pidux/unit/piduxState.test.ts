@@ -14,8 +14,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { PiduxState, parseServers } from "../../../src/vs/workbench/contrib/pidux/browser/piduxState.js";
-import { renderMissionStrip } from "../../../src/vs/workbench/contrib/pidux/missionControl/missionControlView.js";
-import { groupByFile } from "../../../src/vs/workbench/contrib/pidux/presenceOverlay/actorMap.js";
+import { renderMissionStrip } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/missionControlView.js";
+import { groupByFile } from "../../../src/vs/workbench/contrib/pidux/browser/presenceOverlay/actorMap.js";
 
 function makeClock(start = 1_000) {
 	const queue: { at: number; fn: () => void; id: number }[] = [];

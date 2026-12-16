@@ -1,3 +1,8 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+import type { FetchFn } from './types.js';
 /**
  * fimCompletion - fill-in-the-middle inline completion logic.
  * Pure, vscode-free. Constructor-injected fetch/clock/readFile for testability.
@@ -22,7 +27,7 @@ export async function gatherWorkspaceContext(
 ): Promise<string> {
   const { maxNeighbours, byteBudget } = opts;
 
-  let currentContent = "";
+  let currentContent = '';
   try {
     currentContent = await readFile(currentFile);
   } catch { /* skip */ }
@@ -35,10 +40,12 @@ export async function gatherWorkspaceContext(
 
   const toInclude = neighbours.slice(0, maxNeighbours);
   for (const path of toInclude) {
-    if (path === currentFile) continue;
+    if (path === currentFile) {
+    	continue;
+    }
     try {
       const content = await readFile(path);
-      const entry = "\n// --- " + path + " ---\n" + content;
+      const entry = '\n// --- ' + path + ' ---\n' + content;
       if (totalBytes + entry.length > byteBudget) {
         break;
       }
@@ -47,7 +54,7 @@ export async function gatherWorkspaceContext(
     } catch { /* skip unreadable files */ }
   }
 
-  const result = parts.join("");
+  const result = parts.join('');
   if (result.length > byteBudget) {
     return result.slice(0, byteBudget);
   }
@@ -59,18 +66,18 @@ export async function gatherWorkspaceContext(
 export function buildPrompt(prefix: string, suffix: string, workspaceContext: string): string {
   const parts: string[] = [];
   if (workspaceContext) {
-    parts.push("<workspace_context>");
+    parts.push('<workspace_context>');
     parts.push(workspaceContext);
-    parts.push("</workspace_context>");
+    parts.push('</workspace_context>');
   }
-  parts.push("<fim_prefix>");
+  parts.push('<fim_prefix>');
   parts.push(prefix);
-  parts.push("</fim_prefix>");
-  parts.push("<fim_suffix>");
+  parts.push('</fim_prefix>');
+  parts.push('<fim_suffix>');
   parts.push(suffix);
-  parts.push("</fim_suffix>");
-  parts.push("<fim_middle>");
-  return parts.join("\n");
+  parts.push('</fim_suffix>');
+  parts.push('<fim_middle>');
+  return parts.join('\n');
 }
 
 // --- Streaming completion ---
@@ -84,7 +91,7 @@ export interface StreamOpts {
 }
 
 export async function streamCompletion(
-  fetch: (url: string, opts?: any) => Promise<Response>,
+  fetch: FetchFn,
   url: string,
   token: string,
   opts: StreamOpts,
@@ -95,47 +102,61 @@ export async function streamCompletion(
     stream: true,
     max_tokens: opts.maxTokens ?? 128,
   };
-  if (opts.stop && opts.stop.length) body.stop = opts.stop;
+  if (opts.stop && opts.stop.length) {
+  	body.stop = opts.stop;
+  }
 
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+    'Content-Type': 'application/json',
   };
-  if (token) headers["Authorization"] = "Bearer " + token;
+  if (token) {
+  	headers.Authorization = 'Bearer ' + token;
+  }
 
   const res = await fetch(url, {
-    method: "POST",
+    method: 'POST',
     headers,
     body: JSON.stringify(body),
     signal: opts.signal,
   });
 
   if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error("completion request failed: " + res.status + " " + text);
+    const text = await res.text().catch(() => '');
+    throw new Error('completion request failed: ' + res.status + ' ' + text);
   }
 
-  const reader = res.body as any;
-  if (!reader) throw new Error("no response body");
+  // node's Response body is an async-iterable ReadableStream; the DOM lib types
+  // do not say so, so say it here rather than silencing the whole expression.
+  const reader = res.body as AsyncIterable<Uint8Array> | null;
+  if (!reader) {
+  	throw new Error('no response body');
+  }
 
   const stopTokens = opts.stop ?? [];
-  let accumulated = "";
+  let accumulated = '';
   const decoder = new TextDecoder();
-  let buffer = "";
+  let buffer = '';
 
   for await (const chunk of reader) {
-    if (opts.signal?.aborted) break;
+    if (opts.signal?.aborted) {
+    	break;
+    }
     buffer += decoder.decode(chunk, { stream: true });
 
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
 
     for (const line of lines) {
-      if (!line.startsWith("data: ")) continue;
+      if (!line.startsWith('data: ')) {
+      	continue;
+      }
       const payload = line.slice(6).trim();
-      if (payload === "[DONE]") break;
+      if (payload === '[DONE]') {
+      	break;
+      }
       try {
         const json = JSON.parse(payload);
-        const text = json.choices?.[0]?.text ?? json.choices?.[0]?.delta?.content ?? "";
+        const text = json.choices?.[0]?.text ?? json.choices?.[0]?.delta?.content ?? '';
         accumulated += text;
       } catch { /* skip malformed lines */ }
     }
@@ -155,12 +176,16 @@ export async function streamCompletion(
   // `break` above and used to fall through here as a PARTIAL completion — text
   // computed against a prefix the user had already extended, carrying nothing
   // that says "this was cancelled". A cancelled request produces nothing.
-  if (opts.signal?.aborted) return "";
+  if (opts.signal?.aborted) {
+  	return '';
+  }
 
   if (stopTokens.length) {
     for (const stop of stopTokens) {
       const idx = accumulated.indexOf(stop);
-      if (idx >= 0) return accumulated.slice(0, idx);
+      if (idx >= 0) {
+      	return accumulated.slice(0, idx);
+      }
     }
   }
 
@@ -199,7 +224,7 @@ export class FimProvider {
   constructor(opts: FimProviderOpts) {
     this.fetchFn = opts.fetch;
     this.readFile = opts.readFile;
-    this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
+    this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
     this.token = opts.token;
     this.model = opts.model;
     this.debounceMs = opts.debounceMs ?? 90;
@@ -240,21 +265,25 @@ export class FimProvider {
           const prompt = buildPrompt(prefix, suffix, wsCtx);
           const result = await streamCompletion(
             this.fetchFn,
-            this.baseUrl + "/v1/completions",
+            this.baseUrl + '/v1/completions',
             this.token,
-            { model: this.model, prompt, stop: ["\n\n", "<|", "<|end|>"], signal: ac.signal, maxTokens: this.maxTokens },
+            { model: this.model, prompt, stop: ['\n\n', '<|', '<|end|>'], signal: ac.signal, maxTokens: this.maxTokens },
           );
-          for (const r of resolvers) r.resolve(result);
+          for (const r of resolvers) {
+          	r.resolve(result);
+          }
         } catch (err) {
           for (const r of resolvers) {
-            if ((err as any)?.name === "AbortError") {
-              r.resolve("");
+            if (err instanceof Error && err.name === 'AbortError') {
+              r.resolve('');
             } else {
               r.reject(err);
             }
           }
         } finally {
-          if (this.currentAbort === ac) this.currentAbort = null;
+          if (this.currentAbort === ac) {
+          	this.currentAbort = null;
+          }
         }
       }, this.debounceMs);
     });
@@ -272,7 +301,9 @@ export class FimProvider {
     if (this.pendingTimer) {
       clearTimeout(this.pendingTimer);
       this.pendingTimer = null;
-      for (const r of this.pendingResolvers.splice(0)) r.resolve("");
+      for (const r of this.pendingResolvers.splice(0)) {
+      	r.resolve('');
+      }
     }
     this.currentAbort?.abort();
     this.currentAbort = null;

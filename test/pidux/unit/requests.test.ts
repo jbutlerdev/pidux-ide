@@ -1,7 +1,7 @@
 /**
  * Mission Control request builders + palette folding.
  * Run: node --experimental-strip-types --test \
- *   pidux-ide/src/vs/workbench/contrib/pidux/missionControl/requests.test.ts
+ *   pidux-ide/src/vs/workbench/contrib/pidux/browser/missionControl/requests.test.ts
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -15,8 +15,8 @@ import {
 	buildModeToggleRequest,
 	buildPromptRequest,
 	buildSteerRequest,
-} from "../../../src/vs/workbench/contrib/pidux/missionControl/requests.js";
-import type { SlashCommand } from "../../../src/vs/workbench/contrib/pidux/protocol.js";
+} from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/requests.js";
+import type { SlashCommand } from "../../../src/vs/workbench/contrib/pidux/browser/protocol.js";
 
 describe("mode toggle (protocol-v2 §4)", () => {
 	it("always sends both axes", () => {

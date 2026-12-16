@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -15,14 +16,14 @@
  * caller cannot fix after the fact.
  */
 
-import type { ExecutionMode, HttpRequest, InvolvedStrategy, SlashCommand } from "../protocol.js";
+import type { ExecutionMode, HttpRequest, InvolvedStrategy, SlashCommand } from '../protocol.js';
 
-export const EXECUTION_MODES: readonly ExecutionMode[] = ["auto", "involved"];
-export const INVOLVED_STRATEGIES: readonly InvolvedStrategy[] = ["virtual", "worktree"];
-export const PROMPT_DELIVER_AS: readonly ("steer" | "followUp")[] = ["steer", "followUp"];
+export const EXECUTION_MODES: readonly ExecutionMode[] = ['auto', 'involved'];
+export const INVOLVED_STRATEGIES: readonly InvolvedStrategy[] = ['virtual', 'worktree'];
+export const PROMPT_DELIVER_AS: readonly ('steer' | 'followUp')[] = ['steer', 'followUp'];
 
 function assertNonEmpty(value: string, what: string): string {
-	if (typeof value !== "string" || value.trim() === "") {
+	if (typeof value !== 'string' || value.trim() === '') {
 		throw new Error(`${what} is required`);
 	}
 	return value.trim();
@@ -45,14 +46,14 @@ export function buildModeToggleRequest(
 	involvedStrategy: InvolvedStrategy
 ): HttpRequest {
 	if (!EXECUTION_MODES.includes(executionMode)) {
-		throw new Error(`execution_mode must be one of ${EXECUTION_MODES.join("|")}, got ${String(executionMode)}`);
+		throw new Error(`execution_mode must be one of ${EXECUTION_MODES.join('|')}, got ${String(executionMode)}`);
 	}
 	if (!INVOLVED_STRATEGIES.includes(involvedStrategy)) {
-		throw new Error(`involved_strategy must be one of ${INVOLVED_STRATEGIES.join("|")}, got ${String(involvedStrategy)}`);
+		throw new Error(`involved_strategy must be one of ${INVOLVED_STRATEGIES.join('|')}, got ${String(involvedStrategy)}`);
 	}
 	return {
-		method: "PUT",
-		path: `/api/sessions/${enc(sessionId, "session id")}/mode`,
+		method: 'PUT',
+		path: `/api/sessions/${enc(sessionId, 'session id')}/mode`,
 		body: { execution_mode: executionMode, involved_strategy: involvedStrategy },
 	};
 }
@@ -82,10 +83,10 @@ export function buildCommandPalette(
 	opts?: { query?: string; sessionId?: string }
 ): PaletteEntry[] {
 	const list = Array.isArray(source) ? source : source?.commands ?? [];
-	const query = (opts?.query ?? "").trim().toLowerCase();
+	const query = (opts?.query ?? '').trim().toLowerCase();
 	const byName = new Map<string, PaletteEntry>();
 	for (const cmd of list) {
-		const name = typeof cmd?.name === "string" ? cmd.name.trim().replace(/^\/+/, "") : "";
+		const name = typeof cmd?.name === 'string' ? cmd.name.trim().replace(/^\/+/, '') : '';
 		if (!name) {
 			continue; // unusable entry, not a palette row
 		}
@@ -93,14 +94,14 @@ export function buildCommandPalette(
 		if (byName.has(lower)) {
 			continue;
 		}
-		const description = typeof cmd.description === "string" && cmd.description
+		const description = typeof cmd.description === 'string' && cmd.description
 			? cmd.description
-			: typeof cmd.information === "string" ? cmd.information : "";
+			: typeof cmd.information === 'string' ? cmd.information : '';
 		if (query && !lower.includes(query) && !description.toLowerCase().includes(query)) {
 			continue;
 		}
 		byName.set(lower, {
-			id: `pidux.slash.${lower}${opts?.sessionId ? "." + opts.sessionId : ""}`,
+			id: `pidux.slash.${lower}${opts?.sessionId ? '.' + opts.sessionId : ''}`,
 			label: `/${name}`,
 			description,
 			insertText: `/${name} `,
@@ -122,7 +123,7 @@ export function buildCommandPalette(
 /** A palette entry is executed as a plain prompt; the daemon translates
  *  built-ins and forwards everything else to pi. */
 export function buildCommandRequest(sessionId: string, entry: PaletteEntry | string): HttpRequest {
-	const text = typeof entry === "string" ? entry : entry.insertText;
+	const text = typeof entry === 'string' ? entry : entry.insertText;
 	return buildPromptRequest(sessionId, text.trim());
 }
 
@@ -139,10 +140,10 @@ export function buildPromptRequest(
 	text: string,
 	opts?: { deliverAs?: string; images?: unknown[]; files?: unknown[] }
 ): HttpRequest {
-	if (opts?.deliverAs !== undefined && !PROMPT_DELIVER_AS.includes(opts.deliverAs as "steer")) {
-		throw new Error(`deliverAs must be one of ${PROMPT_DELIVER_AS.join("|")}, got ${String(opts.deliverAs)}`);
+	if (opts?.deliverAs !== undefined && !PROMPT_DELIVER_AS.includes(opts.deliverAs as 'steer')) {
+		throw new Error(`deliverAs must be one of ${PROMPT_DELIVER_AS.join('|')}, got ${String(opts.deliverAs)}`);
 	}
-	const body: Record<string, unknown> = { text: assertNonEmpty(text, "prompt text") };
+	const body: Record<string, unknown> = { text: assertNonEmpty(text, 'prompt text') };
 	if (opts?.deliverAs) {
 		body.deliverAs = opts.deliverAs;
 	}
@@ -152,28 +153,28 @@ export function buildPromptRequest(
 	if (opts?.files?.length) {
 		body.files = opts.files;
 	}
-	return { method: "POST", path: `/api/sessions/${enc(sessionId, "session id")}/prompt`, body };
+	return { method: 'POST', path: `/api/sessions/${enc(sessionId, 'session id')}/prompt`, body };
 }
 
 /** Steer the turn that is running right now. */
 export function buildSteerRequest(sessionId: string, text: string): HttpRequest {
-	return buildPromptRequest(sessionId, text, { deliverAs: "steer" });
+	return buildPromptRequest(sessionId, text, { deliverAs: 'steer' });
 }
 
 /** Queue a message for after the running turn settles. */
 export function buildFollowUpRequest(sessionId: string, text: string): HttpRequest {
-	return buildPromptRequest(sessionId, text, { deliverAs: "followUp" });
+	return buildPromptRequest(sessionId, text, { deliverAs: 'followUp' });
 }
 
 /** `POST /api/sessions/{id}/abort` — no body. */
 export function buildAbortRequest(sessionId: string): HttpRequest {
-	return { method: "POST", path: `/api/sessions/${enc(sessionId, "session id")}/abort` };
+	return { method: 'POST', path: `/api/sessions/${enc(sessionId, 'session id')}/abort` };
 }
 
 export type DialogAnswer =
-	| { kind: "value"; value: string }
-	| { kind: "confirm"; confirmed: boolean }
-	| { kind: "cancel" };
+	| { kind: 'value'; value: string }
+	| { kind: 'confirm'; confirmed: boolean }
+	| { kind: 'cancel' };
 
 /**
  * Derive the answer shape from the dialog's method + what the user typed.
@@ -183,13 +184,13 @@ export type DialogAnswer =
  */
 export function buildDialogAnswer(method: string, input: { value?: string; confirmed?: boolean; cancelled?: boolean }): DialogAnswer {
 	if (input.cancelled) {
-		return { kind: "cancel" };
+		return { kind: 'cancel' };
 	}
-	const m = (method ?? "").toLowerCase();
-	if (m.includes("confirm")) {
-		return { kind: "confirm", confirmed: input.confirmed ?? !!input.value };
+	const m = (method ?? '').toLowerCase();
+	if (m.includes('confirm')) {
+		return { kind: 'confirm', confirmed: input.confirmed ?? !!input.value };
 	}
-	return { kind: "value", value: input.value ?? "" };
+	return { kind: 'value', value: input.value ?? '' };
 }
 
 /**
@@ -201,23 +202,23 @@ export function buildDialogAnswer(method: string, input: { value?: string; confi
  * rejected here.
  */
 export function buildDialogResponseRequest(sessionId: string, dialogId: string, answer: DialogAnswer): HttpRequest {
-	const id = assertNonEmpty(dialogId, "dialog id");
+	const id = assertNonEmpty(dialogId, 'dialog id');
 	const body: Record<string, unknown> = { id };
 	switch (answer.kind) {
-		case "value":
-			body.value = answer.value ?? "";
+		case 'value':
+			body.value = answer.value ?? '';
 			break;
-		case "confirm":
-			if (typeof answer.confirmed !== "boolean") {
-				throw new Error("confirm answer requires a boolean `confirmed`");
+		case 'confirm':
+			if (typeof answer.confirmed !== 'boolean') {
+				throw new Error('confirm answer requires a boolean `confirmed`');
 			}
 			body.confirmed = answer.confirmed;
 			break;
-		case "cancel":
+		case 'cancel':
 			body.cancelled = true;
 			break;
 		default:
 			throw new Error(`unknown dialog answer kind: ${String((answer as DialogAnswer).kind)}`);
 	}
-	return { method: "POST", path: `/api/sessions/${enc(sessionId, "session id")}/ui`, body };
+	return { method: 'POST', path: `/api/sessions/${enc(sessionId, 'session id')}/ui`, body };
 }

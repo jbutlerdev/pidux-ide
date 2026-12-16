@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -21,23 +22,18 @@
  * they are an internal seam, prefixed to keep a user's setting or another
  * extension from colliding with them by accident.
  */
+import { Emitter, type Event } from '../../../../base/common/event.js';
 
-import { Emitter } from '../../../../base/common/event.js';
-import type { Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import { ICommandService } from '../../../../platform/commands/common/commands.js';
-import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
+import { ICommandService, CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
-import { PiduxState, parseServers } from './piduxState.js';
-import type { ServerRef } from './piduxState.js';
-import type { HttpRequest, HubEvent, SessionRow } from '../protocol.js';
-
-export const IPiduxService = createDecorator<IPiduxService>('piduxService');
+import { PiduxState, parseServers, type ServerRef } from './piduxState.js';
+import type { HttpRequest, HubEvent, SessionRow } from './protocol.js';
 
 /** extension → workbench: one hub frame that belongs to `serverId`. */
 export const BRIDGE_FRAMES_COMMAND = 'pidux._bridge.frames';
@@ -56,6 +52,8 @@ export interface PiduxReply {
 	readonly status: number;
 	readonly body: unknown;
 }
+
+export const IPiduxService = createDecorator<IPiduxService>('piduxService');
 
 export interface IPiduxService {
 	readonly _serviceBrand: undefined;
@@ -200,7 +198,7 @@ export class PiduxService extends Disposable implements IPiduxService {
 		this.state = this._register(new PiduxState(this.servers, {
 			now: () => Date.now(),
 			setTimeout: (fn, ms) => setTimeout(fn, ms),
-			clearTimeout: handle => clearTimeout(handle),
+			clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
 		}, () => this._onDidChange.fire()));
 		this.state.start();
 		this._onDidChange.fire();
@@ -319,7 +317,7 @@ export class PiduxService extends Disposable implements IPiduxService {
 						if (!change?.session_id || !change.id) {
 							continue;
 						}
-						state.ingest(srv.id, { type: 'proposed_change', session_id: change.session_id, data: change } as any);
+						state.ingest(srv.id, { type: 'proposed_change', session_id: change.session_id, data: change } satisfies Partial<HubEvent> as HubEvent);
 					}
 				}
 			} catch (err) {

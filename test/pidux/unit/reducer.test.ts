@@ -1,7 +1,7 @@
 /**
  * Mission Control reducer: the hub stream folded into the strip's view model.
  * Run: node --experimental-strip-types --test \
- *   pidux-ide/src/vs/workbench/contrib/pidux/missionControl/reducer.test.ts
+ *   pidux-ide/src/vs/workbench/contrib/pidux/browser/missionControl/reducer.test.ts
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -21,8 +21,8 @@ import {
 	serverBadge,
 	sessionKey,
 	upsertServer,
-} from "../../../src/vs/workbench/contrib/pidux/missionControl/reducer.js";
-import type { HubEvent, MessageEntry, ProposedChange, SessionRow } from "../../../src/vs/workbench/contrib/pidux/protocol.js";
+} from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/reducer.js";
+import type { HubEvent, MessageEntry, ProposedChange, SessionRow } from "../../../src/vs/workbench/contrib/pidux/browser/protocol.js";
 
 const S = "srv";
 const T0 = 1_000_000;

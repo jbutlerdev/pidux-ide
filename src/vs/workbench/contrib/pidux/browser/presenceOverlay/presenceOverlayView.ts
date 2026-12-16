@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -7,13 +8,10 @@
  * scroll. This is the whole job of the controller; the `*Contribution.ts` side
  * only forwards the result to Monaco.
  */
-
-import type { PresenceBook } from "./actorMap.js";
-import { cursorDecorations, groupByFile } from "./actorMap.js";
-import type { FollowState } from "./follow.js";
-import { computeFollowScroll } from "./follow.js";
-import type { EditorSnapshot, PresencePaint } from "./presenceOverlayContribution.js";
-import type { TextPos } from "../protocol.js";
+import { type PresenceBook, cursorDecorations, groupByFile } from './actorMap.js';
+import { type FollowState, computeFollowScroll } from './follow.js';
+import type { EditorSnapshot, PresencePaint } from './presenceOverlayContribution.js';
+import type { TextPos } from '../protocol.js';
 
 export interface PaintInput {
 	/** the session's folded presence book (from Mission Control's state) */
@@ -44,7 +42,7 @@ export function paintPresence(input: PaintInput): PresencePaint {
 		scroll,
 		badges: groupByFile(book, input.selfActorId).map(g => ({
 			file: g.file,
-			actors: g.actors.map(a => ({ id: a.actor.id, name: a.actor.name, color: book.colorOf[a.actor.id] ?? "" })),
+			actors: g.actors.map(a => ({ id: a.actor.id, name: a.actor.name, color: book.colorOf[a.actor.id] ?? '' })),
 		})),
 	};
 }

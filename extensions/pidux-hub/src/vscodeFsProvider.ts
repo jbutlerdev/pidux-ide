@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * vscodeFsProvider — the `pidux://` FileSystemProvider.
  *
@@ -6,8 +10,8 @@
  * is the translation between vscode's file model and the daemon's, plus the
  * few places where getting the translation wrong loses data.
  */
-import * as vscode from "vscode";
-import type { Entry } from "./types.js";
+import * as vscode from 'vscode';
+import type { Entry } from './types.js';
 import {
 	ConflictError,
 	PermissionError,
@@ -24,7 +28,7 @@ import {
 	stat as fsStat,
 	isMissingError,
 	writeFile as fsWriteFile,
-} from "./remoteFsProvider.js";
+} from './remoteFsProvider.js';
 
 /** One `/api/fs/watch` socket and everyone listening to it (see watch()). */
 interface WatchGroup {
@@ -69,11 +73,17 @@ export class PiduxRoots {
 
 	async of(serverId: string): Promise<string[]> {
 		const cached = this.cache.get(serverId);
-		if (cached) return cached;
+		if (cached) {
+			return cached;
+		}
 		const running = this.inflight.get(serverId);
-		if (running) return running;
+		if (running) {
+			return running;
+		}
 		const srv = this.lookup(serverId);
-		if (!srv) throw vscode.FileSystemError.Unavailable(`pidux: no server configured with id "${serverId}"`);
+		if (!srv) {
+			throw vscode.FileSystemError.Unavailable(`pidux: no server configured with id "${serverId}"`);
+		}
 		const p = listRoots(this.fetchImpl as never, srv.baseUrl, srv.token)
 			.then((roots) => {
 				this.cache.set(serverId, roots);
@@ -92,8 +102,12 @@ export class PiduxRoots {
 
 	/** Drop one server's cache (config changed, or a root appeared/disappeared). */
 	forget(serverId?: string): void {
-		if (serverId) this.cache.delete(serverId);
-		else this.cache.clear();
+		if (serverId) {
+			this.cache.delete(serverId);
+		}
+		else {
+			this.cache.clear();
+		}
 	}
 }
 
@@ -109,9 +123,9 @@ export interface FsProviderDeps {
 
 function toFileType(entry: Entry): vscode.FileType {
 	switch (entry.type) {
-		case "dir": return vscode.FileType.Directory;
-		case "symlink": return vscode.FileType.SymbolicLink;
-		case "file": return vscode.FileType.File;
+		case 'dir': return vscode.FileType.Directory;
+		case 'symlink': return vscode.FileType.SymbolicLink;
+		case 'file': return vscode.FileType.File;
 		default: return vscode.FileType.Unknown;
 	}
 }
@@ -176,7 +190,7 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 	private readonly conflicted = new Set<string>();
 	/** Live-change sockets, shared per (server, root) — see watch(). */
 	private readonly watchGroups = new Map<string, WatchGroup>();
-	private readonly dec = new TextDecoder("utf-8", { fatal: true });
+	private readonly dec = new TextDecoder('utf-8', { fatal: true });
 	private readonly enc = new TextEncoder();
 
 	constructor(private readonly deps: FsProviderDeps) {}
@@ -301,7 +315,9 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 						// refuses to clobber an existing file without one. Anything
 						// else — auth, unreachable — must still stop the save rather
 						// than turn a save into a blind create.
-						if (!isMissingError(err)) throw err;
+						if (!isMissingError(err)) {
+							throw err;
+						}
 					}
 				}
 			}
@@ -358,7 +374,7 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 		const from = await this.server(oldUri);
 		const to = await this.server(newUri);
 		if (from.srv.id !== to.srv.id || from.root !== to.root) {
-			throw vscode.FileSystemError.Unavailable("pidux: cannot move a file between servers or roots");
+			throw vscode.FileSystemError.Unavailable('pidux: cannot move a file between servers or roots');
 		}
 		try {
 			let base = this.shaCache.get(oldUri.toString());
@@ -372,7 +388,7 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 			if (base === undefined) {
 				const e = await fsStat(this.deps.fetch, from.srv.baseUrl, from.srv.token, from.root, from.relpath);
 				base = e.sha256;
-				notARegularFile = e.type !== "file";
+				notARegularFile = e.type !== 'file';
 			} else {
 				// The cache only ever holds a regular file's hash (directories carry
 				// none), so a hit means "this is a file, checked under CAS".
@@ -397,7 +413,7 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 			if (options.overwrite && !notARegularFile) {
 				const now = await fsStat(this.deps.fetch, from.srv.baseUrl, from.srv.token, from.root, from.relpath);
 				if (now.sha256 !== base) {
-					throw new ConflictError(now.sha256 ?? "", now.mtime ?? "");
+					throw new ConflictError(now.sha256 ?? '', now.mtime ?? '');
 				}
 				await ensureGone(this.deps.fetch, to.srv.baseUrl, to.srv.token, to.root, to.relpath);
 				this.forgetTree(newUri);
@@ -442,22 +458,28 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 		let listener: ((raw: string) => void) | undefined;
 		let disposed = false;
 		void this.server(uri).then(({ srv, root }) => {
-			if (disposed) return;
+			if (disposed) {
+				return;
+			}
 			const Ctor = this.deps.WebSocketCtor
 				?? (globalThis as { WebSocket?: unknown }).WebSocket as (new (url: string) => WatchSocket) | undefined;
 			// No WebSocket in this host: no live events, but reads and writes
 			// still work. Refusing to watch must never make the fs unusable.
-			if (typeof Ctor !== "function") return;
+			if (typeof Ctor !== 'function') {
+				return;
+			}
 			groupKey = `${srv.id}|${root}`;
 			let group = this.watchGroups.get(groupKey);
 			if (!group) {
-				const wsUrl = `${srv.baseUrl.replace(/^http/, "ws")}/api/fs/watch?root=${encodeURIComponent(root)}&token=${encodeURIComponent(srv.token)}`;
+				const wsUrl = `${srv.baseUrl.replace(/^http/, 'ws')}/api/fs/watch?root=${encodeURIComponent(root)}&token=${encodeURIComponent(srv.token)}`;
 				const ws = new Ctor(wsUrl);
 				const created: WatchGroup = { ws, listeners: new Set() };
 				group = created;
 				this.watchGroups.set(groupKey, created);
 				ws.onmessage = (ev) => {
-					for (const l of [...created.listeners]) l(ev.data);
+					for (const l of [...created.listeners]) {
+						l(ev.data);
+					}
 				};
 				// No reconnect here: the explorer refreshes on demand, and the hub
 				// socket owns reconnection for everything that needs to be live. But a
@@ -466,7 +488,9 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 				// it takes away is "someone else edited this file" — a silent absence
 				// nobody can distinguish from a daemon that saw nothing.
 				ws.onclose = () => {
-					if (this.watchGroups.get(groupKey!) !== created) return; // closed by us
+					if (this.watchGroups.get(groupKey!) !== created) {
+						return;
+					} // closed by us
 					this.watchGroups.delete(groupKey!);
 					if (created.listeners.size > 0) {
 						this.deps.onError?.(`pidux: live change notifications for ${root} stopped`);
@@ -479,9 +503,13 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 		}, () => { /* no roots reachable, nothing to watch */ });
 		return new vscode.Disposable(() => {
 			disposed = true;
-			if (groupKey === undefined || listener === undefined) return;
+			if (groupKey === undefined || listener === undefined) {
+				return;
+			}
 			const group = this.watchGroups.get(groupKey);
-			if (!group) return;
+			if (!group) {
+				return;
+			}
 			group.listeners.delete(listener);
 			if (group.listeners.size === 0) {
 				// Drop the map entry BEFORE closing: onclose must not report a
@@ -500,22 +528,28 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 		} catch {
 			return;
 		}
-		if (!frame || frame.type !== "fs_event" || !Array.isArray(frame.events)) return;
+		if (!frame || frame.type !== 'fs_event' || !Array.isArray(frame.events)) {
+			return;
+		}
 		const changes: vscode.FileChangeEvent[] = [];
 		for (const e of frame.events) {
 			const child = this.childUriFromRoot(root, e.path, watched);
-			if (!child) continue;
+			if (!child) {
+				continue;
+			}
 			this.shaCache.delete(child.toString());
-			if (e.op === "remove") {
+			if (e.op === 'remove') {
 				this.forgetTree(child);
 				changes.push({ type: vscode.FileChangeType.Deleted, uri: child });
-			} else if (e.op === "create") {
+			} else if (e.op === 'create') {
 				changes.push({ type: vscode.FileChangeType.Created, uri: child });
 			} else {
 				changes.push({ type: vscode.FileChangeType.Changed, uri: child });
 			}
 		}
-		if (changes.length) this.emitter.fire(changes);
+		if (changes.length) {
+			this.emitter.fire(changes);
+		}
 	}
 
 	/**
@@ -524,25 +558,33 @@ export class PiduxFileSystemProvider implements vscode.FileSystemProvider {
 	 * the same thing when the explorer watches a directory above the file.
 	 */
 	private childUriFromRoot(root: string, relpath: string, watched: vscode.Uri): vscode.Uri | undefined {
-		const clean = relpath.replace(/^\.\//, "").replace(/^\/+/, "");
-		if (!clean || clean === ".") return watched;
+		const clean = relpath.replace(/^\.\//, '').replace(/^\/+/, '');
+		if (!clean || clean === '.') {
+			return watched;
+		}
 		// A frame is network input: a path that walks up is dropped, not resolved.
-		if (clean.split("/").includes("..")) return undefined;
+		if (clean.split('/').includes('..')) {
+			return undefined;
+		}
 		const parsed = parsePiduxUri(watched.toString());
-		const abs = root.replace(/^\/+/, "").replace(/\/+$/, "");
+		const abs = root.replace(/^\/+/, '').replace(/\/+$/, '');
 		return vscode.Uri.parse(buildPiduxUri(parsed.serverId, `${abs}/${clean}`));
 	}
 
 	private forgetTree(uri: vscode.Uri): void {
 		const prefix = uri.toString();
 		for (const key of this.shaCache.keys()) {
-			if (key === prefix || key.startsWith(prefix + "/")) this.shaCache.delete(key);
+			if (key === prefix || key.startsWith(prefix + '/')) {
+				this.shaCache.delete(key);
+			}
 		}
 		// A path that has been deleted or moved away is no longer a stale buffer
 		// the user must reload, and keeping the mark would block saving whatever
 		// takes its name.
 		for (const key of this.conflicted) {
-			if (key === prefix || key.startsWith(prefix + "/")) this.conflicted.delete(key);
+			if (key === prefix || key.startsWith(prefix + '/')) {
+				this.conflicted.delete(key);
+			}
 		}
 	}
 

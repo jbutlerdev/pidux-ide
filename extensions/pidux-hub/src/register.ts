@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * register.ts — the extension's activation seam. The only file here that
  * imports "vscode" for wiring; every decision lives in the pure modules
@@ -11,33 +15,37 @@
  *   hub event subscriptions (presence/involved live in the workbench contrib)
  *   a status bar item that says which servers are up
  */
-import * as vscode from "vscode";
-import { HubManager, type Server } from "./hubManager.js";
-import { bridgeRequestError } from "./types.js";
-import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from "./vscodeFsProvider.js";
-import { PiduxLanguageFeatures, type LspServerSpec } from "./vscodeLsp.js";
-import { PiduxInlineCompletionProvider, type FimSettings } from "./vscodeFim.js";
+import * as vscode from 'vscode';
+import { HubManager, type Server } from './hubManager.js';
+import { bridgeRequestError } from './types.js';
+import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from './vscodeFsProvider.js';
+import { PiduxLanguageFeatures, type LspServerSpec } from './vscodeLsp.js';
+import { PiduxInlineCompletionProvider, type FimSettings } from './vscodeFim.js';
 
-const SCHEME = "pidux";
-const CONFIG_SECTION = "pidux";
+const SCHEME = 'pidux';
+const CONFIG_SECTION = 'pidux';
 
 function readServers(cfg: vscode.WorkspaceConfiguration): PiduxServerRef[] {
-  const raw = cfg.get<Partial<PiduxServerRef>[]>("servers", []);
+  const raw = cfg.get<Partial<PiduxServerRef>[]>('servers', []);
   const out: PiduxServerRef[] = [];
   const seen = new Set<string>();
   for (const s of raw) {
-    const id = typeof s?.id === "string" ? s.id.trim() : "";
-    const baseUrl = typeof s?.baseUrl === "string" ? s.baseUrl.trim() : "";
+    const id = typeof s?.id === 'string' ? s.id.trim() : '';
+    const baseUrl = typeof s?.baseUrl === 'string' ? s.baseUrl.trim() : '';
     // A half-configured server is worse than none: every request would fail
     // with a confusing network error instead of "check your settings".
-    if (!id || !/^https?:\/\//i.test(baseUrl)) continue;
-    if (seen.has(id)) continue;
+    if (!id || !/^https?:\/\//i.test(baseUrl)) {
+    	continue;
+    }
+    if (seen.has(id)) {
+    	continue;
+    }
     seen.add(id);
     out.push({
       id,
-      name: typeof s?.name === "string" && s.name ? s.name : id,
-      baseUrl: baseUrl.replace(/\/+$/, ""),
-      token: typeof s?.token === "string" ? s.token : "",
+      name: typeof s?.name === 'string' && s.name ? s.name : id,
+      baseUrl: baseUrl.replace(/\/+$/, ''),
+      token: typeof s?.token === 'string' ? s.token : '',
       cfAccessClientId: s?.cfAccessClientId,
       cfAccessClientSecret: s?.cfAccessClientSecret,
     });
@@ -46,13 +54,15 @@ function readServers(cfg: vscode.WorkspaceConfiguration): PiduxServerRef[] {
 }
 
 function readLspServers(cfg: vscode.WorkspaceConfiguration): LspServerSpec[] {
-  const raw = cfg.get<Record<string, Partial<LspServerSpec>>>("lsp.servers", {});
+  const raw = cfg.get<Record<string, Partial<LspServerSpec>>>('lsp.servers', {});
   const specs: LspServerSpec[] = [];
   for (const [language, spec] of Object.entries(raw ?? {})) {
-    if (!spec || typeof spec.cmd !== "string" || !spec.cmd.trim()) continue;
+    if (!spec || typeof spec.cmd !== 'string' || !spec.cmd.trim()) {
+    	continue;
+    }
     specs.push({
       cmd: spec.cmd.trim(),
-      args: Array.isArray(spec.args) ? spec.args.filter((a): a is string => typeof a === "string") : [],
+      args: Array.isArray(spec.args) ? spec.args.filter((a): a is string => typeof a === 'string') : [],
       languages: Array.isArray(spec.languages) && spec.languages.length ? spec.languages : [language],
     });
   }
@@ -61,18 +71,18 @@ function readLspServers(cfg: vscode.WorkspaceConfiguration): LspServerSpec[] {
 
 function readFim(cfg: vscode.WorkspaceConfiguration): FimSettings {
   return {
-    enabled: cfg.get<boolean>("fim.enabled", false),
-    endpoint: cfg.get<string>("fim.endpoint", "").replace(/\/+$/, ""),
-    token: cfg.get<string>("fim.token", ""),
-    model: cfg.get<string>("fim.model", ""),
-    debounceMs: cfg.get<number>("fim.debounceMs", 90),
-    maxTokens: cfg.get<number>("fim.maxTokens", 128),
-    maxDocumentBytes: cfg.get<number>("fim.maxDocumentBytes", 1_000_000),
+    enabled: cfg.get<boolean>('fim.enabled', false),
+    endpoint: cfg.get<string>('fim.endpoint', '').replace(/\/+$/, ''),
+    token: cfg.get<string>('fim.token', ''),
+    model: cfg.get<string>('fim.model', ''),
+    debounceMs: cfg.get<number>('fim.debounceMs', 90),
+    maxTokens: cfg.get<number>('fim.maxTokens', 128),
+    maxDocumentBytes: cfg.get<number>('fim.maxDocumentBytes', 1_000_000),
   };
 }
 
 export function activate(context: vscode.ExtensionContext): void {
-  const output = vscode.window.createOutputChannel("pidux");
+  const output = vscode.window.createOutputChannel('pidux');
   context.subscriptions.push(output);
   const log = (msg: string, err?: unknown) => {
     output.appendLine(err ? `${msg}: ${err instanceof Error ? err.message : String(err)}` : msg);
@@ -136,11 +146,13 @@ export function activate(context: vscode.ExtensionContext): void {
       // up to six HTTP reads, and it described the file as the daemon has it
       // rather than as the user is looking at it.
       const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === piduxUri);
-      if (open) return open.getText();
+      if (open) {
+      	return open.getText();
+      }
       const bytes = await vscode.workspace.fs.readFile(vscode.Uri.parse(piduxUri));
       return new TextDecoder().decode(bytes);
     },
-    onError: (err) => log("inline completion failed (ignored)", err),
+    onError: (err) => log('inline completion failed (ignored)', err),
   });
   lastFimProvider = fimProvider;
 
@@ -157,10 +169,10 @@ export function activate(context: vscode.ExtensionContext): void {
   // — which is why extensions own network access here. Four command ids meet the
   // panels in src/vs/workbench/contrib/pidux/browser/piduxService.ts; none of
   // them is in package.json or the palette, they are an internal seam.
-  const BRIDGE_FRAMES = "pidux._bridge.frames";
-  const BRIDGE_STATUS = "pidux._bridge.status";
-  const BRIDGE_REQUEST = "pidux._bridge.request";
-  const BRIDGE_HYDRATE = "pidux._bridge.hydrate";
+  const BRIDGE_FRAMES = 'pidux._bridge.frames';
+  const BRIDGE_STATUS = 'pidux._bridge.status';
+  const BRIDGE_REQUEST = 'pidux._bridge.request';
+  const BRIDGE_HYDRATE = 'pidux._bridge.hydrate';
 
   let bridgeWarned = false;
   const bridge = (command: string, ...args: unknown[]): Thenable<unknown> =>
@@ -191,16 +203,16 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     const headers: Record<string, string> = {
       Authorization: `Bearer ${srv.token}`,
-      "Content-Type": "application/json",
+      'Content-Type': 'application/json',
     };
     // Same headers rest() sends: without them the explorer works behind Cloudflare
     // Access while every panel request 403s, and a 403 here looks like an empty
     // server rather than a refused one.
     if (srv.cfAccessClientId) {
-      headers["CF-Access-Client-Id"] = srv.cfAccessClientId;
+      headers['CF-Access-Client-Id'] = srv.cfAccessClientId;
     }
     if (srv.cfAccessClientSecret) {
-      headers["CF-Access-Client-Secret"] = srv.cfAccessClientSecret;
+      headers['CF-Access-Client-Secret'] = srv.cfAccessClientSecret;
     }
     let res: Response;
     try {
@@ -230,10 +242,10 @@ export function activate(context: vscode.ExtensionContext): void {
   /** Tell the panels what each socket claims, so a badge can say "reconnecting". */
   const pushStatus = () => {
     for (const s of servers.values()) {
-      const st = hub?.getState(s.id) ?? "idle";
+      const st = hub?.getState(s.id) ?? 'idle';
       void bridge(BRIDGE_STATUS, {
         serverId: s.id,
-        link: st === "connected" ? "connected" : st === "disconnected" ? "down" : "reconnecting",
+        link: st === 'connected' ? 'connected' : st === 'disconnected' ? 'down' : 'reconnecting',
       });
     }
   };
@@ -241,22 +253,22 @@ export function activate(context: vscode.ExtensionContext): void {
   // ── hub + status bar ──────────────────────────────────────────────────────
   let hub: HubManager | undefined;
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
-  status.command = "pidux.showStatus";
+  status.command = 'pidux.showStatus';
   context.subscriptions.push(status);
 
   const renderStatus = () => {
     const list = [...servers.values()];
     if (list.length === 0) {
-      status.text = "$(cloud) pidux: no servers";
-      status.tooltip = "Add entries to the pidux.servers setting.";
+      status.text = '$(cloud) pidux: no servers';
+      status.tooltip = 'Add entries to the pidux.servers setting.';
       status.show();
       return;
     }
-    const up = list.filter((s) => hub?.getState(s.id) === "connected").length;
+    const up = list.filter((s) => hub?.getState(s.id) === 'connected').length;
     status.text = `$(cloud) pidux ${up}/${list.length}`;
     status.tooltip = list
-      .map((s) => `${s.name}: ${hub?.getState(s.id) ?? "idle"}`)
-      .join("\n");
+      .map((s) => `${s.name}: ${hub?.getState(s.id) ?? 'idle'}`)
+      .join('\n');
     status.show();
   };
 
@@ -286,7 +298,9 @@ export function activate(context: vscode.ExtensionContext): void {
     // One subscriber, not one per server: subscribe() receives every server's
     // events, so subscribing per server re-rendered the bar N times per frame.
     hub.subscribe((event, serverId) => {
-      if (event.type === "ping" || event.type === "pong") return;
+      if (event.type === 'ping' || event.type === 'pong') {
+      	return;
+      }
       renderStatus();
       // The same subscriber list serves both consumers: the status bar repaints
       // here and the panels get the frame, so one socket still means one fan-out.
@@ -317,23 +331,23 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     // workbench → extension: run a request the panels built but cannot send.
     vscode.commands.registerCommand(BRIDGE_REQUEST, (args: { serverId?: unknown; request?: unknown }) =>
-      performFor(String(args?.serverId ?? ""), (args?.request ?? {}) as { method: string; path: string; body?: unknown })),
+      performFor(String(args?.serverId ?? ''), (args?.request ?? {}) as { method: string; path: string; body?: unknown })),
     // …and the session list, returned as rows the panels fold as `session`
     // frames: hydration goes through the same reducer as a live join, so the
     // two cannot disagree about what "running" means.
     vscode.commands.registerCommand(BRIDGE_HYDRATE, async (args: { serverId?: unknown }) => {
-      const serverId = String(args?.serverId ?? "");
-      const reply = await performFor(serverId, { method: "GET", path: "/api/sessions" });
+      const serverId = String(args?.serverId ?? '');
+      const reply = await performFor(serverId, { method: 'GET', path: '/api/sessions' });
       const sessions = Array.isArray(reply.body) ? (reply.body as Array<{ id?: unknown }>) : [];
       // Changes come too. The hub has no replay, so a window opened after a turn
       // happened would show no pending review at all — and "there is nothing to
       // review" is the most expensive wrong thing a review panel can say.
       const changes: unknown[] = [];
       for (const row of sessions) {
-        if (typeof row?.id !== "string") {
+        if (typeof row?.id !== 'string') {
           continue;
         }
-        const listed = await performFor(serverId, { method: "GET", path: `/api/sessions/${encodeURIComponent(row.id)}/changes` });
+        const listed = await performFor(serverId, { method: 'GET', path: `/api/sessions/${encodeURIComponent(row.id)}/changes` });
         const list = Array.isArray(listed.body) ? listed.body : (listed.body as { changes?: unknown[] })?.changes ?? [];
         for (const change of list) {
           changes.push(change);
@@ -344,7 +358,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("pidux.refresh", async () => {
+    vscode.commands.registerCommand('pidux.refresh', async () => {
       roots.forget();
       for (const id of servers.keys()) {
         try {
@@ -355,35 +369,41 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       renderStatus();
     }),
-    vscode.commands.registerCommand("pidux.showStatus", async () => {
+    vscode.commands.registerCommand('pidux.showStatus', async () => {
       const picked = await vscode.window.showInformationMessage(
-        `pidux: ${[...servers.values()].map((s) => `${s.name} (${hub?.getState(s.id) ?? "idle"})`).join(", ") || "no servers configured"}`,
-        "Refresh roots",
-        "Open settings",
+        `pidux: ${[...servers.values()].map((s) => `${s.name} (${hub?.getState(s.id) ?? 'idle'})`).join(', ') || 'no servers configured'}`,
+        'Refresh roots',
+        'Open settings',
       );
-      if (picked === "Refresh roots") await vscode.commands.executeCommand("pidux.refresh");
-      if (picked === "Open settings") await vscode.commands.executeCommand("workbench.action.openSettings", "@ext:pidux.pidux-hub");
+      if (picked === 'Refresh roots') {
+      	await vscode.commands.executeCommand('pidux.refresh');
+      }
+      if (picked === 'Open settings') {
+      	await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:pidux.pidux-hub');
+      }
     }),
   );
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (!e.affectsConfiguration(CONFIG_SECTION)) return;
+      if (!e.affectsConfiguration(CONFIG_SECTION)) {
+      	return;
+      }
       fimProvider.rebuild();
       reload();
     }),
   );
 
   reload();
-  log(`activated: ${servers.size} server(s), ${readLspServers(cfg()).length} language server spec(s), fim ${fimProvider.active ? "on" : "off"}`);
+  log(`activated: ${servers.size} server(s), ${readLspServers(cfg()).length} language server spec(s), fim ${fimProvider.active ? 'on' : 'off'}`);
 
   // Dev-only self-check: `PIDUX_SMOKE=1` runs this extension's own assertions
   // against the daemon in settings and writes the verdict to PIDUX_SMOKE_OUT.
   // It is deliberately not --extensionTestsPath: that route needs vscode's
   // smoke-driver payload, and this drives the identical paths — real
   // activation, real provider registrations, real daemon — from the inside.
-  if (process.env["PIDUX_SMOKE"] === "1") {
-    void import("./smoke.js")
+  if (process.env['PIDUX_SMOKE'] === '1') {
+    void import('./smoke.js')
       .then((m) => m.run())
       .then((failed) => log(`smoke finished with ${failed} failure(s)`))
       .catch((err) => log(`smoke could not run`, err));

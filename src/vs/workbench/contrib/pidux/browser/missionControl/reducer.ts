@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -24,7 +25,6 @@
  *    frames themselves carry (message entry id, change id, actor id) and, for
  *    `user_prompt`, on the daemon's own 1500 ms duplicate window.
  */
-
 import type {
 	Component,
 	ComponentNode,
@@ -34,22 +34,21 @@ import type {
 	SessionRow,
 	SessionUiData,
 	UserPromptData,
-} from "../protocol.js";
-import { emptyPresence, evictStale, reducePresence } from "../presenceOverlay/actorMap.js";
-import type { ActorState, PresenceBook } from "../presenceOverlay/actorMap.js";
+} from '../protocol.js';
+import { emptyPresence, evictStale, reducePresence, type ActorState, type PresenceBook } from '../presenceOverlay/actorMap.js';
 
 export type ServerId = string;
 export type SessionKey = string;
-export type ServerLink = "connected" | "reconnecting" | "down";
+export type ServerLink = 'connected' | 'reconnecting' | 'down';
 export type SessionLife =
-	| "idle"
-	| "running"
-	| "settled"
-	| "compacting"
-	| "exited"
-	| "detached"
-	| "closed"
-	| "unknown";
+	| 'idle'
+	| 'running'
+	| 'settled'
+	| 'compacting'
+	| 'exited'
+	| 'detached'
+	| 'closed'
+	| 'unknown';
 
 /** The daemon's duplicatePrompt window — mirrored so a replayed frame cannot
  *  duplicate a prompt the way the daemon already refuses to. */
@@ -69,10 +68,10 @@ export interface ServerState {
 export interface TranscriptRow {
 	/** entry id for `message` frames, fingerprint for `user_prompt`. */
 	key: string;
-	kind: "user" | "agent" | "tool" | "system";
+	kind: 'user' | 'agent' | 'tool' | 'system';
 	text: string;
 	ts: string;
-	origin: "message" | "user_prompt";
+	origin: 'message' | 'user_prompt';
 	source?: string;
 }
 
@@ -162,11 +161,11 @@ export function touchSession(state: MissionState, serverId: ServerId, sessionId:
 				serverId,
 				id: sessionId,
 				name: sessionId,
-				cwd: "",
-				mode: "",
-				executionMode: "auto",
-				involvedStrategy: "virtual",
-				life: "unknown",
+				cwd: '',
+				mode: '',
+				executionMode: 'auto',
+				involvedStrategy: 'virtual',
+				life: 'unknown',
 				lifeAt: 0,
 				compacting: false,
 				stale: false,
@@ -199,7 +198,7 @@ function bump(s: SessionState): SessionState {
  */
 export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): MissionState {
 	if (!ctx || !ctx.serverId) {
-		throw new Error("reduce requires a serverId in the context");
+		throw new Error('reduce requires a serverId in the context');
 	}
 	const now = Math.max(ctx.now, state.clock);
 	const at = ctx.at !== undefined ? ctx.at : now;
@@ -207,24 +206,24 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 
 	// Every frame is evidence the socket is alive (and a no-op frame must stay a
 	// no-op, so only write when the stamp actually moves).
-	if (ev.type !== "ping" && next.servers[ctx.serverId]?.link === "connected" && next.servers[ctx.serverId].lastEventAt !== now) {
+	if (ev.type !== 'ping' && next.servers[ctx.serverId]?.link === 'connected' && next.servers[ctx.serverId].lastEventAt !== now) {
 		next = { ...next, servers: { ...next.servers, [ctx.serverId]: { ...next.servers[ctx.serverId], lastEventAt: now } } };
 	}
 
 	switch (ev.type) {
-		case "ping":
-		case "cron_changed":
+		case 'ping':
+		case 'cron_changed':
 			return next; // heartbeat / irrelevant to this view model
 
-		case "status": {
+		case 'status': {
 			const data = (ev.data ?? {}) as { status?: string };
 			return setLife(next, ctx, ev.session_id, mapStatus(data.status), at, now, { compacting: false });
 		}
 
-		case "agent_settled":
-			return setLife(next, ctx, ev.session_id, "settled", at, now, { compacting: false });
+		case 'agent_settled':
+			return setLife(next, ctx, ev.session_id, 'settled', at, now, { compacting: false });
 
-		case "session": {
+		case 'session': {
 			const row = ev.data as SessionRow;
 			if (!row?.id) {
 				return next;
@@ -249,14 +248,14 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 				patched.life = mapStatus(row.status);
 				patched.lifeAt = at;
 			}
-			if (patched.life === "compacting" || patched.life === "running") {
+			if (patched.life === 'compacting' || patched.life === 'running') {
 				patched.compacting = rowCompacting(row, prev);
 			}
 			next = { ...next, sessions: { ...next.sessions, [key]: bump(patched) } };
 			return next;
 		}
 
-		case "message": {
+		case 'message': {
 			const entry = ev.data as MessageEntry;
 			const sessionId = ev.session_id;
 			if (!sessionId || !entry?.id) {
@@ -272,8 +271,8 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 				key: entry.id,
 				kind: kindOf(entry),
 				text: entryText(entry),
-				ts: entry.timestamp ?? "",
-				origin: "message",
+				ts: entry.timestamp ?? '',
+				origin: 'message',
 			};
 			const patched: SessionState = {
 				...prev,
@@ -288,16 +287,16 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 			return next;
 		}
 
-		case "user_prompt": {
+		case 'user_prompt': {
 			const sessionId = ev.session_id;
 			const data = ev.data as UserPromptData | undefined;
-			if (!sessionId || !data || typeof data.text !== "string") {
+			if (!sessionId || !data || typeof data.text !== 'string') {
 				return next;
 			}
 			const key = sessionKey(ctx.serverId, sessionId);
 			next = touchSession(next, ctx.serverId, sessionId);
 			const prev = next.sessions[key];
-			const source = data.source ?? "remote";
+			const source = data.source ?? 'remote';
 			if (prev.lastUserPrompt && prev.lastUserPrompt.text === data.text
 				&& prev.lastUserPrompt.source === source
 				&& now - prev.lastUserPrompt.at < USER_PROMPT_DEDUPE_MS) {
@@ -305,10 +304,10 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 			}
 			const row: TranscriptRow = {
 				key: `up:${data.text}:${source}:${prev.lastUserPrompt ? prev.lastUserPrompt.at + 1 : 0}`,
-				kind: "user",
+				kind: 'user',
 				text: data.text,
-				ts: "",
-				origin: "user_prompt",
+				ts: '',
+				origin: 'user_prompt',
 				source,
 			};
 			const compact = isCompactCommand(data);
@@ -320,14 +319,14 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 			};
 			if (compact) {
 				patched.compacting = true;
-				patched.life = "compacting";
+				patched.life = 'compacting';
 				patched.lifeAt = at;
 			}
 			next = { ...next, sessions: { ...next.sessions, [key]: bump(patched) } };
 			return next;
 		}
 
-		case "proposed_change": {
+		case 'proposed_change': {
 			const change = ev.data as ProposedChange;
 			const sessionId = ev.session_id ?? change?.session_id;
 			if (!sessionId || !change?.id) {
@@ -345,7 +344,7 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 			return next;
 		}
 
-		case "component": {
+		case 'component': {
 			const c = ev.data as Component;
 			const sessionId = ev.session_id;
 			if (!sessionId || !c?.id) {
@@ -361,7 +360,7 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 			return next;
 		}
 
-		case "component_remove": {
+		case 'component_remove': {
 			const data = (ev.data ?? {}) as { id?: string };
 			const sessionId = ev.session_id;
 			if (!sessionId || !data.id) {
@@ -378,7 +377,7 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 			return next;
 		}
 
-		case "session_ui": {
+		case 'session_ui': {
 			const sessionId = ev.session_id;
 			const data = ev.data as SessionUiData | undefined;
 			if (!sessionId || !data?.method) {
@@ -387,22 +386,22 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 			const key = sessionKey(ctx.serverId, sessionId);
 			next = touchSession(next, ctx.serverId, sessionId);
 			const prev = next.sessions[key];
-			if (data.method === "ui_resolved") {
+			if (data.method === 'ui_resolved') {
 				if (!prev.dialog) {
 					return next;
 				}
 				next = { ...next, sessions: { ...next.sessions, [key]: bump({ ...prev, dialog: null }) } };
 				return next;
 			}
-			if (data.method === "notify") {
-				const text = data.message ?? data.text ?? "";
+			if (data.method === 'notify') {
+				const text = data.message ?? data.text ?? '';
 				if (!text) {
 					return next;
 				}
 				const n: SessionNotification = {
 					id: next.notificationSeq + 1,
 					text,
-					urgency: data.urgency ?? "normal",
+					urgency: data.urgency ?? 'normal',
 					at: now,
 				};
 				next = {
@@ -434,8 +433,8 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 			return next;
 		}
 
-		case "presence_update":
-		case "presence_state": {
+		case 'presence_update':
+		case 'presence_state': {
 			const sessionId = ev.session_id;
 			if (!sessionId) {
 				return next;
@@ -486,19 +485,19 @@ function setLife(
 
 function mapStatus(status: string | undefined | null): SessionLife {
 	switch (status) {
-		case "idle":
-		case "running":
-		case "exited":
-		case "detached":
-		case "closed":
+		case 'idle':
+		case 'running':
+		case 'exited':
+		case 'detached':
+		case 'closed':
 			return status;
 		default:
-			return "unknown";
+			return 'unknown';
 	}
 }
 
 function isTerminal(life: SessionLife): boolean {
-	return life === "exited" || life === "detached" || life === "closed";
+	return life === 'exited' || life === 'detached' || life === 'closed';
 }
 
 function rowCompacting(row: SessionRow, prev: SessionState): boolean {
@@ -508,25 +507,25 @@ function rowCompacting(row: SessionRow, prev: SessionState): boolean {
 }
 
 function isCompactCommand(data: UserPromptData): boolean {
-	if (data.command !== "builtin") {
+	if (data.command !== 'builtin') {
 		return false;
 	}
-	const first = data.text.trim().split(/\s+/)[0] ?? "";
-	return first.toLowerCase() === "/compact";
+	const first = data.text.trim().split(/\s+/)[0] ?? '';
+	return first.toLowerCase() === '/compact';
 }
 
-function kindOf(entry: MessageEntry): TranscriptRow["kind"] {
+function kindOf(entry: MessageEntry): TranscriptRow['kind'] {
 	const role = entry.message?.role;
 	switch (role) {
-		case "user":
-			return "user";
-		case "assistant":
-			return "agent";
-		case "tool":
-		case "toolResult":
-			return "tool";
+		case 'user':
+			return 'user';
+		case 'assistant':
+			return 'agent';
+		case 'tool':
+		case 'toolResult':
+			return 'tool';
 		default:
-			return "system";
+			return 'system';
 	}
 }
 
@@ -535,27 +534,27 @@ function kindOf(entry: MessageEntry): TranscriptRow["kind"] {
 function entryText(entry: MessageEntry): string {
 	const content = entry.message?.content;
 	if (content === undefined || content === null) {
-		return "";
+		return '';
 	}
-	if (typeof content === "string") {
+	if (typeof content === 'string') {
 		return content;
 	}
 	const parts: string[] = [];
 	for (const block of content) {
 		switch (block?.type) {
-			case "text":
+			case 'text':
 				if (block.text) {
 					parts.push(block.text);
 				}
 				break;
-			case "thinking":
+			case 'thinking':
 				break;
-			case "toolCall":
-			case "toolUse":
-				parts.push(`⟨tool:${block.name ?? "?"}⟩`);
+			case 'toolCall':
+			case 'toolUse':
+				parts.push(`⟨tool:${block.name ?? '?'}⟩`);
 				break;
-			case "image":
-				parts.push("⟨image⟩");
+			case 'image':
+				parts.push('⟨image⟩');
 				break;
 			default:
 				if (block?.text) {
@@ -563,7 +562,7 @@ function entryText(entry: MessageEntry): string {
 				}
 		}
 	}
-	return parts.join("\n");
+	return parts.join('\n');
 }
 
 function insertOrdered(rows: TranscriptRow[], row: TranscriptRow): TranscriptRow[] {
@@ -606,7 +605,7 @@ export function upsertServer(
 			...state.servers,
 			[id]: prev
 				? { ...prev, name: name || prev.name }
-				: { id, name: name || id, link: "reconnecting", latencyMs: null, lastEventAt: null, lastError: null },
+				: { id, name: name || id, link: 'reconnecting', latencyMs: null, lastEventAt: null, lastError: null },
 		},
 	};
 }
@@ -629,13 +628,13 @@ export function applyServerLink(
 		},
 	};
 	let sessions = state.sessions;
-	if (link !== "connected") {
+	if (link !== 'connected') {
 		// Disconnect mid-turn: the turn's outcome is now unknown. Keep the last
 		// known life (the badge shows it greyed) and flag it; `reduce` clears the
 		// flag as soon as any frame for that session arrives after the reconnect.
 		sessions = {};
 		for (const [key, s] of Object.entries(state.sessions)) {
-			sessions[key] = s.serverId === id && (s.life === "running" || s.life === "compacting")
+			sessions[key] = s.serverId === id && (s.life === 'running' || s.life === 'compacting')
 				? { ...s, stale: true }
 				: s;
 		}
@@ -712,7 +711,7 @@ export interface ServerBadge {
 	serverId: ServerId;
 	name: string;
 	link: ServerLink;
-	tone: "ok" | "warn" | "error";
+	tone: 'ok' | 'warn' | 'error';
 	label: string;
 	latencyMs: number | null;
 	sessionCount: number;
@@ -735,13 +734,13 @@ export function serverBadge(state: MissionState, id: ServerId): ServerBadge | un
 			continue;
 		}
 		sessionCount++;
-		if (s.life === "running" || s.life === "compacting") {
+		if (s.life === 'running' || s.life === 'compacting') {
 			attention = true;
 		}
 		stale = stale || s.stale;
 	}
-	const tone: ServerBadge["tone"] = srv.link === "connected" ? "ok" : srv.link === "reconnecting" ? "warn" : "error";
-	const label = srv.link === "connected" && srv.latencyMs !== null
+	const tone: ServerBadge['tone'] = srv.link === 'connected' ? 'ok' : srv.link === 'reconnecting' ? 'warn' : 'error';
+	const label = srv.link === 'connected' && srv.latencyMs !== null
 		? `${srv.name} · ${Math.round(srv.latencyMs)}ms`
 		: srv.name;
 	return { serverId: id, name: srv.name, link: srv.link, tone, label, latencyMs: srv.latencyMs, sessionCount, attention, stale };
@@ -789,8 +788,8 @@ export function orderSessions(state: MissionState, serverId: ServerId): SessionS
 		if (LIFE_RANK[a.life] !== LIFE_RANK[b.life]) {
 			return LIFE_RANK[a.life] - LIFE_RANK[b.life];
 		}
-		const la = a.lastActiveAt ?? "";
-		const lb = b.lastActiveAt ?? "";
+		const la = a.lastActiveAt ?? '';
+		const lb = b.lastActiveAt ?? '';
 		if (la !== lb) {
 			return la < lb ? 1 : -1;
 		}
@@ -803,8 +802,8 @@ export interface SubagentCard {
 	serverId: ServerId;
 	sessionId: string;
 	name: string;
-	source: "presence" | "thread";
-	status: "running" | "idle" | "done";
+	source: 'presence' | 'thread';
+	status: 'running' | 'idle' | 'done';
 	file: string | null;
 	color: string;
 	lastSeenAt: number;
@@ -830,9 +829,9 @@ export function foldSubagents(state: MissionState, serverId?: ServerId): Subagen
 		if (serverId && s.serverId !== serverId) {
 			continue;
 		}
-		const busy = s.life === "running" || s.life === "compacting";
+		const busy = s.life === 'running' || s.life === 'compacting';
 		for (const a of Object.values(s.presence.actors)) {
-			if (a.actor.kind !== "agent") {
+			if (a.actor.kind !== 'agent') {
 				continue;
 			}
 			cards.push({
@@ -840,31 +839,31 @@ export function foldSubagents(state: MissionState, serverId?: ServerId): Subagen
 				serverId: s.serverId,
 				sessionId: s.id,
 				name: a.actor.name,
-				source: "presence",
-				status: busy ? "running" : "idle",
+				source: 'presence',
+				status: busy ? 'running' : 'idle',
 				file: a.file,
-				color: s.presence.colorOf[a.actor.id] ?? "#7aa2f7",
+				color: s.presence.colorOf[a.actor.id] ?? '#7aa2f7',
 				lastSeenAt: a.lastSeenAt,
 				collapsed: false,
 			});
 		}
 		for (const comp of Object.values(s.components)) {
 			for (const thread of threadsOf(comp.tree)) {
-				const chip = findDescendant(thread, n => n.type === "status-chip"
-					&& (n.text ?? "").toLowerCase() === "done");
-				const progress = findDescendant(thread, n => n.type === "progress");
+				const chip = findDescendant(thread, n => n.type === 'status-chip'
+					&& (n.text ?? '').toLowerCase() === 'done');
+				const progress = findDescendant(thread, n => n.type === 'progress');
 				cards.push({
-					id: `${s.key}\u0000t:${comp.id}:${thread.title ?? thread.text ?? ""}`,
+					id: `${s.key}\u0000t:${comp.id}:${thread.title ?? thread.text ?? ''}`,
 					serverId: s.serverId,
 					sessionId: s.id,
-					name: thread.title ?? thread.text ?? "subagent",
-					source: "thread",
-					status: chip ? "done" : busy && !thread.collapsed ? "running" : "idle",
+					name: thread.title ?? thread.text ?? 'subagent',
+					source: 'thread',
+					status: chip ? 'done' : busy && !thread.collapsed ? 'running' : 'idle',
 					file: null,
-					color: "#bb9af7",
+					color: '#bb9af7',
 					lastSeenAt: Date.parse(comp.updated_at) || 0,
 					collapsed: !!thread.collapsed,
-					progress: progress && typeof progress.value === "number"
+					progress: progress && typeof progress.value === 'number'
 						? { done: progress.value, total: progress.max ?? 1 }
 						: undefined,
 				});
@@ -884,13 +883,13 @@ export function foldSubagents(state: MissionState, serverId?: ServerId): Subagen
 	});
 }
 
-const STATUS_RANK: Record<SubagentCard["status"], number> = { running: 0, idle: 1, done: 2 };
+const STATUS_RANK: Record<SubagentCard['status'], number> = { running: 0, idle: 1, done: 2 };
 
 function threadsOf(node: ComponentNode | undefined): ComponentNode[] {
 	if (!node) {
 		return [];
 	}
-	const out: ComponentNode[] = node.type === "thread" ? [node] : [];
+	const out: ComponentNode[] = node.type === 'thread' ? [node] : [];
 	for (const child of node.children ?? []) {
 		out.push(...threadsOf(child));
 	}

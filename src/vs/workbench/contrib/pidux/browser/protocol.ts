@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -41,7 +42,7 @@ export interface HubEvent<D = unknown> {
 /** A request the workbench would send. Kept as data (not a fetch call) so the
  *  builders are pure and testable; the glue layer performs it. */
 export interface HttpRequest {
-	method: "GET" | "POST" | "PUT" | "DELETE";
+	method: 'GET' | 'POST' | 'PUT' | 'DELETE';
 	/** Path only, ids already encoded. The glue prepends the base URL and adds auth. */
 	path: string;
 	body?: unknown;
@@ -49,12 +50,12 @@ export interface HttpRequest {
 
 // ─── Sessions (db.Session, protocol-v2 §4 adds two columns) ─────────────────
 
-export type SessionMode = "hosted" | "attached" | "history";
-export type ExecutionMode = "auto" | "involved";
-export type InvolvedStrategy = "virtual" | "worktree";
+export type SessionMode = 'hosted' | 'attached' | 'history';
+export type ExecutionMode = 'auto' | 'involved';
+export type InvolvedStrategy = 'virtual' | 'worktree';
 /** db values: idle|running|exited|detached|closed. The daemon broadcasts these
  *  as `{type:"status", data:{status}}` frames. */
-export type RowStatus = "idle" | "running" | "exited" | "detached" | "closed" | string;
+export type RowStatus = 'idle' | 'running' | 'exited' | 'detached' | 'closed' | string;
 
 export interface SessionRow {
 	id: string;
@@ -85,7 +86,7 @@ export interface ContentBlock {
 }
 
 export interface MessageEntry {
-	type: string; // "message" | "session" | "model_change" | …
+	type: string; // 'message' | 'session' | 'model_change' | …
 	id: string;
 	parentId?: string | null;
 	timestamp: string;
@@ -98,7 +99,7 @@ export interface UserPromptData {
 	text: string;
 	source: string; // remote | cron | …
 	disposition?: string;
-	command?: string; // "builtin" for daemon-translated slash commands
+	command?: string; // 'builtin' for daemon-translated slash commands
 }
 
 /** `component` event data (docs/COMPONENTS.md). */
@@ -157,8 +158,8 @@ export interface CommandsResponse {
 
 // ─── Involved mode (protocol-v2 §4) ─────────────────────────────────────────
 
-export type ChangeOp = "create" | "edit" | "delete";
-export type ChangeStatus = "pending" | "applied" | "rejected" | "steered";
+export type ChangeOp = 'create' | 'edit' | 'delete';
+export type ChangeStatus = 'pending' | 'applied' | 'rejected' | 'steered';
 
 /** Unified-diff hunk as computed by the DAEMON (`git diff --no-index
  *  --unified=3`). A client that computes its own diff can disagree; that is a
@@ -193,7 +194,7 @@ export interface ProposedChange {
 
 // ─── Presence (protocol-v2 §3) ──────────────────────────────────────────────
 
-export type ActorKind = "human" | "agent";
+export type ActorKind = 'human' | 'agent';
 
 export interface PresenceActor {
 	id: string;

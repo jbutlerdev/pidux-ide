@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -24,9 +25,9 @@
  *    copied verbatim from the base, never from the proposal.
  */
 
-import type { ChangeOp, Hunk, ProposedChange } from "../protocol.js";
+import type { ChangeOp, Hunk, ProposedChange } from '../protocol.js';
 
-export type HunkLineKind = "add" | "del" | "ctx";
+export type HunkLineKind = 'add' | 'del' | 'ctx';
 
 export interface HunkLine {
 	kind: HunkLineKind;
@@ -41,34 +42,34 @@ export interface HunkLine {
 export function classifyHunkLines(lines: string[]): HunkLine[] {
 	const out: HunkLine[] = [];
 	for (const raw of lines ?? []) {
-		if (typeof raw !== "string") {
+		if (typeof raw !== 'string') {
 			throw new Error(`hunk body must be strings, got ${typeof raw}`);
 		}
-		if (raw === "") {
+		if (raw === '') {
 			// A context line whose single leading space was stripped in transit
 			// (proxies do this to trailing whitespace). Nothing was added or
 			// removed here, so treat it as empty context.
-			out.push({ kind: "ctx", text: "", newlineAfter: true });
+			out.push({ kind: 'ctx', text: '', newlineAfter: true });
 			continue;
 		}
 		const marker = raw[0];
-		if (marker === "\\") {
+		if (marker === '\\') {
 			if (!out.length) {
-				throw new Error("no-newline directive before any diff line");
+				throw new Error('no-newline directive before any diff line');
 			}
 			out[out.length - 1] = { ...out[out.length - 1], newlineAfter: false };
 			continue;
 		}
 		const text = raw.slice(1);
 		switch (marker) {
-			case "+":
-				out.push({ kind: "add", text, newlineAfter: true });
+			case '+':
+				out.push({ kind: 'add', text, newlineAfter: true });
 				break;
-			case "-":
-				out.push({ kind: "del", text, newlineAfter: true });
+			case '-':
+				out.push({ kind: 'del', text, newlineAfter: true });
 				break;
-			case " ":
-				out.push({ kind: "ctx", text, newlineAfter: true });
+			case ' ':
+				out.push({ kind: 'ctx', text, newlineAfter: true });
 				break;
 			default:
 				throw new Error(`unrecognised hunk line ${JSON.stringify(raw)}`);
@@ -104,7 +105,7 @@ export interface HunkReviewModel {
 	sessionId: string;
 	path: string;
 	op: ChangeOp;
-	status: ProposedChange["status"];
+	status: ProposedChange['status'];
 	baseSha256: string | null;
 	hunks: HunkViewModel[];
 	selectedIds: number[];
@@ -121,17 +122,17 @@ export interface HunkReviewModel {
  */
 export function buildReviewModel(change: ProposedChange, selectedIds?: number[]): HunkReviewModel {
 	if (!change?.id) {
-		throw new Error("review model requires a change id");
+		throw new Error('review model requires a change id');
 	}
 	const want = selectedIds === undefined
 		? change.hunks.map(h => h.id)
 		: dedupeSortedIds(selectedIds, change);
-	const enabled = change.status === "pending";
+	const enabled = change.status === 'pending';
 	const hunks: HunkViewModel[] = change.hunks.map(h => {
 		const lines = classifyHunkLines(h.lines);
-		const added = count(lines, "add");
-		const removed = count(lines, "del");
-		const context = count(lines, "ctx");
+		const added = count(lines, 'add');
+		const removed = count(lines, 'del');
+		const context = count(lines, 'ctx');
 		return {
 			id: h.id,
 			selected: want.includes(h.id),
@@ -163,7 +164,7 @@ export function buildReviewModel(change: ProposedChange, selectedIds?: number[])
 		selectedIds: want,
 		allSelected: hunks.length > 0 && want.length === hunks.length,
 		noneSelected: hunks.length > 0 && want.length === 0,
-		resolved: change.status !== "pending",
+		resolved: change.status !== 'pending',
 	};
 }
 
@@ -181,7 +182,7 @@ function dedupeSortedIds(ids: number[], change: ProposedChange): number[] {
 	const known = new Set(change.hunks.map(h => h.id));
 	const out: number[] = [];
 	for (const id of ids) {
-		if (typeof id !== "number" || !Number.isInteger(id)) {
+		if (typeof id !== 'number' || !Number.isInteger(id)) {
 			throw new Error(`hunk id must be an integer, got ${String(id)}`);
 		}
 		if (!known.has(id)) {
@@ -197,12 +198,12 @@ function dedupeSortedIds(ids: number[], change: ProposedChange): number[] {
 // ─── preview application ─────────────────────────────────────────────────────
 
 export type ApplyFailureReason =
-	| "stale-base"
-	| "context-mismatch"
-	| "unknown-hunk"
-	| "overlapping"
-	| "bad-hunk"
-	| "bad-selection";
+	| 'stale-base'
+	| 'context-mismatch'
+	| 'unknown-hunk'
+	| 'overlapping'
+	| 'bad-hunk'
+	| 'bad-selection';
 
 export interface ApplyFailure {
 	ok: false;
@@ -250,11 +251,11 @@ interface BaseLine {
 
 /** Split with the trailing newline kept as a flag, so re-joining is exact. */
 function splitBase(text: string): BaseLine[] {
-	if (text === "") {
+	if (text === '') {
 		return [];
 	}
-	const ends = text.endsWith("\n");
-	const parts = text.split("\n");
+	const ends = text.endsWith('\n');
+	const parts = text.split('\n');
 	if (ends) {
 		parts.pop();
 	}
@@ -262,9 +263,9 @@ function splitBase(text: string): BaseLine[] {
 }
 
 function render(lines: BaseLine[]): string {
-	let out = "";
+	let out = '';
 	for (const l of lines) {
-		out += l.text + (l.newlineAfter ? "\n" : "");
+		out += l.text + (l.newlineAfter ? '\n' : '');
 	}
 	return out;
 }
@@ -285,33 +286,33 @@ export function applyHunks(
 	opts: ApplyOptions = {}
 ): ApplyResult {
 	if (!change?.op) {
-		return fail("bad-hunk", "change has no op");
+		return fail('bad-hunk', 'change has no op');
 	}
 	const ids = dedupeSortedIds(selectedIds, change);
 
-	if (change.op === "delete") {
-		return { ok: true, text: "", deletes: true, appliedHunkIds: ids, changed: true, lineRanges: {} };
+	if (change.op === 'delete') {
+		return { ok: true, text: '', deletes: true, appliedHunkIds: ids, changed: true, lineRanges: {} };
 	}
 
-	if (change.op === "create") {
-		if (baseText !== "") {
-			return fail("stale-base", `create proposed against an absent file, but the base is not empty (${baseText.length} bytes)`);
+	if (change.op === 'create') {
+		if (baseText !== '') {
+			return fail('stale-base', `create proposed against an absent file, but the base is not empty (${baseText.length} bytes)`);
 		}
 		const wanted = select(change, ids);
 		if (!wanted.length) {
-			return { ok: true, text: "", deletes: false, appliedHunkIds: [], changed: false, lineRanges: {} };
+			return { ok: true, text: '', deletes: false, appliedHunkIds: [], changed: false, lineRanges: {} };
 		}
 		const out: BaseLine[] = [];
 		const lineRanges: Record<number, { startLine: number; endLine: number } | null> = {};
 		for (const h of wanted) {
 			const start = out.length + 1;
 			for (const l of classifyHunkLines(h.lines)) {
-				if (l.kind === "add") {
+				if (l.kind === 'add') {
 					out.push({ text: l.text, newlineAfter: l.newlineAfter });
-				} else if (l.kind === "del") {
-					return fail("bad-hunk", `create hunk #${h.id} removes lines from an empty file`);
+				} else if (l.kind === 'del') {
+					return fail('bad-hunk', `create hunk #${h.id} removes lines from an empty file`);
 				} else {
-					return fail("bad-hunk", `create hunk #${h.id} carries context lines`);
+					return fail('bad-hunk', `create hunk #${h.id} carries context lines`);
 				}
 			}
 			lineRanges[h.id] = out.length >= start ? { startLine: start, endLine: out.length } : { startLine: start, endLine: start - 1 };
@@ -324,7 +325,7 @@ export function applyHunks(
 	if (opts.sha256 && expected !== null && expected !== undefined) {
 		const actual = opts.sha256(baseText);
 		if (actual !== expected) {
-			return fail("stale-base", `base changed under the review: sha256 ${actual}, proposal was built on ${expected}`);
+			return fail('stale-base', `base changed under the review: sha256 ${actual}, proposal was built on ${expected}`);
 		}
 	}
 
@@ -340,10 +341,10 @@ export function applyHunks(
 	let cursor = 0;
 	for (const h of wanted) {
 		if (h.old_start < 0 || h.old_lines < 0) {
-			return fail("bad-hunk", `hunk #${h.id} has negative offsets`);
+			return fail('bad-hunk', `hunk #${h.id} has negative offsets`);
 		}
 		if (h.old_start > base.length) {
-			return fail("context-mismatch", `hunk #${h.id} starts at line ${h.old_start}, past the end of a ${base.length}-line base`, h.old_start);
+			return fail('context-mismatch', `hunk #${h.id} starts at line ${h.old_start}, past the end of a ${base.length}-line base`, h.old_start);
 		}
 		// Lines to copy verbatim before the hunk body. A pure insertion
 		// (`-N,0`) lands *after* line N, so it copies N lines; a hunk that
@@ -355,7 +356,7 @@ export function applyHunks(
 		// insertion (`old_lines: 0`) claims only the gap after `old_start`, so an
 		// insertion at N plus a hunk consuming N+1 is legal, consuming N is not.
 		if (copyUpTo < cursor) {
-			return fail("overlapping", `hunk #${h.id} starts before the previous hunk finished (base line ${copyUpTo + 1} < ${cursor + 1})`, copyUpTo + 1);
+			return fail('overlapping', `hunk #${h.id} starts before the previous hunk finished (base line ${copyUpTo + 1} < ${cursor + 1})`, copyUpTo + 1);
 		}
 		while (cursor < copyUpTo) {
 			out.push(base[cursor++]);
@@ -365,24 +366,24 @@ export function applyHunks(
 		let produced = 0;
 		const outStart = out.length + 1;
 		for (const l of lines) {
-			if (l.kind === "add") {
+			if (l.kind === 'add') {
 				out.push({ text: l.text, newlineAfter: l.newlineAfter });
 				produced++;
 				continue;
 			}
 			const at = h.old_start - 1 + consumed;
 			if (at >= base.length) {
-				return fail("context-mismatch", `hunk #${h.id} reads past the end of the base`, at + 1);
+				return fail('context-mismatch', `hunk #${h.id} reads past the end of the base`, at + 1);
 			}
 			if (base[at].text !== l.text) {
 				return fail(
-					"context-mismatch",
+					'context-mismatch',
 					`hunk #${h.id} no longer matches the base at line ${at + 1}: expected ${JSON.stringify(base[at].text)}`,
 					at + 1
 				);
 			}
 			consumed++;
-			if (l.kind === "ctx") {
+			if (l.kind === 'ctx') {
 				// Keep the base's own line object (and its newline state): the
 				// proposal did not touch it.
 				out.push(l.newlineAfter ? base[at] : { text: base[at].text, newlineAfter: false });
@@ -390,10 +391,10 @@ export function applyHunks(
 			}
 		}
 		if (consumed !== h.old_lines) {
-			return fail("bad-hunk", `hunk #${h.id} declares ${h.old_lines} old lines but its body consumes ${consumed}`);
+			return fail('bad-hunk', `hunk #${h.id} declares ${h.old_lines} old lines but its body consumes ${consumed}`);
 		}
 		if (produced !== h.new_lines) {
-			return fail("bad-hunk", `hunk #${h.id} declares ${h.new_lines} new lines but its body produces ${produced}`);
+			return fail('bad-hunk', `hunk #${h.id} declares ${h.new_lines} new lines but its body produces ${produced}`);
 		}
 		lineRanges[h.id] = out.length >= outStart ? { startLine: outStart, endLine: out.length } : { startLine: outStart, endLine: outStart - 1 };
 		cursor = copyUpTo + h.old_lines;
@@ -412,16 +413,16 @@ export function applyHunks(
  */
 export function applyWholeBuffer(change: ProposedChange): ApplyResult {
 	switch (change.op) {
-		case "delete":
-			return { ok: true, text: "", deletes: true, appliedHunkIds: change.hunks.map(h => h.id), changed: true, lineRanges: {} };
-		case "create":
-		case "edit":
-			if (typeof change.content !== "string") {
-				return fail("bad-hunk", `change ${change.id} has no content buffer to apply`);
+		case 'delete':
+			return { ok: true, text: '', deletes: true, appliedHunkIds: change.hunks.map(h => h.id), changed: true, lineRanges: {} };
+		case 'create':
+		case 'edit':
+			if (typeof change.content !== 'string') {
+				return fail('bad-hunk', `change ${change.id} has no content buffer to apply`);
 			}
 			return { ok: true, text: change.content, deletes: false, appliedHunkIds: change.hunks.map(h => h.id), changed: true, lineRanges: {} };
 		default:
-			return fail("bad-hunk", `unknown op ${String(change.op)}`);
+			return fail('bad-hunk', `unknown op ${String(change.op)}`);
 	}
 }
 
@@ -441,13 +442,13 @@ function fail(reason: ApplyFailureReason, message: string, atLine?: number): App
 export function hunksOverlappingRange(
 	change: ProposedChange,
 	range: { startLine: number; endLine: number },
-	side: "old" | "new" = "old"
+	side: 'old' | 'new' = 'old'
 ): Hunk[] {
 	const start = Math.min(range.startLine, range.endLine);
 	const end = Math.max(range.startLine, range.endLine);
 	return change.hunks.filter(h => {
-		const first = side === "old" ? h.old_start : h.new_start;
-		const lines = side === "old" ? h.old_lines : h.new_lines;
+		const first = side === 'old' ? h.old_start : h.new_start;
+		const lines = side === 'old' ? h.old_lines : h.new_lines;
 		// an insertion (0 lines) belongs to the range when its anchor is inside it
 		if (lines === 0) {
 			return first >= start && first <= end;

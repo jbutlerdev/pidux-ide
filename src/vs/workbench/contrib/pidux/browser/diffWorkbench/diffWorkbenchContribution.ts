@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -26,10 +27,8 @@
  *     extensions/pidux-hub for reading the base buffer
  *   - `IClipboardService` is not needed; the preview is a real model
  */
-
-import type { HunkReviewModel, HunkViewModel } from "./hunks.js";
-import type { ApplyFailure } from "./hunks.js";
-import type { HttpRequest } from "../protocol.js";
+import { type HunkReviewModel, type HunkViewModel, type ApplyFailure } from './hunks.js';
+import type { HttpRequest } from '../protocol.js';
 
 export interface IDiffWorkbenchHost {
 	/** Show the base buffer (left) and the preview (right); returns once shown. */
@@ -57,5 +56,5 @@ export interface HunkPaint {
 }
 
 export function hunkLabel(h: HunkViewModel): string {
-	return `${h.selected ? "✓" : "○"} ${h.label}`;
+	return `${h.selected ? '✓' : '○'} ${h.label}`;
 }

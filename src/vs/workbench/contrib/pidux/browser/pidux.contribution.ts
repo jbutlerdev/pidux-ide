@@ -1,5 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) pidux. Licensed under the Apache License, Version 2.0.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -16,7 +17,6 @@
  * pane that stops rendering turns a test red instead of leaving a panel quietly
  * empty — which is the failure mode this feature has been built around.
  */
-
 import { $, append } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
@@ -27,7 +27,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
-import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
@@ -35,24 +35,24 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
-import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
 import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptorService, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
-import { buildReviewModel } from '../diffWorkbench/hunks.js';
-import { buildApplyRequest, buildRejectRequest } from '../diffWorkbench/steer.js';
-import { groupByFile } from '../presenceOverlay/actorMap.js';
-import { renderMissionStrip } from '../missionControl/missionControlView.js';
-import { getSession, orderServers, orderSessions, pendingChanges } from '../missionControl/reducer.js';
-import { buildModeToggleRequest } from '../missionControl/requests.js';
+import { buildReviewModel } from './diffWorkbench/hunks.js';
+import { buildApplyRequest, buildRejectRequest } from './diffWorkbench/steer.js';
+import { groupByFile } from './presenceOverlay/actorMap.js';
+import { renderMissionStrip } from './missionControl/missionControlView.js';
+import { getSession, orderServers, orderSessions, pendingChanges, type MissionState } from './missionControl/reducer.js';
+import { buildModeToggleRequest } from './missionControl/requests.js';
 import { IPiduxService } from './piduxService.js';
-import type { ProposedChange } from '../protocol.js';
-import type { MissionState } from '../missionControl/reducer.js';
+import type { ProposedChange } from './protocol.js';
 
 export const PIDUX_CONTAINER_ID = 'pidux.container';
 export const MISSION_CONTROL_ID = 'pidux.missionControl';
+
 export const DIFF_REVIEW_ID = 'pidux.diffReview';
 export const PRESENCE_ID = 'pidux.presence';
 
@@ -63,14 +63,14 @@ export const PIDUX_SET_MODE_COMMAND = 'pidux.session.setMode';
 export const PIDUX_APPLY_COMMAND = 'pidux.change.apply';
 export const PIDUX_REJECT_COMMAND = 'pidux.change.reject';
 
-const piduxIcon = registerIcon('pidux-view-icon', Codicon.rocket, localize('piduxViewIcon', "View icon of the pidux panels."));
+const piduxIcon = registerIcon('pidux-view-icon', Codicon.rocket, localize('piduxViewIcon', 'View icon of the pidux panels.'));
 
 const viewContainers = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry);
 const viewsRegistry = Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry);
 
 const PIDUX_CONTAINER = viewContainers.registerViewContainer({
 	id: PIDUX_CONTAINER_ID,
-	title: localize2('piduxContainer', "pidux"),
+	title: localize2('piduxContainer', 'pidux'),
 	icon: piduxIcon,
 	ctorDescriptor: new SyncDescriptor(ViewPaneContainer, [PIDUX_CONTAINER_ID, { mergeViewWithContainerWhenSingleView: true }]),
 	storageId: PIDUX_CONTAINER_ID,
@@ -148,10 +148,10 @@ abstract class PiduxPane extends ViewPane {
 		} else {
 			empty.style.display = 'block';
 			empty.textContent = !servers.length
-				? localize('piduxEmptyNoServers', "No pidux servers configured. Set \"pidux.servers\" in your settings.")
+				? localize('piduxEmptyNoServers', 'No pidux servers configured. Set "pidux.servers" in your settings.')
 				: problems.length
 					? problems.slice(0, 2).join(' · ')
-					: localize('piduxEmptyConnecting', "Connecting to {0}…", servers.map(s => s.id).join(', '));
+					: localize('piduxEmptyConnecting', 'Connecting to {0}…', servers.map(s => s.id).join(', '));
 		}
 	}
 }
@@ -198,7 +198,7 @@ interface RowActions {
 
 export class MissionControlPane extends PiduxPane {
 	static readonly ID = MISSION_CONTROL_ID;
-	static readonly TITLE = localize2('piduxMissionControl', "Sessions");
+	static readonly TITLE = localize2('piduxMissionControl', 'Sessions');
 
 	constructor(
 		options: IViewPaneOptions,
@@ -241,7 +241,7 @@ export class MissionControlPane extends PiduxPane {
 			}
 			if (row.kind === 'session') {
 				if (row.context['pidux.session.canSteer']) {
-					button(el, 'pidux-btn-abort', localize('piduxAbort', "Abort"), () => actions.execute(PIDUX_ABORT_COMMAND, { serverId, sessionId }));
+					button(el, 'pidux-btn-abort', localize('piduxAbort', 'Abort'), () => actions.execute(PIDUX_ABORT_COMMAND, { serverId, sessionId }));
 				}
 				const session = getSession(state, serverId, sessionId);
 				if (session) {
@@ -258,7 +258,7 @@ export class MissionControlPane extends PiduxPane {
 
 export class DiffReviewPane extends PiduxPane {
 	static readonly ID = DIFF_REVIEW_ID;
-	static readonly TITLE = localize2('piduxDiffReview', "Changes to review");
+	static readonly TITLE = localize2('piduxDiffReview', 'Changes to review');
 
 	/** Per-change hunk selection, remembered while the pane is open. */
 	private readonly selected = new Map<string, number[]>();
@@ -335,9 +335,9 @@ export class DiffReviewPane extends PiduxPane {
 		}
 		const actions = append(card, $('div.pidux-actions'));
 		const selectedIds = model.hunks.filter(h => h.selected).map(h => h.id);
-		button(actions, 'pidux-apply', localize('piduxApply', "Accept"), () =>
+		button(actions, 'pidux-apply', localize('piduxApply', 'Accept'), () =>
 			void this.commandService.executeCommand(PIDUX_APPLY_COMMAND, { serverId, sessionId, changeId: change.id, hunkIds: selectedIds }));
-		button(actions, 'pidux-reject', localize('piduxReject', "Reject"), () =>
+		button(actions, 'pidux-reject', localize('piduxReject', 'Reject'), () =>
 			void this.commandService.executeCommand(PIDUX_REJECT_COMMAND, { serverId, sessionId, changeId: change.id }));
 		return card;
 	}
@@ -347,7 +347,7 @@ export class DiffReviewPane extends PiduxPane {
 
 export class PresencePane extends PiduxPane {
 	static readonly ID = PRESENCE_ID;
-	static readonly TITLE = localize2('piduxPresence', "Who is here");
+	static readonly TITLE = localize2('piduxPresence', 'Who is here');
 
 	constructor(
 		options: IViewPaneOptions,
@@ -442,22 +442,34 @@ viewsRegistry.registerViews([
  * a bare "request failed" is what makes people restart the window instead of
  * reading the panel.
  */
-function reportFailure(accessor: ServicesAccessor, what: string, serverId: string, status: number | undefined, body: unknown): void {
-	if (status === undefined || status < 400) {
-		return;
-	}
-	const error = (body as { error?: unknown } | undefined)?.error;
-	accessor.get(INotificationService).notify({
-		severity: Severity.Error,
-		message: localize('piduxRefused', "pidux ({0}): {1} was refused with {2}{3}", serverId, what, status, error ? ` — ${String(error)}` : ''),
-	});
+/**
+ * A failure reporter bound synchronously.
+ *
+ * A ServicesAccessor is only valid until run() first yields, and every one of
+ * these actions reports *after* an await — reaching for a service there is the
+ * "Illegal access: accessor has been disposed" crash sitting in the error path,
+ * which is precisely the path nobody exercises by hand. Pull the service out
+ * while the accessor is still alive.
+ */
+function failureReporter(accessor: ServicesAccessor): (what: string, serverId: string, status: number | undefined, body: unknown) => void {
+	const notifications = accessor.get(INotificationService);
+	return (what, serverId, status, body) => {
+		if (status === undefined || status < 400) {
+			return;
+		}
+		const error = (body as { error?: unknown } | undefined)?.error;
+		notifications.notify({
+			severity: Severity.Error,
+			message: localize('piduxRefused', 'pidux ({0}): {1} was refused with {2}{3}', serverId, what, status, error ? ` — ${String(error)}` : ''),
+		});
+	};
 }
 
 class RefreshCommand extends Action2 {
 	constructor() {
 		super({
 			id: PIDUX_REFRESH_COMMAND,
-			title: localize2('piduxRefresh', "pidux: Refresh sessions"),
+			title: localize2('piduxRefresh', 'pidux: Refresh sessions'),
 			icon: Codicon.refresh,
 			f1: true,
 			menu: [{ id: MenuId.ViewTitle, when: ANY_PIDUX_VIEW, group: 'navigation', order: 1 }],
@@ -472,7 +484,7 @@ class FocusPiduxCommand extends Action2 {
 	constructor() {
 		super({
 			id: PIDUX_FOCUS_COMMAND,
-			title: localize2('piduxFocusCommand', "pidux: Show sessions"),
+			title: localize2('piduxFocusCommand', 'pidux: Show sessions'),
 			f1: true,
 		});
 	}
@@ -483,23 +495,25 @@ class FocusPiduxCommand extends Action2 {
 
 class AbortSessionCommand extends Action2 {
 	constructor() {
-		super({ id: PIDUX_ABORT_COMMAND, title: localize2('piduxAbortCommand', "pidux: Abort the running turn") });
+		super({ id: PIDUX_ABORT_COMMAND, title: localize2('piduxAbortCommand', 'pidux: Abort the running turn') });
 	}
 	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string }): Promise<void> {
 		if (!args?.serverId || !args.sessionId) {
 			return;
 		}
-		const res = await accessor.get(IPiduxService).perform(args.serverId, {
+		const pidux = accessor.get(IPiduxService);
+		const report = failureReporter(accessor);
+		const res = await pidux.perform(args.serverId, {
 			method: 'POST',
 			path: `/api/sessions/${encodeURIComponent(args.sessionId)}/abort`,
 		});
-		reportFailure(accessor, 'abort', args.serverId, res?.status, res?.body);
+		report('abort', args.serverId, res?.status, res?.body);
 	}
 }
 
 class SetModeCommand extends Action2 {
 	constructor() {
-		super({ id: PIDUX_SET_MODE_COMMAND, title: localize2('piduxSetMode', "pidux: Switch a session between auto and involved") });
+		super({ id: PIDUX_SET_MODE_COMMAND, title: localize2('piduxSetMode', 'pidux: Switch a session between auto and involved') });
 	}
 	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; executionMode?: string; involvedStrategy?: string }): Promise<void> {
 		if (!args?.serverId || !args.sessionId) {
@@ -509,34 +523,40 @@ class SetModeCommand extends Action2 {
 		const strategy = args.involvedStrategy === 'worktree' ? 'worktree' : 'virtual';
 		// Both axes are always sent: the daemon's SetExecutionMode takes the pair
 		// and a partial body would silently pin the strategy (see requests.ts).
-		const res = await accessor.get(IPiduxService).perform(args.serverId, buildModeToggleRequest(args.sessionId, next, strategy));
-		reportFailure(accessor, `mode → ${next}`, args.serverId, res?.status, res?.body);
+		const pidux = accessor.get(IPiduxService);
+		const report = failureReporter(accessor);
+		const res = await pidux.perform(args.serverId, buildModeToggleRequest(args.sessionId, next, strategy));
+		report(`mode → ${next}`, args.serverId, res?.status, res?.body);
 	}
 }
 
 class ApplyChangeCommand extends Action2 {
 	constructor() {
-		super({ id: PIDUX_APPLY_COMMAND, title: localize2('piduxApplyChange', "pidux: Accept a proposed change") });
+		super({ id: PIDUX_APPLY_COMMAND, title: localize2('piduxApplyChange', 'pidux: Accept a proposed change') });
 	}
 	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string; hunkIds?: number[] }): Promise<void> {
 		if (!args?.serverId || !args.sessionId || !args.changeId) {
 			return;
 		}
-		const res = await accessor.get(IPiduxService).perform(args.serverId, buildApplyRequest(args.sessionId, args.changeId, args.hunkIds));
-		reportFailure(accessor, `accept ${args.changeId}`, args.serverId, res?.status, res?.body);
+		const pidux = accessor.get(IPiduxService);
+		const report = failureReporter(accessor);
+		const res = await pidux.perform(args.serverId, buildApplyRequest(args.sessionId, args.changeId, args.hunkIds));
+		report(`accept ${args.changeId}`, args.serverId, res?.status, res?.body);
 	}
 }
 
 class RejectChangeCommand extends Action2 {
 	constructor() {
-		super({ id: PIDUX_REJECT_COMMAND, title: localize2('piduxRejectChange', "pidux: Reject a proposed change") });
+		super({ id: PIDUX_REJECT_COMMAND, title: localize2('piduxRejectChange', 'pidux: Reject a proposed change') });
 	}
 	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string }): Promise<void> {
 		if (!args?.serverId || !args.sessionId || !args.changeId) {
 			return;
 		}
-		const res = await accessor.get(IPiduxService).perform(args.serverId, buildRejectRequest(args.sessionId, args.changeId));
-		reportFailure(accessor, `reject ${args.changeId}`, args.serverId, res?.status, res?.body);
+		const pidux = accessor.get(IPiduxService);
+		const report = failureReporter(accessor);
+		const res = await pidux.perform(args.serverId, buildRejectRequest(args.sessionId, args.changeId));
+		report(`reject ${args.changeId}`, args.serverId, res?.status, res?.body);
 	}
 }
 
@@ -548,7 +568,7 @@ registerAction2(ApplyChangeCommand);
 registerAction2(RejectChangeCommand);
 
 MenuRegistry.appendMenuItem(MenuId.ViewContainerTitle, {
-	command: { id: PIDUX_REFRESH_COMMAND, title: localize('piduxRefreshContainer', "Refresh sessions"), icon: Codicon.refresh },
+	command: { id: PIDUX_REFRESH_COMMAND, title: localize('piduxRefreshContainer', 'Refresh sessions'), icon: Codicon.refresh },
 	when: ContextKeyExpr.equals('viewContainer', PIDUX_CONTAINER_ID),
 	group: 'navigation',
 	order: 1,

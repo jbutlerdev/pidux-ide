@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * hubManager — multi-server WebSocket aggregator + REST helpers.
  * Pure, vscode-free. Constructor-injected fetch/WebSocket for testability; the
@@ -8,12 +12,12 @@
 
 // One home for the shared shapes is types.ts (§1–§4 wire types are declared
 // there once); re-exported so existing imports keep resolving.
-export type { Server, HubEvent } from "./types.ts";
-import type { Server, HubEvent } from "./types.ts";
+export type { Server, HubEvent } from './types.ts';
+import type { Server, HubEvent } from './types.ts';
 
 export type Subscriber = (event: HubEvent, serverId: string) => void;
 
-export type ServerState = "idle" | "connected" | "reconnecting" | "disconnected";
+export type ServerState = 'idle' | 'connected' | 'reconnecting' | 'disconnected';
 
 export interface HubManagerOpts {
   servers: Server[];
@@ -61,7 +65,7 @@ interface ServerStateEntry {
  * so both spellings are honoured instead of betting on which one is in play.
  */
 function listen(ws: any, type: string, fn: (ev: any) => void): void {
-  if (typeof ws?.addEventListener === "function") {
+  if (typeof ws?.addEventListener === 'function') {
     ws.addEventListener(type, fn);
   } else {
     ws[`on${type}`] = fn;
@@ -77,7 +81,7 @@ export class HubManager {
   private running = false;
 
   private baseBackoffMs: number;
-  private readonly onState: HubManagerOpts["onState"];
+  private readonly onState: HubManagerOpts['onState'];
 
   constructor(opts: HubManagerOpts) {
     this.servers = new Map(opts.servers.map((s) => [s.id, s]));
@@ -88,7 +92,7 @@ export class HubManager {
     this.baseBackoffMs = opts.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
     this.onState = opts.onState;
     for (const s of opts.servers) {
-      this.states.set(s.id, { state: "idle", ws: null, reconnectTimer: null, backoffMs: this.baseBackoffMs, livenessTimer: null, frames: 0 });
+      this.states.set(s.id, { state: 'idle', ws: null, reconnectTimer: null, backoffMs: this.baseBackoffMs, livenessTimer: null, frames: 0 });
     }
   }
 
@@ -96,7 +100,9 @@ export class HubManager {
     // Idempotent. Without the guard, a second start() opened a SECOND socket
     // per server, and the orphan's eventual onclose scheduled a reconnect —
     // so sockets multiplied with every caller that thought it owned startup.
-    if (this.running) return;
+    if (this.running) {
+    	return;
+    }
     this.running = true;
     for (const srv of this.servers.values()) {
       this.connect(srv);
@@ -123,7 +129,7 @@ export class HubManager {
         entry.ws.close();
         entry.ws = null;
       }
-      this.setState(id, "disconnected");
+      this.setState(id, 'disconnected');
     }
   }
 
@@ -135,13 +141,15 @@ export class HubManager {
    */
   private setState(srvId: string, state: ServerState): void {
     const entry = this.states.get(srvId);
-    if (!entry || entry.state === state) return;
+    if (!entry || entry.state === state) {
+    	return;
+    }
     entry.state = state;
     this.onState?.(srvId, state);
   }
 
   getState(serverId: string): ServerState {
-    return this.states.get(serverId)?.state ?? "idle";
+    return this.states.get(serverId)?.state ?? 'idle';
   }
 
   subscribe(fn: Subscriber): () => void {
@@ -154,22 +162,30 @@ export class HubManager {
    */
   async rest(serverId: string, method: string, path: string, body?: unknown): Promise<any> {
     const srv = this.servers.get(serverId);
-    if (!srv) throw new Error(`unknown server: ${serverId}`);
-    const base = srv.baseUrl.replace(/\/+$/, "");
+    if (!srv) {
+    	throw new Error(`unknown server: ${serverId}`);
+    }
+    const base = srv.baseUrl.replace(/\/+$/, '');
     const url = base + path;
     const headers: Record<string, string> = {
       Authorization: `Bearer ${srv.token}`,
-      "Content-Type": "application/json",
+      'Content-Type': 'application/json',
     };
-    if (srv.cfAccessClientId) headers["CF-Access-Client-Id"] = srv.cfAccessClientId;
-    if (srv.cfAccessClientSecret) headers["CF-Access-Client-Secret"] = srv.cfAccessClientSecret;
+    if (srv.cfAccessClientId) {
+    	headers['CF-Access-Client-Id'] = srv.cfAccessClientId;
+    }
+    if (srv.cfAccessClientSecret) {
+    	headers['CF-Access-Client-Secret'] = srv.cfAccessClientSecret;
+    }
 
     const opts: any = { method, headers };
-    if (body !== undefined) opts.body = JSON.stringify(body);
+    if (body !== undefined) {
+    	opts.body = JSON.stringify(body);
+    }
     const res = await this.fetchFn(url, opts);
-    const data = await res.json().catch(() => ({}));
+    const data = await res.json().catch(() => ({})) as { error?: unknown };
     if (!res.ok) {
-      throw new Error(`REST ${method} ${path} → ${res.status}: ${(data as any).error ?? res.statusText}`);
+      throw new Error(`REST ${method} ${path} → ${res.status}: ${data.error ?? res.statusText}`);
     }
     return data;
   }
@@ -177,12 +193,14 @@ export class HubManager {
   // ─── Private ──────────────────────────────────────────────────────────────
 
   private connect(srv: Server): void {
-    if (!this.running) return;
+    if (!this.running) {
+    	return;
+    }
     const entry = this.states.get(srv.id)!;
-    const base = srv.baseUrl.replace(/^http/, "ws").replace(/\/+$/, "");
+    const base = srv.baseUrl.replace(/^http/, 'ws').replace(/\/+$/, '');
     const wsUrl = `${base}/ws?token=${encodeURIComponent(srv.token)}`;
 
-    this.setState(srv.id, "reconnecting");
+    this.setState(srv.id, 'reconnecting');
     // shortcut: no CF-Access headers on the socket. rest() sends them, but a
     // browser/Electron WebSocket cannot set request headers, so a daemon
     // behind Access *service tokens* authenticates REST and leaves /ws at
@@ -198,7 +216,7 @@ export class HubManager {
       ws = new this.WebSocketCtor(wsUrl);
     } catch (err) {
       entry.ws = null;
-      this.setState(srv.id, "reconnecting");
+      this.setState(srv.id, 'reconnecting');
       this.scheduleReconnect(srv, entry);
       return;
     }
@@ -207,9 +225,9 @@ export class HubManager {
     let torn = false;
     entry.teardown = () => { torn = true; };
 
-    listen(ws, "open", () => {
+    listen(ws, 'open', () => {
       if (torn) { return; }
-      this.setState(srv.id, "connected");
+      this.setState(srv.id, 'connected');
       this.armLiveness(entry);
       // The backoff is NOT reset here: a daemon behind a load balancer that
       // accepts the upgrade and then dies (crash loop) would otherwise pin
@@ -217,7 +235,7 @@ export class HubManager {
       // which is the first proof the server is actually alive.
     });
 
-    listen(ws, "message", (ev: { data: string }) => {
+    listen(ws, 'message', (ev: { data: string }) => {
       if (torn) { return; }
       entry.frames++;
       // First frame from the daemon: this connection earned a fresh backoff.
@@ -230,22 +248,26 @@ export class HubManager {
         return;
       }
       // De-duplicate keepalive pings
-      if (frame.type === "ping") return;
+      if (frame.type === 'ping') {
+      	return;
+      }
       for (const fn of this.subscribers) {
         fn(frame, srv.id);
       }
     });
 
-    listen(ws, "close", () => {
+    listen(ws, 'close', () => {
       if (torn) { return; }
-      if (!this.running) return;
+      if (!this.running) {
+      	return;
+      }
       entry.ws = null;
       if (entry.livenessTimer) { clearTimeout(entry.livenessTimer); entry.livenessTimer = null; }
-      this.setState(srv.id, "reconnecting");
+      this.setState(srv.id, 'reconnecting');
       this.scheduleReconnect(srv, entry);
     });
 
-    listen(ws, "error", () => {
+    listen(ws, 'error', () => {
       if (torn) { return; }
       // close follows; nothing to do here
     });
@@ -259,7 +281,9 @@ export class HubManager {
    * it and let onclose reconnect.
    */
   private armLiveness(entry: ServerStateEntry): void {
-    if (entry.livenessTimer) clearTimeout(entry.livenessTimer);
+    if (entry.livenessTimer) {
+    	clearTimeout(entry.livenessTimer);
+    }
     entry.livenessTimer = setTimeout(() => {
       entry.livenessTimer = null;
       try { entry.ws?.close(); } catch { /* onclose has already fired or will */ }

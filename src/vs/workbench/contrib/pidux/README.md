@@ -38,22 +38,30 @@ a review panel can say.
 
 | path | role |
 |---|---|
-| `protocol.ts` | the wire types, transcribed from the contract. Only place they exist here. |
+| `browser/protocol.ts` | the wire types, transcribed from the contract. Only place they exist here. |
 | `browser/piduxState.ts` | the fold: frames in (as the daemon sends them), rows out. Evicts peers on §3's TTL — a peer whose process died stops relaying frames silently, so a stale cursor is indistinguishable from a live person unless the client applies the timeout itself. |
 | `browser/piduxService.ts` | DI singleton: bridge in, commands out, hydration, problem reporting |
 | `browser/pidux.contribution.ts` | container, `ViewPane`s, commands, menus, startup contribution |
-| `missionControl/` | hub-stream fold helpers: strip ordering, subagent cards, mode toggle, slash palette, steer/abort builders |
-| `diffWorkbench/` | involved-mode review: per-hunk accept/reject model, hunk-subset preview (`applyHunks`), Comment-to-Steer |
-| `presenceOverlay/` | actor map (join/update/leave/TTL), colours, remote cursors, follow-mode viewport math |
+| `browser/missionControl/` | hub-stream fold helpers: strip ordering, subagent cards, mode toggle, slash palette, steer/abort builders |
+| `browser/diffWorkbench/` | involved-mode review: per-hunk accept/reject model, hunk-subset preview (`applyHunks`), Comment-to-Steer |
+| `browser/presenceOverlay/` | actor map (join/update/leave/TTL), colours, remote cursors, follow-mode viewport math |
+
+Everything sits under `browser/` because that is what the fork's
+`code-import-patterns` rule demands of a contrib: a file outside a layer
+directory has no declared import rights, and `npm run oxlint` says so. The
+feature directories below `browser/` are ours; the layer above them is the
+platform's contract.
 
 ## The rule that makes this verifiable
 
 **No file a unit test imports may import `vscode` or anything from the
-workbench.** Everything under `missionControl/`, `diffWorkbench/`,
+workbench.** Everything in `missionControl/`, `diffWorkbench/`,
 `presenceOverlay/` and `protocol.ts` is pure data in, data out; the clock is a
-parameter, `IMarkdownRenderer` is a constructor argument. `browser/` is the only
-place allowed to touch the workbench, and it is thin: it registers, subscribes
-and paints.
+parameter, `IMarkdownRenderer` is a constructor argument. The three
+`*Contribution.ts` files and `pidux.contribution.ts` are the only places allowed
+to touch the workbench, and they are thin: they register, subscribe and paint.
+Note that purity is a convention the tests enforce, not something the `browser/`
+directory can enforce for us.
 
 Consequences worth knowing:
 
@@ -61,7 +69,7 @@ Consequences worth knowing:
   duplicate-window tests deterministic;
 - `applyHunks` must agree byte-for-byte with the daemon's
   `POST /api/sessions/{id}/changes/apply`; the expectations in
-  `diffWorkbench/hunks.test.ts` are hand-computed from §4 and are the vectors the
+  `test/pidux/unit/hunks.test.ts` are hand-computed from §4 and are the vectors the
   Go side reuses;
 - presence frames are read **at the top level** (`{"type":"presence_update",
   "actor":…,"file":…}`), because that is what `daemon/internal/presence` marshals
@@ -89,6 +97,6 @@ PIDUXD_BIN=… PIDUX_FAKE_PI_BIN=… DISPLAY=:99 \
 They click the panes, accept a change and then verify the file over HTTP — a pane
 can render anything and still look accepted.
 
-Known gap, recorded in `presenceOverlay/presenceOverlayView.ts`: a peer who has
+Known gap, recorded in `browser/presenceOverlay/presenceOverlayView.ts`: a peer who has
 not moved since this window opened is absent, because the daemon snapshots
 presence on actor events rather than on client joins.
