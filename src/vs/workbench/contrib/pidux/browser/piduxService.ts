@@ -80,6 +80,13 @@ export interface IPiduxService {
 
 	/** Perform one of the pure builders' requests through the extension host. */
 	perform(serverId: string, request: HttpRequest): Promise<PiduxReply>;
+	/**
+	 * Is this id one the user actually configured? Every inbound bridge payload
+	 * is checked against it: `executeCommand` is open to any extension, and a
+	 * forged frame would otherwise put invented sessions, changes or peers in
+	 * front of the user under a real server's name.
+	 */
+	knowsServer(serverId: string): boolean;
 }
 
 export class PiduxService extends Disposable implements IPiduxService {
@@ -89,7 +96,12 @@ export class PiduxService extends Disposable implements IPiduxService {
 	readonly onDidChange = this._onDidChange.event;
 
 	private state: PiduxState | undefined;
+	private hydrating: Promise<void> | undefined;
 	private servers: readonly ServerRef[] = [];
+
+	knowsServer(serverId: string): boolean {
+		return this.servers.some(s => s.id === serverId);
+	}
 	private problems: string[] = [];
 	private starting: Promise<void> | undefined;
 	private bridgeTaken = false;
@@ -143,9 +155,30 @@ export class PiduxService extends Disposable implements IPiduxService {
 
 		const raw = this.configurationService.getValue<unknown>('pidux.servers');
 		this.servers = parseServers(raw, msg => this.problem(msg));
+		// Registered before the empty return, and not inside the branch that builds
+		// the state: a user whose first setting is "no servers" and who adds one
+		// later must see the panels fill without reloading the window.
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration('pidux.servers')) {
+				void this.applyServers().then(() => this.hydrateAll());
+			}
+		}));
 		if (!this.servers.length) {
+			this.state?.dispose();
 			this.state = undefined;
 			this._onDidChange.fire();
+			return;
+		}
+		this.ensureState();
+		// Hydrate from here rather than only from start(): the window lifecycle can
+		// reach start() before a single setting has been read, and a panel that
+		// hydrated against an empty server list stays blank until something moves.
+		void this.hydrateAll();
+	}
+
+	/** Build the read-model once; `start()` is memoised, so it cannot be re-run. */
+	private ensureState(): void {
+		if (this.state || !this.servers.length) {
 			return;
 		}
 		this.state = this._register(new PiduxState(this.servers, {
@@ -155,10 +188,25 @@ export class PiduxService extends Disposable implements IPiduxService {
 		}, () => this._onDidChange.fire()));
 		this.state.start();
 		this._onDidChange.fire();
-		// Hydrate from here rather than only from start(): the window lifecycle can
-		// reach start() before a single setting has been read, and a panel that
-		// hydrated against an empty server list stays blank until something moves.
-		void this.hydrateAll();
+	}
+
+	/** Re-read `pidux.servers` and adopt it, dropping what the user deleted. */
+	private async applyServers(): Promise<void> {
+		const raw = this.configurationService.getValue<unknown>('pidux.servers');
+		this.servers = parseServers(raw, msg => this.problem(msg));
+		if (!this.servers.length) {
+			this.state?.dispose();
+			this.state = undefined;
+			this._onDidChange.fire();
+			return;
+		}
+		if (this.state) {
+			this.state.applyServers(this.servers);
+			this._onDidChange.fire();
+			return;
+		}
+		this.ensureState();
+		await this.hydrateAll();
 	}
 
 	/**
@@ -172,18 +220,20 @@ export class PiduxService extends Disposable implements IPiduxService {
 		}
 		this.bridgeTaken = true;
 		this._register(CommandsRegistry.registerCommand(BRIDGE_FRAMES_COMMAND, (accessor, args: { serverId?: unknown; event?: unknown }) => {
-			console.log('pidux: bridge recv frames', JSON.stringify(args)?.slice(0, 160));
 			const service = accessor.get<IPiduxService>(IPiduxService);
-			if (typeof args?.serverId !== 'string' || !args.event) {
+			if (typeof args?.serverId !== 'string' || !args.event || !service.knowsServer(args.serverId)) {
+				// Not just tidiness: any extension can executeCommand, so a payload
+				// naming a server the user never configured would otherwise be folded
+				// into the panels — and an accept click on a fabricated card fires real
+				// HTTP with the real token.
 				return false;
 			}
 			service.getState()?.ingest(args.serverId, args.event as HubEvent);
 			return true;
 		}));
 		this._register(CommandsRegistry.registerCommand(BRIDGE_STATUS_COMMAND, (accessor, args: { serverId?: unknown; link?: unknown; latencyMs?: unknown; error?: unknown }) => {
-			console.log('pidux: bridge recv status', JSON.stringify(args)?.slice(0, 160));
 			const service = accessor.get<IPiduxService>(IPiduxService);
-			if (typeof args?.serverId !== 'string') {
+			if (typeof args?.serverId !== 'string' || !service.knowsServer(args.serverId)) {
 				return false;
 			}
 			const link = args.link === 'connected' || args.link === 'reconnecting' || args.link === 'down'
@@ -198,16 +248,34 @@ export class PiduxService extends Disposable implements IPiduxService {
 	}
 
 	async hydrateAll(): Promise<void> {
+		// Single-flight: startup and the startup hook both ask, and a double
+		// hydrate doubles an already N+1 request load per window.
+		if (!this.hydrating) {
+			this.hydrating = this.doHydrateAll().finally(() => { this.hydrating = undefined; });
+		}
+		return this.hydrating;
+	}
+
+	private async doHydrateAll(): Promise<void> {
 		const state = this.state ?? (await this.start(), this.state);
 		if (!state) {
 			return;
 		}
 		for (const srv of state.getServers()) {
 			try {
-				const reply = await this.commandService.executeCommand<{ sessions?: unknown; changes?: unknown }>(BRIDGE_HYDRATE_COMMAND, { serverId: srv.id });
+				const reply = await this.commandService.executeCommand<{ sessions?: unknown; changes?: unknown; status?: unknown; body?: unknown }>(BRIDGE_HYDRATE_COMMAND, { serverId: srv.id });
 				const rows = Array.isArray(reply?.sessions) ? reply.sessions as SessionRow[] : undefined;
 				if (!rows) {
 					this.problem(`${srv.id}: the extension returned no session rows`);
+					continue;
+				}
+				// A 401 (rotated token), a 403 (Cloudflare Access) and a refused or
+				// timed-out request all answer with zero rows, and an empty panel that
+				// says "Connecting…" is the most expensive wrong thing this view can say.
+				const status = typeof reply?.status === 'number' ? reply.status : 0;
+				if (status === 0 || status >= 400) {
+					const why = (reply?.body as { error?: string } | undefined)?.error ?? `status ${status || 'no response'}`;
+					this.problem(`${srv.id}: could not list sessions (${why})`);
 					continue;
 				}
 				state.ingestRows(srv.id, rows);

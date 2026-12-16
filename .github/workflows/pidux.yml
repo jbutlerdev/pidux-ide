@@ -64,3 +64,60 @@ jobs:
       # pipeline; compile-client alone does not look at them, and they are the
       # files that talk to the daemon.
       - run: npm run gulp compile-extension:pidux-hub
+
+  # The panels' only real proof. Everything above mocks nothing but still cannot
+  # see a CSP, a patched globalThis.WebSocket, a welcome modal that intercepts
+  # clicks, or a presence frame folded from the wrong key — four real bugs this
+  # suite found while 282 unit tests were green. `compile` passing has never
+  # meant the workbench works, and this job is where that stops being true.
+  #
+  # The daemon lives in the other repo (public, no token needed) and the specs
+  # spawn a real piduxd per test, so it is built from source here rather than
+  # fetched from the rolling prerelease: a client change against a stale daemon
+  # would be a green that means nothing.
+  e2e:
+    name: panels e2e (Electron + real daemons)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: jbutlerdev/pidux
+          path: .pidux-daemon-src
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3' # the fork's .nvmrc
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+      # Electron is Chromium: without these it dies on launch with a message no
+      # one reads, and xvfb-run is what makes a headless runner have a display.
+      - name: install Electron's runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libnss3 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
+            libxkbcommon-x11-0 libgbm1 libasound2t64 libgtk-3-0 libpango-1.0-0
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm -C build install --frozen-lockfile --ignore-scripts
+      # .build/electron/<applicationName> — the specs launch that binary directly
+      # under playwright's _electron driver, which is the only way `page` is the
+      # app's renderer instead of an unrelated chromium tab.
+      - run: npm run gulp electron
+      - run: npm run compile-client
+      - run: npm run gulp compile-extension:pidux-hub
+      - name: build the test daemons
+        working-directory: .pidux-daemon-src/daemon
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.pidux-bin/fakepi"
+          go build -o "$GITHUB_WORKSPACE/.pidux-bin/piduxd" ./cmd/piduxd
+          go build -o "$GITHUB_WORKSPACE/.pidux-bin/fakepi/fakepi" ./internal/integration/testdata/fakepi
+      - name: playwright e2e
+        env:
+          PIDUXD_BIN: ${{ github.workspace }}/.pidux-bin/piduxd
+          PIDUX_FAKE_PI_BIN: ${{ github.workspace }}/.pidux-bin/fakepi/fakepi
+        run: xvfb-run -a npx playwright test test/e2e/pidux.spec.ts

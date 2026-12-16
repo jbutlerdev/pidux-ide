@@ -274,3 +274,28 @@ describe("buildPresenceFrame (client→server, §3)", () => {
 		assert.throws(() => buildPresenceFrame({ sessionId: "s1", actor: { id: "", name: "x", kind: "human" }, file: null }), /actor id is required/);
 	});
 });
+
+describe("presence_state is the truth, including about absences", () => {
+	// The daemon marshals State with `json:"file,omitempty"` (and the same for
+	// cursor/following), so a peer who closed their last file arrives as an entry
+	// with no file key at all. Inheriting the previous value there kept them
+	// sitting on a file they had left — a ghost cursor until the 60s TTL sweep —
+	// and reappeared it on every other actor's event, because each one triggers a
+	// snapshot. What a snapshot does not say, it denies.
+	it("clears a file and cursor the snapshot does not name", () => {
+		let book = reducePresence(emptyPresence(), update(human("amy"), "a.ts", 2, 3), T0);
+		book = reducePresence(book, { type: "presence_state", data: { actors: [{ actor: human("amy") }] } }, T0 + 1000);
+		assert.equal(book.actors["amy"].file, null, "an entry with no file means no file");
+		assert.equal(book.actors["amy"].cursor, null, "an entry with no cursor means no cursor");
+	});
+
+	it("still trusts what the snapshot does name", () => {
+		let book = reducePresence(emptyPresence(), update(human("amy"), "old.ts", 1), T0);
+		book = reducePresence(book, {
+			type: "presence_state",
+			data: { actors: [{ actor: human("amy"), file: "new.ts", cursor: { line: 9, character: 1 } }] },
+		}, T0 + 1000);
+		assert.equal(book.actors["amy"].file, "new.ts");
+		assert.deepEqual(book.actors["amy"].cursor, { line: 9, character: 1 });
+	});
+});

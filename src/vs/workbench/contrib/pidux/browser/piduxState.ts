@@ -23,7 +23,7 @@
 import type { HubEvent, SessionRow } from '../protocol.js';
 import type { ServerLink } from '../missionControl/reducer.js';
 import {
-	applyServerLink, evictPresence, initialState, reduce, upsertServer,
+	applyServerLink, evictPresence, initialState, reduce, removeServer, upsertServer,
 } from '../missionControl/reducer.js';
 import type { MissionState } from '../missionControl/reducer.js';
 
@@ -96,7 +96,7 @@ const PRESENCE_INTERVAL_MS = 3_000;
  */
 export class PiduxState {
 	private state: MissionState = initialState();
-	private readonly servers: readonly ServerRef[];
+	private servers: readonly ServerRef[];
 	private readonly deps: PiduxStateDeps;
 	private readonly onDidChange: () => void;
 	private presenceTimer: any = undefined;
@@ -136,6 +136,26 @@ export class PiduxState {
 	/** The server list as accepted by parseServers (junk already dropped). */
 	getServers(): readonly ServerRef[] {
 		return this.servers;
+	}
+
+	/**
+	 * Adopt a re-read `pidux.servers`. Without this a daemon the user deleted
+	 * from settings keeps its sessions on screen forever, and its id stays
+	 * foldable by anything that names it.
+	 */
+	applyServers(servers: readonly ServerRef[]): void {
+		const kept = new Set(servers.map(s => s.id));
+		const now = this.deps.now();
+		for (const gone of this.servers) {
+			if (!kept.has(gone.id)) {
+				this.state = removeServer(this.state, gone.id);
+			}
+		}
+		this.servers = [...servers];
+		for (const srv of this.servers) {
+			this.state = upsertServer(this.state, srv.id, srv.name ?? srv.id, now);
+		}
+		this.onDidChange();
 	}
 
 	/** One hub frame from one server, straight from the extension's socket. */

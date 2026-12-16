@@ -272,6 +272,13 @@ export class HubManager {
     // an unjittered backoff brings them all back on the same tick.
     const delay = Math.round(entry.backoffMs * (0.5 + Math.random() * 0.5));
     entry.backoffMs = Math.min(entry.backoffMs * 2, MAX_BACKOFF_MS);
+    // One armed reconnect per server. The whole premise of this file is that the
+    // host's patched socket does not behave like the spec's, and a wrapper that
+    // dispatches `close` twice would otherwise arm two timers, connect two
+    // sockets, and let the orphan's own close arm more.
+    if (entry.reconnectTimer) {
+      clearTimeout(entry.reconnectTimer);
+    }
     entry.reconnectTimer = setTimeout(() => {
       this.connect(srv);
     }, delay);

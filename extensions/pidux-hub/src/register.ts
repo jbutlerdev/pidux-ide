@@ -13,6 +13,7 @@
  */
 import * as vscode from "vscode";
 import { HubManager, type Server } from "./hubManager.js";
+import { bridgeRequestError } from "./types.js";
 import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from "./vscodeFsProvider.js";
 import { PiduxLanguageFeatures, type LspServerSpec } from "./vscodeLsp.js";
 import { PiduxInlineCompletionProvider, type FimSettings } from "./vscodeFim.js";
@@ -182,17 +183,41 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!srv) {
       return { status: 0, body: { error: `unknown server ${serverId}` } };
     }
-    if (!request?.path?.startsWith("/api/")) {
-      // The panels only ever ask for daemon routes; a relative or absolute URL
-      // here means a builder was bypassed, and fetching it with the bearer
-      // token would send the token somewhere the settings never named.
-      return { status: 0, body: { error: `refusing to fetch ${String(request?.path)}` } };
+    const refused = bridgeRequestError(request);
+    if (refused) {
+      // Not a courtesy: this command runs with the user's bearer token and any
+      // extension can call executeCommand. See BRIDGE_ROUTES in types.ts.
+      return { status: 0, body: { error: refused } };
     }
-    const res = await fetchImpl(srv.baseUrl + request.path, {
-      method: request.method,
-      headers: { Authorization: `Bearer ${srv.token}`, "Content-Type": "application/json" },
-      body: request.body === undefined ? undefined : JSON.stringify(request.body),
-    });
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${srv.token}`,
+      "Content-Type": "application/json",
+    };
+    // Same headers rest() sends: without them the explorer works behind Cloudflare
+    // Access while every panel request 403s, and a 403 here looks like an empty
+    // server rather than a refused one.
+    if (srv.cfAccessClientId) {
+      headers["CF-Access-Client-Id"] = srv.cfAccessClientId;
+    }
+    if (srv.cfAccessClientSecret) {
+      headers["CF-Access-Client-Secret"] = srv.cfAccessClientSecret;
+    }
+    let res: Response;
+    try {
+      // A daemon that accepts the TCP connection and never answers (half-open VPN,
+      // asleep tunnel) would otherwise hang this await forever, and hydrate awaits
+      // the servers in order — one zombie would keep every later server's panels
+      // empty. A refused request and a timed-out one both come back as status 0 so
+      // the panel can say so.
+      res = await fetchImpl(srv.baseUrl + request.path, {
+        method: request.method,
+        headers,
+        body: request.body === undefined ? undefined : JSON.stringify(request.body),
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (err) {
+      return { status: 0, body: { error: `${request.method} ${request.path}: ${String((err as Error)?.message ?? err)}` } };
+    }
     let body: unknown;
     try {
       body = await res.json();
@@ -314,7 +339,7 @@ export function activate(context: vscode.ExtensionContext): void {
           changes.push(change);
         }
       }
-      return { sessions, changes };
+      return { sessions, changes, status: reply.status };
     }),
   );
 
