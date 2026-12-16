@@ -16,6 +16,11 @@ KEEP=0
 DAEMON=http://127.0.0.1:8899
 TOKEN=testtoken123
 ROOT_ABS=$HOME/pidux-test/repo
+# The inline-completion stub binds a port of its own. It used to be a hardcoded
+# 8891, so the smoke could not run while any other process held that port — and
+# it reported that as "the FIM feature is broken", which is a lie about the
+# product. Same lesson as the daemon settings above: it travels as an env var.
+FIM_PORT=${PIDUX_SMOKE_FIM_PORT:-8891}
 NODE=${NODE:-$(command -v node)}
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -82,7 +87,7 @@ cat > "$SMOKE/data/User/settings.json" <<EOJ
     }
   },
   "pidux.fim.enabled": true,
-  "pidux.fim.endpoint": "http://127.0.0.1:8891",
+  "pidux.fim.endpoint": "http://127.0.0.1:${FIM_PORT}",
   "pidux.fim.model": "fake-model",
   "pidux.fim.token": "faketoken",
   "pidux.fim.debounceMs": 10,
@@ -102,7 +107,7 @@ export PIDUX_SMOKE=1 PIDUX_SMOKE_OUT="$SMOKE/results.txt"
 # The extension host must talk to the SAME daemon this script was pointed at.
 # These used to be hardcoded in smoke.ts, so --daemon/--token changed only the
 # settings.json while the checks themselves kept hitting localhost.
-export PIDUX_SMOKE_URL="$DAEMON" PIDUX_SMOKE_TOKEN="$TOKEN" PIDUX_SMOKE_ROOT="$ROOT_ABS"
+export PIDUX_SMOKE_URL="$DAEMON" PIDUX_SMOKE_TOKEN="$TOKEN" PIDUX_SMOKE_ROOT="$ROOT_ABS" PIDUX_SMOKE_FIM_PORT="$FIM_PORT"
 cd "$HERE" || exit 1
 ( timeout "${SMOKE_TIMEOUT:-180}" ./scripts/code.sh \
     --no-sandbox --disable-gpu --disable-workspace-trust \
