@@ -59,6 +59,12 @@ jobs:
       # extensions/pidux-hub/out all deleted): these four commands, exit 0.
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm -C build install --frozen-lockfile --ignore-scripts
+      # A fork that merges upstream can silently re-acquire Copilot: an upstream
+      # merge that restores extensions/copilot/ puts a startup-activating Copilot
+      # back in every window, and the suite stayed green while that happened once
+      # because the launch disabled the offender instead of the build excluding it.
+      # Cheap, and it explains itself in English when it fails.
+      - run: ./scripts/pidux-no-microsoft-junk.sh
       # House rules, actually run. Upstream's own contribs report zero problems
       # from this same linter, so anything it reports here is ours — and 1990 of
       # them accumulated across a year of green CI precisely because no job ever

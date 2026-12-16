@@ -290,19 +290,16 @@ async function launchWorkbench(list: Server[], workspaceFolders: Array<{ uri: st
 		args: [
 			'.', wsFile,
 			'--no-sandbox', '--disable-gpu', '--disable-workspace-trust',
-			// Copilot walks the workspace for .github/agents and MCP servers through
-			// the pidux:// provider, and with it enabled the hub socket never came up
-			// at all — not within 120s, measured three times. Disabling it is a
-			// crutch, not a fix: the real answer is that a fork we own should not ship
-			// Copilot to walk anything, which is what the product.json/strip work is
-			// for. When it is gone from the build this line goes with it.
+			// No `--disable-extension` list here, on purpose. There used to be one for
+			// Copilot, whose workspace scans through the pidux:// provider kept the hub
+			// socket from ever coming up (120s, three runs) — and the suite was green
+			// while that happened, because disabling the offender is not the same as
+			// fixing it. Copilot is not in this build any more (see
+			// scripts/pidux-no-microsoft-junk.sh, run in CI), and vscode.git was
+			// measured fine all along: 10/10 with it enabled.
 			//
-			// vscode.git used to be here too. It does not belong: the suite is 10/10
-			// with git enabled (measured 2026-12-16), and git over pidux:// is a
-			// feature the product needs, not a flake to route around.
-			// shortcut: hides Copilot's activation starvation from CI; upgrade by
-			// deleting Copilot from the build and dropping this flag.
-			'--disable-extension', 'GitHub.copilot-chat',
+			// If a built-in ever starves activation again, fix the built-in. Do not
+			// re-add a flag that hides it from CI.
 			`--user-data-dir=${dataDir}`,
 			`--extensions-dir=${extDir}`,
 			'--disable-updates',

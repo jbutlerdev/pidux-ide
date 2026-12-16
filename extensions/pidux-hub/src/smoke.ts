@@ -85,7 +85,7 @@ let fimEndpoint: { server: http.Server; seen: SeenFim[] } | undefined;
  * (a provider that sent only the cursor's line would still "work" and produce
  * nonsense) and whether the model name from settings reached the wire.
  */
-async function startFimEndpoint(port = 8891): Promise<{ server: http.Server; seen: SeenFim[] }> {
+async function startFimEndpoint(port = Number(process.env.PIDUX_SMOKE_FIM_PORT) || 8891): Promise<{ server: http.Server; seen: SeenFim[] }> {
 	if (fimEndpoint) {
 		return fimEndpoint;
 	}
