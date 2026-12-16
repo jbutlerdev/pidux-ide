@@ -151,6 +151,11 @@ export interface FimOptions {
 const BRIDGE_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
   { method: 'GET', path: /^\/api\/sessions$/ },
   { method: 'GET', path: /^\/api\/sessions\/[^/]+\/changes$/ },
+  // The transcript the daemon parsed out of pi's jsonl. Read-only, and no wider a
+  // door than /changes: an extension that can already drive the agent with
+  // /prompt can read what it said. The panels need it because hub frames only
+  // carry what happened while the window was open.
+  { method: 'GET', path: /^\/api\/sessions\/[^/]+\/messages$/ },
   { method: 'GET', path: /^\/api\/fs\/roots$/ },
   {
     method: 'POST',
@@ -183,6 +188,19 @@ export function bridgeRequestError(request: {
   return BRIDGE_ROUTES.some((route) => route.method === method && route.path.test(path))
     ? undefined
     : `${method} ${path} is not a route the panels may request`;
+}
+
+/**
+ * The query string for a bridge request, built in one place: `path` stays the
+ * bare route so {@link bridgeRequestError} can keep refusing anything carrying a
+ * `?`, and the values are encoded here rather than by whoever built the request.
+ */
+export function querySuffix(query: Record<string, string | number> | undefined): string {
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(query ?? {})) {
+    parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+  }
+  return parts.length ? `?${parts.join('&')}` : '';
 }
 
 /**

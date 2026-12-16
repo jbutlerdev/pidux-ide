@@ -53,7 +53,7 @@ import { groupByFile } from './presenceOverlay/actorMap.js';
 import { composerHint, renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
-import { buildCreateSessionRequest, buildModeToggleRequest, buildPromptRequest } from './missionControl/requests.js';
+import { buildCreateSessionRequest, buildMessagesRequest, buildModeToggleRequest, buildPromptRequest, messageRowsToEntries } from './missionControl/requests.js';
 import { IPiduxService } from './piduxService.js';
 import type { ProposedChange } from './protocol.js';
 
@@ -259,6 +259,9 @@ export class MissionControlPane extends PiduxPane {
 	private sendButton: HTMLButtonElement | undefined;
 	private note: HTMLElement | undefined;
 	private sending = false;
+	/** Where the conversation pane is at for the session aimed at; the daemon owns the rows. */
+	private transcript: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
+	private transcriptWhy: string | undefined;
 
 	/**
 	 * A panel that can start a session but not talk to one is what "I'm also not
@@ -302,6 +305,9 @@ export class MissionControlPane extends PiduxPane {
 			return; // the pane is hidden
 		}
 		box.textContent = '';
+		// Stamped for the e2e and for anyone poking at the DOM: an empty box means
+		// something different depending on whether the ask is still out.
+		box.setAttribute('data-transcript', this.transcript);
 		// getState() is the store; the fold's read model is one call deeper.
 		const state = this.pidux.getState()?.getState();
 		const hint = composerHint(state, this.selected);
@@ -317,6 +323,26 @@ export class MissionControlPane extends PiduxPane {
 		if (!session) {
 			return;
 		}
+		if (!session.transcript.length) {
+			// An empty conversation has four different reasons and they need four
+			// different sentences — including the one where the daemon never located
+			// pi's transcript file, which otherwise reads as "this session said nothing"
+			// while it happily takes prompts.
+			const why = this.transcript === 'loading'
+				? localize('piduxTranscriptLoading', 'Reading the transcript…')
+				: this.transcript === 'failed'
+					? localize('piduxTranscriptFailed', 'The transcript could not be read: {0}', this.transcriptWhy ?? 'no response')
+					: session.sessionFile === null
+						? localize('piduxTranscriptUnfound', 'The daemon has not found this session’s transcript file yet — it still takes prompts.')
+						: localize('piduxTranscriptEmpty', 'Nothing said yet.');
+			const note = append(box, $('div.pidux-msg'));
+			note.classList.add('pidux-msg-note'); // the pane's own voice, not a row
+			const noteWho = append(note, $('span.pidux-msg-who'));
+			noteWho.textContent = 'pidux';
+			const noteText = append(note, $('span.pidux-msg-text'));
+			noteText.textContent = why;
+			return;
+		}
 		for (const entry of session.transcript.slice(-CONVERSATION_TAIL)) {
 			const el = append(box, $('div.pidux-msg'));
 			el.classList.add(`pidux-msg-${entry.kind}`);
@@ -325,6 +351,41 @@ export class MissionControlPane extends PiduxPane {
 			const body = append(el, $('span.pidux-msg-text'));
 			body.textContent = entry.text.length > 600 ? `${entry.text.slice(0, 600)}…` : entry.text;
 		}
+	}
+
+	/**
+	 * Pull the rows the daemon already parsed out of pi's jsonl. Hub frames only
+	 * carry what happened while this window was open, so without this a session
+	 * that has been talking for an hour opens as an empty box.
+	 */
+	private async readTranscript(): Promise<void> {
+		const target = this.selected;
+		if (!target) {
+			return;
+		}
+		this.transcript = 'loading';
+		this.transcriptWhy = undefined;
+		this.renderConversation();
+		const reply = await this.pidux.perform(target.serverId, buildMessagesRequest(target.sessionId));
+		// The person may have aimed at another session while this was in flight,
+		// and their answer must not be painted into this one.
+		if (!this.selected || this.selected.serverId !== target.serverId || this.selected.sessionId !== target.sessionId) {
+			return;
+		}
+		if (reply.status < 200 || reply.status >= 300) {
+			this.transcript = 'failed';
+			this.transcriptWhy = (reply.body as { error?: string } | undefined)?.error ?? `status ${reply.status}`;
+		} else {
+			const state = this.pidux.getState();
+			for (const entry of messageRowsToEntries(reply.body)) {
+				// The same object and the same id the live frame carries, so the
+				// reducer's seen-message set is what stops a hydrated row printing
+				// again when the tailer gets to it.
+				state?.ingest(target.serverId, { type: 'message', session_id: target.sessionId, data: entry });
+			}
+			this.transcript = 'ready';
+		}
+		this.renderConversation();
 	}
 
 	private async send(): Promise<void> {
@@ -358,6 +419,12 @@ export class MissionControlPane extends PiduxPane {
 				this.note.textContent = '';
 			}
 			await this.pidux.hydrateAll();
+			// Pull the rows rather than trusting that we were listening when the
+			// daemon broadcast them: the hub socket connects a moment after the window
+			// opens, and a prompt sent in that gap would otherwise never appear at all
+			// — the hub has no replay. Cheap, and it is what makes the first prompt of
+			// a freshly opened window show up.
+			await this.readTranscript();
 		} finally {
 			this.sending = false;
 			this.renderConversation();
@@ -411,7 +478,10 @@ export class MissionControlPane extends PiduxPane {
 				el.tabIndex = 0;
 				const choose = () => {
 					this.selected = { serverId, sessionId };
+					this.transcript = 'idle';
+					this.transcriptWhy = undefined;
 					this.repaint();
+					void this.readTranscript();
 				};
 				el.addEventListener('click', choose);
 				el.addEventListener('keydown', e => {

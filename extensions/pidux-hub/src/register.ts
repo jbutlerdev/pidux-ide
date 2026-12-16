@@ -17,7 +17,7 @@
  */
 import * as vscode from 'vscode';
 import { HubManager, type Server } from './hubManager.js';
-import { bridgeRequestError } from './types.js';
+import { bridgeRequestError, querySuffix } from './types.js';
 import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from './vscodeFsProvider.js';
 import { PiduxLanguageFeatures, type LspServerSpec } from './vscodeLsp.js';
 import { PiduxInlineCompletionProvider, type FimSettings } from './vscodeFim.js';
@@ -189,7 +189,7 @@ export function activate(context: vscode.ExtensionContext): void {
   /** Perform a builder's request against a configured server, as the daemon answers it. */
   const performFor = async (
     serverId: string,
-    request: { method: string; path: string; body?: unknown },
+    request: { method: string; path: string; query?: Record<string, string | number>; body?: unknown },
   ): Promise<{ status: number; body: unknown }> => {
     const srv = servers.get(serverId);
     if (!srv) {
@@ -221,7 +221,7 @@ export function activate(context: vscode.ExtensionContext): void {
       // the servers in order — one zombie would keep every later server's panels
       // empty. A refused request and a timed-out one both come back as status 0 so
       // the panel can say so.
-      res = await fetchImpl(srv.baseUrl + request.path, {
+      res = await fetchImpl(srv.baseUrl + request.path + querySuffix(request.query), {
         method: request.method,
         headers,
         body: request.body === undefined ? undefined : JSON.stringify(request.body),
