@@ -37,7 +37,7 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { IThemeService, registerThemingParticipant } from '../../../../platform/theme/common/themeService.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
-import { buttonBackground, buttonForeground, contrastBorder, descriptionForeground, editorForeground, focusBorder, inputBackground, inputBorder, inputForeground, listHoverBackground } from '../../../../platform/theme/common/colorRegistry.js';
+import { buttonBackground, buttonForeground, contrastBorder, descriptionForeground, editorForeground, focusBorder, listHoverBackground } from '../../../../platform/theme/common/colorRegistry.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
@@ -48,10 +48,10 @@ import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { buildReviewModel } from './diffWorkbench/hunks.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
-import { composerHint, renderMissionStrip, repoName } from './missionControl/missionControlView.js';
+import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
-import { buildCreateSessionRequest, buildMessagesRequest, buildModeToggleRequest, buildPromptRequest, messageRowsToEntries } from './missionControl/requests.js';
+import { buildCreateSessionRequest, buildMessagesRequest, buildModeToggleRequest, messageRowsToEntries } from './missionControl/requests.js';
 import { IPiduxService } from './piduxService.js';
 import type { ExecutionMode, InvolvedStrategy, ProposedChange } from './protocol.js';
 
@@ -256,10 +256,6 @@ export class MissionControlPane extends PiduxPane {
 			return this.pidux.getSelectedSession();
 		}
 	private conversation: HTMLElement | undefined;
-	private input: HTMLTextAreaElement | undefined;
-	private sendButton: HTMLButtonElement | undefined;
-	private note: HTMLElement | undefined;
-	private sending = false;
 	/** Where the conversation pane is at for the session aimed at; the daemon owns the rows. */
 	private transcript: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
 	private transcriptWhy: string | undefined;
@@ -272,24 +268,11 @@ export class MissionControlPane extends PiduxPane {
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
 		this.conversation = append(container, $('div.pidux-conversation'));
-		const box = append(container, $('div.pidux-composer'));
-		const input = append(box, $('textarea.pidux-input')) as HTMLTextAreaElement;
-		this.input = input;
-		input.rows = 2;
-		input.addEventListener('keydown', e => {
-			// Enter sends, Shift+Enter makes a newline: the two bindings a person
-			// guesses without reading a tooltip.
-			if (e.key === 'Enter' && !e.shiftKey) {
-				e.preventDefault();
-				void this.send();
-			}
-		});
-		const send = append(box, $('button.pidux-btn-send')) as HTMLButtonElement;
-		this.sendButton = send;
-		send.type = 'button';
-		send.textContent = localize('piduxSend', 'Send');
-		send.addEventListener('click', () => void this.send());
-		this.note = append(box, $('div.pidux-composer-note'));
+		// Read-only transcript, and deliberately no input box. Typing belongs to the
+		// Chat view (@pidux, registered by pidux-hub): two boxes that both post
+		// prompts to the same session is what made this feel unusable, and the
+		// platform's chat widget has modes, cancellation and history that a
+		// textarea in a session list can only imitate badly.
 		this.repaint();
 	}
 
@@ -299,10 +282,8 @@ export class MissionControlPane extends PiduxPane {
 	}
 
 	private renderConversation(): void {
-	const box = this.conversation;
-		const input = this.input;
-		const send = this.sendButton;
-		if (!box || !input || !send) {
+		const box = this.conversation;
+		if (!box) {
 			return; // the pane is hidden
 		}
 		box.textContent = '';
@@ -311,10 +292,6 @@ export class MissionControlPane extends PiduxPane {
 		box.setAttribute('data-transcript', this.transcript);
 		// getState() is the store; the fold's read model is one call deeper.
 		const state = this.pidux.getState()?.getState();
-		const hint = composerHint(state, this.selected);
-		input.disabled = hint !== undefined || this.sending;
-		send.disabled = input.disabled;
-		input.placeholder = hint ?? localize('piduxComposerPlaceholder', 'Ask this session to do something — Enter sends');
 		if (!this.selected || !state) {
 			box.style.display = 'none';
 			return;
@@ -389,48 +366,6 @@ export class MissionControlPane extends PiduxPane {
 		this.renderConversation();
 	}
 
-	private async send(): Promise<void> {
-		const target = this.selected;
-		const input = this.input;
-		if (!target || !input || this.sending) {
-			return;
-		}
-		const text = input.value.trim();
-		if (!text) {
-			return;
-		}
-		this.sending = true;
-		this.renderConversation();
-		try {
-			const reply = await this.pidux.perform(target.serverId, buildPromptRequest(target.sessionId, text));
-			if (reply.status < 200 || reply.status >= 300) {
-				const why = (reply.body as { error?: string } | undefined)?.error ?? `status ${reply.status}`;
-				if (this.note) {
-					this.note.textContent = localize('piduxSendFailed', 'The prompt was not accepted: {0}', why);
-				}
-				return; // the text stays put so it can be fixed and retried
-			}
-			// No local echo. The daemon broadcasts a `user_prompt` frame for what we
-			// just posted, and the reducer can only collapse duplicates that carry the
-			// same fingerprint — echoing here ourselves printed the line twice. The box
-			// stays disabled while the request is in flight, which is the half that had
-			// to feel immediate.
-			input.value = '';
-			if (this.note) {
-				this.note.textContent = '';
-			}
-			await this.pidux.hydrateAll();
-			// Pull the rows rather than trusting that we were listening when the
-			// daemon broadcast them: the hub socket connects a moment after the window
-			// opens, and a prompt sent in that gap would otherwise never appear at all
-			// — the hub has no replay. Cheap, and it is what makes the first prompt of
-			// a freshly opened window show up.
-			await this.readTranscript();
-		} finally {
-			this.sending = false;
-			this.renderConversation();
-		}
-	}
 
 	constructor(
 		options: IViewPaneOptions,
@@ -1060,10 +995,24 @@ class PiduxAIDefaults implements IWorkbenchContribution {
 
 	private static readonly OFF: readonly string[] = ['chat.disableAIFeatures', 'workbench.disableAICustomizations'];
 
+	private static readonly VALUES: ReadonlyArray<[string, string]> = [
+		// The chat widget's empty state takes its title from the *selected mode*,
+		// and a fresh session opened in Agent — the mode that paints "Build with
+		// Agent", "AI responses may be inaccurate" and the Generate Agent
+		// Instructions onboarding link. That is agent-mode furniture this gate
+		// cannot unregister, and asking is what a pidux session actually does.
+		['chat.newSession.defaultMode', 'ask'],
+	];
+
 	constructor(@IConfigurationService configurationService: IConfigurationService) {
 		for (const key of PiduxAIDefaults.OFF) {
 			if (configurationService.getValue<boolean>(key) !== true) {
 				void configurationService.updateValue(key, true, ConfigurationTarget.MEMORY);
+			}
+		}
+		for (const [key, value] of PiduxAIDefaults.VALUES) {
+			if (configurationService.getValue<string>(key) !== value) {
+				void configurationService.updateValue(key, value, ConfigurationTarget.MEMORY);
 			}
 		}
 	}
@@ -1124,9 +1073,6 @@ registerThemingParticipant((theme, collector) => {
 	const btnBg = theme.getColor(buttonBackground);
 	const btnFg = theme.getColor(buttonForeground);
 	const focus = theme.getColor(focusBorder);
-	const inputBg = theme.getColor(inputBackground);
-	const inputFg = theme.getColor(inputForeground);
-	const inputEdge = theme.getColor(inputBorder);
 	const rules = [
 		`.pidux-view { font-size: 13px; line-height: 1.35; }`,
 		`.pidux-list { display: flex; flex-direction: column; }`,
@@ -1158,12 +1104,6 @@ registerThemingParticipant((theme, collector) => {
 		`.pidux-msg { display: flex; gap: 6px; align-items: baseline; }`,
 		`.pidux-msg-who { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; flex: none; min-width: 46px; opacity: .75; }`,
 		`.pidux-msg-text { white-space: pre-wrap; word-break: break-word; font-size: 12px; }`,
-		`.pidux-composer { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 10px; }`,
-		inputBg && inputFg
-			? `.pidux-input { flex: 1 1 100%; min-height: 44px; resize: vertical; background: ${inputBg}; color: ${inputFg}; border: 1px solid ${inputEdge ?? 'transparent'}; border-radius: 3px; padding: 4px 6px; font-family: inherit; font-size: 12px; }`
-			: `.pidux-input { flex: 1 1 100%; min-height: 44px; resize: vertical; font-size: 12px; }`,
-		`.pidux-composer button { align-self: flex-start; }`,
-		muted ? `.pidux-composer-note { flex: 1 1 100%; color: ${muted}; font-size: 11px; }` : `.pidux-composer-note { flex: 1 1 100%; font-size: 11px; }`,
 	];
 	for (const rule of rules) {
 		if (rule) {

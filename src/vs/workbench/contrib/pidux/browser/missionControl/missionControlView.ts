@@ -10,7 +10,7 @@
  * (`ht()` + `DisposableStore`) and set the context keys; keeping the mapping
  * here is what makes the strip's ordering testable without the workbench.
  */
-import { type MissionState, foldSubagents, getSession, orderServers, orderSessions, pendingChanges, serverBadge } from './reducer.js';
+import { type MissionState, foldSubagents, orderServers, orderSessions, pendingChanges, serverBadge } from './reducer.js';
 import type { StripRow } from './missionControlContribution.js';
 
 const LIFE_TONE: Record<string, StripRow['tone']> = {
@@ -67,24 +67,6 @@ export function ago(iso: string | null, now: number): string | undefined {
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
-/**
- * Why the composer cannot send, or undefined when it can. Kept out of the DOM on
- * purpose: the three "cannot" cases — no target chosen, a target the server no
- * longer lists, nothing connected — are then assertable without a workbench.
- */
-export function composerHint(
-	state: MissionState | undefined,
-	selected: { serverId: string; sessionId: string } | undefined,
-): string | undefined {
-	if (!selected) {
-		return 'Select a session to talk to';
-	}
-	if (!state) {
-		return 'Still connecting…';
-	}
-	return getSession(state, selected.serverId, selected.sessionId) ? undefined : 'That session is gone';
-}
 
 /** `now` is injected so the same row can be asserted at a fixed instant in tests. */
 export function renderMissionStrip(state: MissionState, now: number): StripRow[] {

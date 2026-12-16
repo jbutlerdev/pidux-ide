@@ -14,7 +14,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { PiduxState, parseServers } from "../../../src/vs/workbench/contrib/pidux/browser/piduxState.js";
-import { ago, composerHint, repoName, renderMissionStrip } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/missionControlView.js";
+import { ago, repoName, renderMissionStrip } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/missionControlView.js";
 import { getSession } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/reducer.js";
 import { groupByFile } from "../../../src/vs/workbench/contrib/pidux/browser/presenceOverlay/actorMap.js";
 
@@ -302,30 +302,6 @@ describe("repoName()", () => {
 			assert.equal(repoName(cwd), want);
 		});
 	}
-});
-
-describe("composerHint", () => {
-	// The composer is the difference between "I can start a session" and "I can
-	// talk to it", and it is disabled in three different situations that look the
-	// same from outside. Each must say which one it is.
-	it("cannot send until a session is chosen", () => {
-		const { h } = sessionStrip();
-		assert.equal(composerHint(h.store.getState(), undefined), "Select a session to talk to");
-	});
-
-	it("can send to a session the server still lists", () => {
-		const { h } = sessionStrip();
-		assert.equal(composerHint(h.store.getState(), { serverId: "lab", sessionId: "s1" }), undefined);
-	});
-
-	it("says so when the chosen session went away", () => {
-		const { h } = sessionStrip();
-		assert.equal(composerHint(h.store.getState(), { serverId: "lab", sessionId: "gone" }), "That session is gone");
-	});
-
-	it("says it is still connecting rather than blaming the session", () => {
-		assert.equal(composerHint(undefined, { serverId: "lab", sessionId: "s1" }), "Still connecting…");
-	});
 });
 
 describe("unnamed session rows", () => {
