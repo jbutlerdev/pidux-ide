@@ -59,6 +59,12 @@ jobs:
       # extensions/pidux-hub/out all deleted): these four commands, exit 0.
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm -C build install --frozen-lockfile --ignore-scripts
+      # House rules, actually run. Upstream's own contribs report zero problems
+      # from this same linter, so anything it reports here is ours — and 1990 of
+      # them accumulated across a year of green CI precisely because no job ever
+      # invoked it. Scoped to the two vendored trees: the rest of the tree is
+      # upstream's to lint, and a job that fails on inherited noise gets ignored.
+      - run: npm run oxlint -- src/vs/workbench/contrib extensions/pidux-hub/src
       - run: npm run compile-client
       # The adapters in extensions/pidux-hub are compiled by the same gulp
       # pipeline; compile-client alone does not look at them, and they are the
