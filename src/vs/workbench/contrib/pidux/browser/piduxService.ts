@@ -87,6 +87,11 @@ export interface IPiduxService {
 	 * front of the user under a real server's name.
 	 */
 	knowsServer(serverId: string): boolean;
+	/**
+	 * Re-read `pidux.servers` and adopt it. Called when the two halves of this
+	 * feature disagree about what is configured — see the status handler.
+	 */
+	resyncServers(): Promise<void>;
 }
 
 export class PiduxService extends Disposable implements IPiduxService {
@@ -98,10 +103,20 @@ export class PiduxService extends Disposable implements IPiduxService {
 	private state: PiduxState | undefined;
 	private hydrating: Promise<void> | undefined;
 	private readonly hydrateFailed = new Set<string>();
+	private resyncing: Promise<void> | undefined;
 	private servers: readonly ServerRef[] = [];
 
 	knowsServer(serverId: string): boolean {
 		return this.servers.some(s => s.id === serverId);
+	}
+
+	resyncServers(): Promise<void> {
+		// One re-read at a time: the extension pushes a status per server per state
+		// change, and a burst of unknown ids is one re-read, not N.
+		if (!this.resyncing) {
+			this.resyncing = this.applyServers().finally(() => { this.resyncing = undefined; });
+		}
+		return this.resyncing;
 	}
 	private problems: string[] = [];
 	private starting: Promise<void> | undefined;
@@ -235,8 +250,21 @@ export class PiduxService extends Disposable implements IPiduxService {
 		}));
 		this._register(CommandsRegistry.registerCommand(BRIDGE_STATUS_COMMAND, (accessor, args: { serverId?: unknown; link?: unknown; latencyMs?: unknown; error?: unknown }) => {
 			const service = accessor.get<IPiduxService>(IPiduxService);
-			if (typeof args?.serverId !== 'string' || !service.knowsServer(args.serverId)) {
+			if (typeof args?.serverId !== 'string') {
 				return false;
+			}
+			if (!service.knowsServer(args.serverId)) {
+				// The extension is dialling a server this window has never heard of.
+				// The two halves each read `pidux.servers` and each get their own
+				// config event, and an externally edited settings.json does not
+				// reliably produce one for a contributed key — measured on a CI
+				// runner, where the extension adopted a newly added daemon, pushed its
+				// link state, and the panels went on saying "No pidux servers
+				// configured" forever. The dial *is* the news: re-read rather than
+				// drop it. (Frames stay refused for unknown ids — a link state costs
+				// nothing to honour, invented session rows do not.)
+				void service.resyncServers();
+				return true;
 			}
 			const link = args.link === 'connected' || args.link === 'reconnecting' || args.link === 'down'
 				? args.link
