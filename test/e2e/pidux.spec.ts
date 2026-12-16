@@ -703,7 +703,19 @@ test('the panels follow a pidux.servers edit without a window reload', async () 
 		// Not "something appeared": the row is the session that daemon owns, so the
 		// read-model was rebuilt against the newly adopted server and hydrated —
 		// which is the part a stale server list would silently skip.
-		await expect(wb.window.locator('.pidux-row-session').first()).toContainText('added later', { timeout: 60_000 });
+		const row = wb.window.locator('.pidux-row-session').first();
+		const seen = await row.waitFor({ state: 'visible', timeout: 60_000 }).then(() => true, () => false);
+		if (!seen) {
+			// A mute "element not found" cost two CI rounds to chase. The pane is
+			// required to explain itself, and so is this test: what it says, and what
+			// the setting actually holds now (vscode writes settings.json itself — an
+			// experiment recording state there can undo this write and look exactly
+			// like a pane that ignores config changes).
+			const pane = await wb.window.locator('.pidux-empty').first().textContent().catch(() => null);
+			const now = fs.readFileSync(path.join(wb.dir, 'user-data', 'User', 'settings.json'), 'utf8');
+			throw new Error(`no session row after the settings edit. Pane says: ${JSON.stringify(pane)}. settings.json now: ${now.slice(0, 400)}`);
+		}
+		await expect(row).toContainText('added later');
 	} finally {
 		await wb.close();
 	}
