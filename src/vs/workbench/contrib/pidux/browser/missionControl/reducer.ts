@@ -110,6 +110,15 @@ export interface SessionState {
 	stale: boolean;
 	transcript: TranscriptRow[];
 	seenMessageIds: Record<string, true>;
+	/**
+	 * Sentences already shown as a user row, by text, with the channel that showed
+	 * them. A user message reaches the panel twice by construction — once as the
+	 * `user_prompt` broadcast for the send and once as the row the tailer reads out
+	 * of pi's jsonl — carrying different ids, so neither id-based dedupe can see
+	 * they are one sentence. Only the *cross-channel* pair collapses: someone who
+	 * sends the same words twice over is two messages, and the panel must show two.
+	 */
+	seenUserTexts: Record<string, TranscriptRow['origin']>;
 	lastUserPrompt: { text: string; source: string; at: number } | null;
 	changes: Record<string, ProposedChange>;
 	changeOrder: string[];
@@ -186,6 +195,7 @@ export function touchSession(state: MissionState, serverId: ServerId, sessionId:
 				stale: false,
 				transcript: [],
 				seenMessageIds: {},
+				seenUserTexts: {},
 				lastUserPrompt: null,
 				changes: {},
 				changeOrder: [],
@@ -295,9 +305,14 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 				ts: entry.timestamp ?? '',
 				origin: 'message',
 			};
+			const textKey = row.kind === 'user' ? `utext:${row.text}` : undefined;
+			if (textKey && prev.seenUserTexts[textKey] === 'user_prompt') {
+				return next; // the send's own broadcast already showed this sentence
+			}
 			const patched: SessionState = {
 				...prev,
 				seenMessageIds: { ...prev.seenMessageIds, [entry.id]: true },
+				seenUserTexts: textKey ? { ...prev.seenUserTexts, [textKey]: 'message' } : prev.seenUserTexts,
 				// Out-of-order entries (tailer races, replay after reconnect) land
 				// in the right place because the transcript is ordered by ts, id —
 				// never by arrival.
@@ -323,6 +338,10 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 				&& now - prev.lastUserPrompt.at < USER_PROMPT_DEDUPE_MS) {
 				return next; // duplicate echo of the same send
 			}
+			const textKey = `utext:${data.text}`;
+			if (prev.seenUserTexts[textKey] === 'message') {
+				return next; // the tailed jsonl already showed this sentence
+			}
 			const row: TranscriptRow = {
 				key: `up:${data.text}:${source}:${prev.lastUserPrompt ? prev.lastUserPrompt.at + 1 : 0}`,
 				kind: 'user',
@@ -335,6 +354,7 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 			const patched: SessionState = {
 				...prev,
 				transcript: [...prev.transcript, row],
+				seenUserTexts: { ...prev.seenUserTexts, [textKey]: 'user_prompt' },
 				lastUserPrompt: { text: data.text, source, at: now },
 				stale: false,
 			};
