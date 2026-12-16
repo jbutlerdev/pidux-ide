@@ -358,3 +358,61 @@ describe("the transcript's own honesty", () => {
 		assert.equal(getSession(h.store.getState(), "lab", "s1")?.sessionFile, null);
 	});
 });
+
+describe("a user message has one row, whichever way it arrived", () => {
+	// The send broadcasts a `user_prompt` and the tailer later reads the same
+	// sentence out of pi's jsonl as a `message` row. Different ids, one sentence —
+	// on a daemon that finds the jsonl (CI does, the laptop did not) the panel
+	// printed it twice, which is the complaint that started this.
+	const prompt = (text: string) => ({ type: "user_prompt", session_id: "s1", data: { text, source: "remote" } });
+	const userRow = (id: string, text: string) => ({
+		type: "message",
+		session_id: "s1",
+		data: { id, timestamp: "2026-12-16T10:00:00Z", message: { role: "user", content: text } },
+	});
+	const agentRow = (id: string, text: string) => ({
+		type: "message",
+		session_id: "s1",
+		data: { id, timestamp: "2026-12-16T10:00:01Z", message: { role: "assistant", content: text } },
+	});
+	const rowsOf = (h: ReturnType<typeof store>) =>
+		(getSession(h.store.getState(), "lab", "s1")?.transcript ?? []).map(r => `${r.kind}:${r.text}`);
+
+	it("collapses the broadcast and the tailed row, broadcast first", () => {
+		const h = store();
+		h.store.ingest("lab", prompt("add a TODO comment") as any);
+		h.store.ingest("lab", userRow("jsonl-1", "add a TODO comment") as any);
+		assert.deepEqual(rowsOf(h), ["user:add a TODO comment"]);
+	});
+
+	it("collapses them the other way round too", () => {
+		const h = store();
+		h.store.ingest("lab", userRow("jsonl-1", "add a TODO comment") as any);
+		h.store.ingest("lab", prompt("add a TODO comment") as any);
+		assert.deepEqual(rowsOf(h), ["user:add a TODO comment"]);
+	});
+
+	it("does not confuse two sentences, or an agent echoing one back", () => {
+		const h = store();
+		h.store.ingest("lab", prompt("yes") as any);
+		h.store.ingest("lab", userRow("jsonl-2", "run it") as any);
+		h.store.ingest("lab", agentRow("jsonl-3", "yes") as any);
+		assert.deepEqual(rowsOf(h), ["user:yes", "user:run it", "agent:yes"]);
+	});
+});
+
+describe("the same words sent twice", () => {
+	// The cross-channel collapse must not turn into "the panel dedupes what you
+	// typed": asking again later is a second message and has to read as one.
+	it("keeps two sends of the same words as two messages", () => {
+		const h = store();
+		const send = (text: string) => h.store.ingest("lab", {
+			type: "user_prompt", session_id: "s1", data: { text, source: "remote" },
+		} as any);
+		send("run the tests");
+		h.clock.advance(60_000);
+		send("run the tests");
+		const rows = (getSession(h.store.getState(), "lab", "s1")?.transcript ?? []).map(r => `${r.kind}:${r.text}`);
+		assert.deepEqual(rows, ["user:run the tests", "user:run the tests"]);
+	});
+});
