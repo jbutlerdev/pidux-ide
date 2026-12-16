@@ -17,8 +17,10 @@
  *   PIDUXD_BIN          piduxd binary        (default: go build into $REPO/.cache)
  *   PIDUX_FAKE_PI_BIN   the fake pi child    (default: go build of testdata/fakepi)
  *   a built workbench   .build/electron/<applicationName> and out/main.js
- *   @playwright/test    npm i -D @playwright/test (no browser download needed —
- *                       _electron.launch drives the app's own Electron)
+ *   @playwright/test    already a devDependency of this repo — `pnpm install`
+ *                       (no browser download needed — _electron.launch drives
+ *                       the app's own Electron). Do not `npm i` it: this tree is
+ *                       pnpm-managed and CI installs it with --frozen-lockfile.
  * A headless box needs a display: xvfb-run -a npx playwright test test/e2e.
  *
  * NOTE on the previous version of this file: it drove a `page` fixture (an
