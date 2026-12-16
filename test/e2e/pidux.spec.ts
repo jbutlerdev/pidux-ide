@@ -817,3 +817,51 @@ test('the panel can start a session, and the daemon agrees it started', async ()
 		await wb.close();
 	}
 });
+
+test('nothing on screen offers Copilot', async () => {
+	// The extension is deleted and the contributions that advertised it are no
+	// longer registered, which scripts/pidux-no-microsoft-junk.sh checks
+	// statically. This is the other half: what a user can actually reach. An
+	// upstream merge that re-registers the install flow puts the sign-up CTA back
+	// in the palette and the "Open Chat" sparkle back in an empty editor group,
+	// and both would fail here rather than in someone's screenshot.
+	const a = await startServer('nobranding');
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+
+		// One query per open: the "no matching commands" state swallows a follow-up
+		// edit of the input, so each ask gets a fresh quick input.
+		const paletteRows = async (query: string): Promise<string[]> => {
+			await wb.window.keyboard.press('Escape');
+			await wb.window.keyboard.press('Control+Shift+p');
+			await wb.window.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 30_000 });
+			await wb.window.keyboard.type(query);
+			await wb.window.waitForTimeout(1500);
+			const out: string[] = [];
+			for (const r of await wb.window.locator('.quick-input-widget .monaco-list-row').all()) {
+				out.push((await r.textContent() ?? '').trim());
+			}
+			return out;
+		};
+
+		const offered = (await paletteRows('copilot')).filter(t => /copilot/i.test(t));
+		expect(offered, 'the command palette still offers a Copilot command').toEqual([]);
+
+		// …and that zero has to mean something: the same palette, seconds later, must
+		// happily match a command that does exist. Without this, a closed or empty
+		// quick input would "pass" by listing nothing.
+		const piduxRows = await paletteRows('pidux: New session');
+		expect(piduxRows.some(t => /new session/i.test(t)),
+			'the palette cannot find the pidux command, so the Copilot result proves nothing').toBe(true);
+		await wb.window.keyboard.press('Escape');
+
+		// The empty-editor-group sparkle is gated on `chatSetupHidden`, a context key
+		// only the Copilot install flow ever set. With that unregistered nothing
+		// should paint it — and no editor is open here, which is exactly when it
+		// used to appear.
+		await expect(wb.window.locator('.codicon-watermark-chat')).toHaveCount(0);
+	} finally {
+		await wb.close();
+	}
+});
