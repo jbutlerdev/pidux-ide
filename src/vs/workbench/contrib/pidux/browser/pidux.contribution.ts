@@ -18,8 +18,9 @@
  * empty — which is the failure mode this feature has been built around.
  */
 import { $, append } from '../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -34,21 +35,25 @@ import { INotificationService, Severity } from '../../../../platform/notificatio
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
-import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { IThemeService, registerThemingParticipant } from '../../../../platform/theme/common/themeService.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
+import { buttonBackground, buttonForeground, contrastBorder, descriptionForeground, editorForeground, focusBorder, inputBackground, inputBorder, inputForeground, listHoverBackground } from '../../../../platform/theme/common/colorRegistry.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
 import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
+import { ChatViewContainerId } from '../../chat/browser/chat.js';
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptorService, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { buildReviewModel } from './diffWorkbench/hunks.js';
 import { buildApplyRequest, buildRejectRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
-import { renderMissionStrip } from './missionControl/missionControlView.js';
+import { composerHint, renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
-import { buildCreateSessionRequest, buildModeToggleRequest } from './missionControl/requests.js';
+import { buildCreateSessionRequest, buildModeToggleRequest, buildPromptRequest } from './missionControl/requests.js';
 import { IPiduxService } from './piduxService.js';
 import type { ProposedChange } from './protocol.js';
 
@@ -126,6 +131,11 @@ abstract class PiduxPane extends ViewPane {
 
 		const store = this._register(new DisposableStore());
 		store.add(this.pidux.onDidChange(() => this.repaint()));
+		// "3m ago" is only honest if something repaints it. Hub frames are not
+		// periodic, so a session that went quiet would otherwise sit reading "just
+		// now" for the rest of the afternoon.
+		const tick = mainWindow.setInterval(() => this.repaint(), 30_000);
+		store.add({ dispose: () => { mainWindow.clearInterval(tick); } });
 		this.repaint();
 	}
 
@@ -235,9 +245,124 @@ interface RowActions {
 
 // ─── Mission Control ─────────────────────────────────────────────────────────
 
+/** How much of the conversation the panel repaints. The history is pi's; this is a glance. */
+const CONVERSATION_TAIL = 8;
+
 export class MissionControlPane extends PiduxPane {
 	static readonly ID = MISSION_CONTROL_ID;
 	static readonly TITLE = localize2('piduxMissionControl', 'Sessions');
+
+	/** The session the composer talks to. Clicking a row chooses it. */
+	private selected: { serverId: string; sessionId: string } | undefined;
+	private conversation: HTMLElement | undefined;
+	private input: HTMLTextAreaElement | undefined;
+	private sendButton: HTMLButtonElement | undefined;
+	private note: HTMLElement | undefined;
+	private sending = false;
+
+	/**
+	 * A panel that can start a session but not talk to one is what "I'm also not
+	 * able to chat with the session that we started" meant, so the chosen session's
+	 * conversation and the box that adds to it live under the list.
+	 */
+	protected override renderBody(container: HTMLElement): void {
+		super.renderBody(container);
+		this.conversation = append(container, $('div.pidux-conversation'));
+		const box = append(container, $('div.pidux-composer'));
+		const input = append(box, $('textarea.pidux-input')) as HTMLTextAreaElement;
+		this.input = input;
+		input.rows = 2;
+		input.addEventListener('keydown', e => {
+			// Enter sends, Shift+Enter makes a newline: the two bindings a person
+			// guesses without reading a tooltip.
+			if (e.key === 'Enter' && !e.shiftKey) {
+				e.preventDefault();
+				void this.send();
+			}
+		});
+		const send = append(box, $('button.pidux-btn-send')) as HTMLButtonElement;
+		this.sendButton = send;
+		send.type = 'button';
+		send.textContent = localize('piduxSend', 'Send');
+		send.addEventListener('click', () => void this.send());
+		this.note = append(box, $('div.pidux-composer-note'));
+		this.repaint();
+	}
+
+	protected override repaint(): void {
+		super.repaint();
+		this.renderConversation();
+	}
+
+	private renderConversation(): void {
+	const box = this.conversation;
+		const input = this.input;
+		const send = this.sendButton;
+		if (!box || !input || !send) {
+			return; // the pane is hidden
+		}
+		box.textContent = '';
+		// getState() is the store; the fold's read model is one call deeper.
+		const state = this.pidux.getState()?.getState();
+		const hint = composerHint(state, this.selected);
+		input.disabled = hint !== undefined || this.sending;
+		send.disabled = input.disabled;
+		input.placeholder = hint ?? localize('piduxComposerPlaceholder', 'Ask this session to do something — Enter sends');
+		if (!this.selected || !state) {
+			box.style.display = 'none';
+			return;
+		}
+		box.style.display = 'block';
+		const session = getSession(state, this.selected.serverId, this.selected.sessionId);
+		if (!session) {
+			return;
+		}
+		for (const entry of session.transcript.slice(-CONVERSATION_TAIL)) {
+			const el = append(box, $('div.pidux-msg'));
+			el.classList.add(`pidux-msg-${entry.kind}`);
+			const who = append(el, $('span.pidux-msg-who'));
+			who.textContent = entry.kind === 'user' ? 'you' : entry.kind;
+			const body = append(el, $('span.pidux-msg-text'));
+			body.textContent = entry.text.length > 600 ? `${entry.text.slice(0, 600)}…` : entry.text;
+		}
+	}
+
+	private async send(): Promise<void> {
+		const target = this.selected;
+		const input = this.input;
+		if (!target || !input || this.sending) {
+			return;
+		}
+		const text = input.value.trim();
+		if (!text) {
+			return;
+		}
+		this.sending = true;
+		this.renderConversation();
+		try {
+			const reply = await this.pidux.perform(target.serverId, buildPromptRequest(target.sessionId, text));
+			if (reply.status < 200 || reply.status >= 300) {
+				const why = (reply.body as { error?: string } | undefined)?.error ?? `status ${reply.status}`;
+				if (this.note) {
+					this.note.textContent = localize('piduxSendFailed', 'The prompt was not accepted: {0}', why);
+				}
+				return; // the text stays put so it can be fixed and retried
+			}
+			// No local echo. The daemon broadcasts a `user_prompt` frame for what we
+			// just posted, and the reducer can only collapse duplicates that carry the
+			// same fingerprint — echoing here ourselves printed the line twice. The box
+			// stays disabled while the request is in flight, which is the half that had
+			// to feel immediate.
+			input.value = '';
+			if (this.note) {
+				this.note.textContent = '';
+			}
+			await this.pidux.hydrateAll();
+		} finally {
+			this.sending = false;
+			this.renderConversation();
+		}
+	}
 
 	constructor(
 		options: IViewPaneOptions,
@@ -270,25 +395,56 @@ export class MissionControlPane extends PiduxPane {
 
 	protected renderRows(container: HTMLElement, state: MissionState): void {
 		const actions: RowActions = { execute: (command, args) => void this.commandService.executeCommand(command, args) };
-		for (const row of renderMissionStrip(state)) {
+		for (const row of renderMissionStrip(state, Date.now())) {
 			const [serverId, ...rest] = row.id.split('/');
 			const sessionId = rest.join('/');
 			const el = rowElement(row.kind, { id: row.id, tone: row.tone });
 			if (row.kind === 'session') {
 				el.setAttribute('data-server-id', serverId);
 				el.setAttribute('data-session-id', sessionId);
+				// The absolute path is recovered on hover, which is where it belongs:
+				// on the face of the row it was the loudest thing and the least useful.
+				el.title = row.title ?? '';
+				// Choosing the session is what makes the composer able to send at all,
+				// so being the obvious thing to click has to be one of its jobs.
+				el.classList.add('pidux-row-clickable');
+				el.tabIndex = 0;
+				const choose = () => {
+					this.selected = { serverId, sessionId };
+					this.repaint();
+				};
+				el.addEventListener('click', choose);
+				el.addEventListener('keydown', e => {
+					if (e.key === 'Enter' || e.key === ' ') {
+						e.preventDefault();
+						choose();
+					}
+				});
+				if (this.selected?.serverId === serverId && this.selected.sessionId === sessionId) {
+					el.setAttribute('data-selected', 'true');
+				}
 			}
-			text(el, 'pidux-label', row.label);
+			const head = append(el, $('div.pidux-row-head'));
+			if (row.status) {
+				const status = append(head, $('span.pidux-status'));
+				status.textContent = row.status;
+			}
+			const label = append(head, $('span.pidux-label'));
+			label.textContent = row.label;
 			if (row.description) {
 				text(el, 'pidux-desc', row.description);
 			}
+			if (row.meta) {
+				text(el, 'pidux-meta', row.meta);
+			}
 			if (row.kind === 'session') {
+				const acts = append(el, $('div.pidux-actions'));
 				if (row.context['pidux.session.canSteer']) {
-					button(el, 'pidux-btn-abort', localize('piduxAbort', 'Abort'), () => actions.execute(PIDUX_ABORT_COMMAND, { serverId, sessionId }));
+					button(acts, 'pidux-btn-abort', localize('piduxAbort', 'Abort'), () => actions.execute(PIDUX_ABORT_COMMAND, { serverId, sessionId }));
 				}
 				const session = getSession(state, serverId, sessionId);
 				if (session) {
-					button(el, 'pidux-btn-mode', session.executionMode === 'involved' ? 'involved' : 'auto',
+					button(acts, 'pidux-btn-mode', session.executionMode === 'involved' ? 'involved' : 'auto',
 						() => actions.execute(PIDUX_SET_MODE_COMMAND, { serverId, sessionId, executionMode: session.executionMode, involvedStrategy: session.involvedStrategy }));
 				}
 			}
@@ -547,30 +703,45 @@ class NewSessionCommand extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor): Promise<void> {
-		// Both services are taken up front: a workbench accessor is only valid
+		// All services are taken up front: a workbench accessor is only valid
 		// synchronously during the command's invocation, and touching it after an
 		// await throws "Illegal state: service accessor is only valid during the
 		// invocation of its target method" — which is exactly what it did.
 		const pidux = accessor.get(IPiduxService);
 		const workspace = accessor.get(IWorkspaceContextService);
+		const quick = accessor.get(IQuickInputService);
+		const folders = workspace.getWorkspace().folders.filter(f => f.uri.scheme === 'pidux');
 		const servers = await pidux.ensureServers();
 		if (!servers.length) {
 			throw new Error('no pidux server is configured (set "pidux.servers" in your settings)');
 		}
-		const folders = workspace.getWorkspace().folders
-			.filter(f => f.uri.scheme === 'pidux');
 		const server = servers.find(s => folders.some(f => f.uri.authority === s.id)) ?? servers[0];
 		const label = server.name || server.id;
-		let cwd = folders.find(f => f.uri.authority === server.id)?.uri.path;
-		if (!cwd) {
-			// No pidux folder in this window: ask the daemon where it is allowed to
-			// work rather than inventing a path.
-			const reply = await pidux.perform(server.id, { method: 'GET', path: '/api/fs/roots' });
-			const roots = (reply.body as { roots?: Array<{ path?: unknown }> } | undefined)?.roots ?? [];
-			cwd = roots.find(r => typeof r?.path === 'string')?.path as string | undefined;
-		}
-		if (!cwd) {
+		// Which repository? The window's own pidux folder plus whatever the daemon
+		// says it may serve — and if there is more than one, the user chooses. There
+		// used to be no choice at all, which is how "it started in the wrong repo"
+		// became the complaint. A cancelled pick is not a failure, so it returns.
+		const rootsReply = await pidux.perform(server.id, { method: 'GET', path: '/api/fs/roots' });
+		const rootPaths = ((rootsReply.body as { roots?: Array<{ path?: unknown }> } | undefined)?.roots ?? [])
+			.map(r => (typeof r?.path === 'string' ? r.path : undefined))
+			.filter((p): p is string => !!p);
+		const candidates = [...new Set([
+			...folders.filter(f => f.uri.authority === server.id).map(f => f.uri.path),
+			...rootPaths,
+		])];
+		if (!candidates.length) {
 			throw new Error(`${label}: nowhere to start — open a pidux folder or add an fs root to the daemon`);
+		}
+		let cwd = candidates[0];
+		if (candidates.length > 1) {
+			const picked = await quick.pick(
+				candidates.map(p => ({ id: p, label: repoName(p), description: p })),
+				{ placeHolder: `${label}: which repository should this session work in?` },
+			);
+			if (!picked) {
+				return;
+			}
+			cwd = picked.id;
 		}
 		const res = await pidux.perform(server.id, buildCreateSessionRequest(cwd, cwd.split('/').filter(Boolean).pop()));
 		// Not `>= 400`: perform() reports an extension that never answered as status
@@ -738,3 +909,106 @@ class PiduxAIDefaults implements IWorkbenchContribution {
 }
 
 registerWorkbenchContribution2(PiduxAIDefaults.ID, PiduxAIDefaults, WorkbenchPhase.BlockRestore);
+
+/**
+ * pidux talks to daemon sessions, not to Copilot providers, so the upstream Chat
+ * view has nothing to talk to — yet leaving it registered means it fills the
+ * auxiliary bar with "Build with Agent", a Models picker and sign-in nags. Its
+ * own `when` clause already knows how to disappear: it hides when `chatSetupHidden`
+ * is set. The contribution that used to set it is unregistered (this product has no
+ * Copilot to install), and an unset context key reads as "not hidden", so the key
+ * is set here instead of forking the ~1800 files of chat UI out of the tree.
+ */
+class HideCopilotChatContribution extends Disposable implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.pidux.hideCopilotChat';
+
+	constructor(
+		@IContextKeyService contextKeyService: IContextKeyService,
+		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
+	) {
+		super();
+		// setForceHidden is the switch upstream provides for exactly this (the account
+		// policy gate uses it too) and it survives the entitlement service's own
+		// context-key updates; the raw key is the documented fallback for a product
+		// with no defaultChatAgent, which is closer to what pidux is.
+		chatEntitlementService.setForceHidden(true);
+		ChatEntitlementContextKeys.Setup.hidden.bindTo(contextKeyService).set(true);
+		// …and the key is not enough on its own: the view also shows when the Copilot
+		// extension is missing or no participant is registered, which is exactly what a
+		// Copilot-free product looks like to that `when` clause. Deregistering the
+		// container is the same thing that happens when an extension is disabled, so
+		// the auxiliary bar drops it — and any restored layout that named it — instead
+		// of rendering a pane with nothing behind it.
+		const chatContainer = viewContainers.get(ChatViewContainerId);
+		if (chatContainer) {
+			viewsRegistry.deregisterViews(viewsRegistry.getViews(chatContainer), chatContainer);
+			viewContainers.deregisterViewContainer(chatContainer);
+		}
+	}
+}
+registerWorkbenchContribution2(HideCopilotChatContribution.ID, HideCopilotChatContribution, WorkbenchPhase.BlockStartup);
+
+// ─── styling ────────────────────────────────────────────────────────────────
+
+/**
+ * The panes are plain DOM, so they are styled from here rather than a .css file:
+ * an inline participant can use the active theme's own colours instead of
+ * guessing at them, and it needs no build wiring. Before this the rows had no
+ * styling at all — same size, same colour, absolute path the loudest thing on
+ * the row — which is the reason "the session information is unreadable".
+ */
+registerThemingParticipant((theme, collector) => {
+	const fg = theme.getColor(editorForeground);
+	const muted = theme.getColor(descriptionForeground);
+	const hover = theme.getColor(listHoverBackground);
+	const border = theme.getColor(contrastBorder);
+	const btnBg = theme.getColor(buttonBackground);
+	const btnFg = theme.getColor(buttonForeground);
+	const focus = theme.getColor(focusBorder);
+	const inputBg = theme.getColor(inputBackground);
+	const inputFg = theme.getColor(inputForeground);
+	const inputEdge = theme.getColor(inputBorder);
+	const rules = [
+		`.pidux-view { font-size: 13px; line-height: 1.35; }`,
+		`.pidux-list { display: flex; flex-direction: column; }`,
+		`.pidux-row { padding: 7px 10px; border-left: 2px solid transparent; }`,
+		hover ? `.pidux-row:hover { background-color: ${hover}; }` : ``,
+		border ? `.pidux-row + .pidux-row { border-top: 1px solid ${border}; }` : ``,
+		`.pidux-row-head { display: flex; align-items: baseline; gap: 6px; }`,
+		fg
+			? `.pidux-label { color: ${fg}; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }`
+			: `.pidux-label { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }`,
+		`.pidux-status { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; flex: none; opacity: .8; }`,
+		muted
+			? `.pidux-meta, .pidux-desc { color: ${muted}; font-size: 11px; }`
+			: `.pidux-meta, .pidux-desc { font-size: 11px; }`,
+		`.pidux-desc { margin-top: 2px; }`,
+		// The status word is the reason to glance at a row, so it must not read as
+		// part of the name.
+		`.pidux-row[data-tone="ok"] .pidux-status, .pidux-row[data-tone="warn"] .pidux-status, .pidux-row[data-tone="error"] .pidux-status { opacity: 1; font-weight: 600; }`,
+		`.pidux-actions { display: flex; gap: 5px; margin-top: 5px; }`,
+		btnBg && btnFg
+			? `.pidux-row button { background: ${btnBg}; color: ${btnFg}; border: none; border-radius: 3px; font-size: 11px; padding: 2px 7px; cursor: pointer; }`
+			: `.pidux-row button { font-size: 11px; padding: 2px 7px; }`,
+		focus ? `.pidux-row button:hover { outline: 1px solid ${focus}; }` : ``,
+		muted ? `.pidux-empty { color: ${muted}; padding: 8px 10px; font-size: 12px; }` : `.pidux-empty { padding: 8px 10px; font-size: 12px; }`,
+		border ? `.pidux-hunk { border-left: 2px solid ${border}; padding-left: 6px; margin: 4px 0; }` : `.pidux-hunk { margin: 4px 0; }`,
+		`.pidux-row-clickable { cursor: pointer; }`,
+		focus ? `.pidux-row[data-selected="true"] { border-left-color: ${focus}; }` : ``,
+		`.pidux-conversation { display: flex; flex-direction: column; gap: 4px; padding: 4px 10px; }`,
+		`.pidux-msg { display: flex; gap: 6px; align-items: baseline; }`,
+		`.pidux-msg-who { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; flex: none; min-width: 46px; opacity: .75; }`,
+		`.pidux-msg-text { white-space: pre-wrap; word-break: break-word; font-size: 12px; }`,
+		`.pidux-composer { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 10px; }`,
+		inputBg && inputFg
+			? `.pidux-input { flex: 1 1 100%; min-height: 44px; resize: vertical; background: ${inputBg}; color: ${inputFg}; border: 1px solid ${inputEdge ?? 'transparent'}; border-radius: 3px; padding: 4px 6px; font-family: inherit; font-size: 12px; }`
+			: `.pidux-input { flex: 1 1 100%; min-height: 44px; resize: vertical; font-size: 12px; }`,
+		`.pidux-composer button { align-self: flex-start; }`,
+		muted ? `.pidux-composer-note { flex: 1 1 100%; color: ${muted}; font-size: 11px; }` : `.pidux-composer-note { flex: 1 1 100%; font-size: 11px; }`,
+	];
+	for (const rule of rules) {
+		if (rule) {
+			collector.addRule(rule);
+		}
+	}
+});

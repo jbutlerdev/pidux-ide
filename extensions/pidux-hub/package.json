@@ -15,7 +15,8 @@
   ],
   "main": "./out/register",
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onFileSystem:pidux"
   ],
   "capabilities": {
     "virtualWorkspaces": true

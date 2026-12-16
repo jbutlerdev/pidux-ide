@@ -118,6 +118,14 @@ export interface SessionState {
 	notifications: SessionNotification[];
 	presence: PresenceBook;
 	lastActiveAt: string | null;
+	/**
+	 * From the hydrate row: what it runs on and how far along it is. Live frames
+	 * do not carry them, so they only ever improve, never regress to null/0.
+	 * Without them a row can say nothing about a session except its path, which is
+	 * what made the strip read as an unreadable file listing.
+	 */
+	model: string | null;
+	messageCount: number;
 	/** bumped on every change to this session so views can diff cheaply. */
 	revision: number;
 }
@@ -179,6 +187,8 @@ export function touchSession(state: MissionState, serverId: ServerId, sessionId:
 				notifications: [],
 				presence: emptyPresence(),
 				lastActiveAt: null,
+				model: null,
+				messageCount: 0,
 				revision: 0,
 			},
 		},
@@ -239,6 +249,8 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 				executionMode: row.execution_mode || prev.executionMode,
 				involvedStrategy: row.involved_strategy || prev.involvedStrategy,
 				lastActiveAt: row.last_active_at || prev.lastActiveAt,
+				model: row.model ?? prev.model,
+				messageCount: row.message_count ?? prev.messageCount,
 				stale: false,
 			};
 			// A row only speaks for `status` before any live frame has (late

@@ -14,7 +14,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { PiduxState, parseServers } from "../../../src/vs/workbench/contrib/pidux/browser/piduxState.js";
-import { renderMissionStrip } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/missionControlView.js";
+import { ago, composerHint, repoName, renderMissionStrip } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/missionControlView.js";
 import { groupByFile } from "../../../src/vs/workbench/contrib/pidux/browser/presenceOverlay/actorMap.js";
 
 function makeClock(start = 1_000) {
@@ -103,7 +103,7 @@ describe("PiduxState", () => {
 		const h = store();
 		h.store.ingest("lab", SESSION_FRAME as any);
 		h.store.ingest("lab", PROPOSED_FRAME as any);
-		const rows = renderMissionStrip(h.store.getState());
+		const rows = renderMissionStrip(h.store.getState(), h.clock.now());
 		assert.deepEqual(rows.map(r => r.kind), ["server", "session"]);
 		assert.equal(rows[0].label, "Lab box", "the server's own name, not its id");
 		assert.equal(rows[1].label, "auth refactor");
@@ -116,7 +116,7 @@ describe("PiduxState", () => {
 		const h = store([{ id: "a", baseUrl: "http://a", token: "t" }, { id: "b", baseUrl: "http://b", token: "t" }]);
 		h.store.ingest("a", { type: "session", session_id: "s1", data: { id: "s1", mode: "hosted", name: "in A", cwd: "/a", status: "idle" } } as any);
 		h.store.ingest("b", { type: "session", session_id: "s1", data: { id: "s1", mode: "hosted", name: "in B", cwd: "/b", status: "idle" } } as any);
-		const labels = renderMissionStrip(h.store.getState()).filter(r => r.kind === "session").map(r => r.label);
+		const labels = renderMissionStrip(h.store.getState(), h.clock.now()).filter(r => r.kind === "session").map(r => r.label);
 		assert.deepEqual(labels, ["in A", "in B"], "the same session id on two servers is two sessions");
 	});
 
@@ -125,7 +125,7 @@ describe("PiduxState", () => {
 		for (const junk of [undefined, null, {}, { type: 42 }, "text"]) {
 			h.store.ingest("lab", junk as any);
 		}
-		assert.equal(renderMissionStrip(h.store.getState()).length, 1, "only the server badge survives");
+		assert.equal(renderMissionStrip(h.store.getState(), h.clock.now()).length, 1, "only the server badge survives");
 	});
 
 	it("hydrates from /api/sessions rows and counts what it accepted", () => {
@@ -136,7 +136,7 @@ describe("PiduxState", () => {
 			undefined,
 		] as any);
 		assert.equal(accepted, 1);
-		const rows = renderMissionStrip(h.store.getState());
+		const rows = renderMissionStrip(h.store.getState(), h.clock.now());
 		assert.equal(rows[1].label, "from list");
 		assert.equal(rows[1].tone, "warn", "an exited session is not shown as healthy");
 	});
@@ -144,10 +144,10 @@ describe("PiduxState", () => {
 	it("reports the link the extension's socket reports", () => {
 		const h = store();
 		h.store.link("lab", "connected", { latencyMs: 12 });
-		let badge = renderMissionStrip(h.store.getState())[0];
+		let badge = renderMissionStrip(h.store.getState(), h.clock.now())[0];
 		assert.equal(badge.tone, "ok");
 		h.store.link("lab", "down", { error: "no frames" });
-		badge = renderMissionStrip(h.store.getState())[0];
+		badge = renderMissionStrip(h.store.getState(), h.clock.now())[0];
 		assert.equal(badge.tone, "error");
 	});
 
@@ -201,5 +201,143 @@ describe("applyServers — a settings edit without a window reload", () => {
 		h.store.applyServers([{ id: "lab", baseUrl: "http://h:8899", token: "t", name: "Lab box" }]);
 		assert.equal(h.store.getState().sessions["lab\u0000s1"], undefined, "a removed daemon's rows must not survive a round trip");
 		assert.ok(h.store.getState().servers["lab"], "but the badge is back, waiting for hydration");
+	});
+});
+
+// ─── what a session row actually tells you ──────────────────────────────────
+// These exist because the first version of the strip showed a session as
+//   repo
+//   /home/jbutler/pidux-manual/repo
+//   [auto]
+// — no status, no size, no model, no age, and the absolute path as the loudest
+// thing on the row. A screenshot of that is what "the session information is
+// terrible" meant. Every assertion below is a line a person can read off the
+// panel, which is the only standard that mattered here.
+
+const ROW: Record<string, unknown> = {
+	id: "s1", mode: "hosted", name: "auth refactor", cwd: "/home/dev/src/billing-api",
+	status: "idle", model: null, provider: null, pid: null, session_file: null,
+	created_at: "1970-01-01T00:00:00.000Z", last_active_at: null, message_count: 0,
+	archived: false, execution_mode: "auto", involved_strategy: "virtual",
+};
+
+/** One session, folded the way hydration folds it, rendered at a fixed instant. */
+function sessionStrip(over: Record<string, unknown> = {}, activeMsAgo?: number) {
+	const h = store();
+	const row: Record<string, unknown> = { ...ROW, ...over };
+	if (activeMsAgo !== undefined) {
+		row.last_active_at = new Date(h.clock.now() - activeMsAgo).toISOString();
+	}
+	h.store.ingestRows("lab", [row as never]);
+	return { h, row: renderMissionStrip(h.store.getState(), h.clock.now()).find(r => r.kind === "session")! };
+}
+
+const sessionOf = (over: Record<string, unknown> = {}, activeMsAgo?: number) => sessionStrip(over, activeMsAgo).row;
+
+describe("session row information", () => {
+	it("says repo · size · model · age on the face of the row", () => {
+		const row = sessionOf({ model: "claude-sonnet-4", message_count: 3 }, 120_000);
+		assert.equal(row.meta, "billing-api · 3 messages · claude-sonnet-4 · 2m ago");
+	});
+
+	it("keeps the absolute path off the row but recoverable on hover", () => {
+		const row = sessionOf();
+		assert.ok(!row.meta!.includes("/home/dev"), "the absolute path must not dominate the row");
+		assert.ok(row.title!.includes("/home/dev/src/billing-api"), "…and it must still be reachable");
+	});
+
+	it("falls back to the folder name when the daemon has no name for it", () => {
+		assert.equal(sessionOf({ name: null }).label, "billing-api");
+		assert.equal(sessionOf({ name: "auth refactor" }).label, "auth refactor");
+	});
+
+	// The status word is the whole reason to glance at the panel: which of these is
+	// working, which is finished, which died.
+	// The daemon's own vocabulary (see mapStatus in the reducer). Anything else it
+	// might one day say has to read as "unknown" rather than as a blank.
+	for (const [status, want] of [
+		["running", "running"], ["idle", "idle"], ["exited", "exited"],
+		["detached", "detached"], ["closed", "closed"], ["teleporting", "unknown"],
+	] as const) {
+		it(`calls a ${status} session "${want}"`, () => {
+			assert.equal(sessionOf({ status }).status, want);
+		});
+	}
+
+	it("does not claim messages it was never told about", () => {
+		// A row that says "0 messages" when the daemon never reported a count is a
+		// row making something up.
+		const row = sessionOf({ message_count: 0 }, 5_000);
+		assert.equal(row.meta, "billing-api · just now");
+	});
+
+	it("leaves the description empty when nothing needs the user", () => {
+		assert.equal(sessionOf().description, undefined);
+	});
+});
+
+describe("ago()", () => {
+	for (const [ms, want] of [
+		[1_000, "just now"], [44_000, "just now"], [60_000, "1m ago"], [120_000, "2m ago"],
+		[3_600_000, "1h ago"], [2 * 86_400_000, "2d ago"],
+	] as const) {
+		it(`${ms}ms is "${want}"`, () => {
+			assert.equal(ago(new Date(1_000 - ms).toISOString(), 1_000), want);
+		});
+	}
+
+	it("says nothing rather than guessing about a session that never moved", () => {
+		assert.equal(ago(null, 1_000), undefined);
+		assert.equal(ago("yesterday", 1_000), undefined);
+	});
+});
+
+describe("repoName()", () => {
+	for (const [cwd, want] of [
+		["/home/dev/src/billing-api", "billing-api"], ["/repo", "repo"], ["repo", "repo"],
+		["/", "/"], ["", ""],
+	] as const) {
+		it(`reads ${cwd || "(empty)"} as "${want}"`, () => {
+			assert.equal(repoName(cwd), want);
+		});
+	}
+});
+
+describe("composerHint", () => {
+	// The composer is the difference between "I can start a session" and "I can
+	// talk to it", and it is disabled in three different situations that look the
+	// same from outside. Each must say which one it is.
+	it("cannot send until a session is chosen", () => {
+		const { h } = sessionStrip();
+		assert.equal(composerHint(h.store.getState(), undefined), "Select a session to talk to");
+	});
+
+	it("can send to a session the server still lists", () => {
+		const { h } = sessionStrip();
+		assert.equal(composerHint(h.store.getState(), { serverId: "lab", sessionId: "s1" }), undefined);
+	});
+
+	it("says so when the chosen session went away", () => {
+		const { h } = sessionStrip();
+		assert.equal(composerHint(h.store.getState(), { serverId: "lab", sessionId: "gone" }), "That session is gone");
+	});
+
+	it("says it is still connecting rather than blaming the session", () => {
+		assert.equal(composerHint(undefined, { serverId: "lab", sessionId: "s1" }), "Still connecting…");
+	});
+});
+
+describe("unnamed session rows", () => {
+	// The screenshot that prompted this: an unnamed session read "IDLE repo ·
+	// repo · just now" — the folder name twice because the label falls back to it.
+	it("does not print the folder twice when the session has no name", () => {
+		const row = sessionOf({ name: null, model: "sonnet", message_count: 3 }, 120_000);
+		assert.equal(row.label, "billing-api");
+		assert.equal(row.meta, "3 messages · sonnet · 2m ago");
+	});
+
+	it("keeps the folder on the quiet line when the name says something else", () => {
+		const row = sessionOf({ name: "auth refactor", message_count: 1 }, 60_000);
+		assert.equal(row.meta, "billing-api · 1 message · 1m ago");
 	});
 });
