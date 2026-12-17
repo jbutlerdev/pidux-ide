@@ -612,6 +612,52 @@ test('a rejected change never touches the file', async () => {
 	}
 });
 
+test('requesting changes steers the agent and applies nothing to disk', async () => {
+	const a = await startServer('steer');
+	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'steer run' });
+	const sessionId = created.json.id as string;
+	await api(a, 'POST', `/api/sessions/${sessionId}/changes/propose`, {
+		path: 'redo.txt', op: 'create', content: 'the first attempt\n',
+	});
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		await wb.window.locator('.pidux-row-change').first().waitFor({ state: 'visible', timeout: 90_000 });
+		// All three answers must be reachable. Accept and reject were here first;
+		// "request changes" is the one that keeps the agent in the loop, and a pane
+		// that quietly omits it leaves the user fixing the agent's work by hand.
+		for (const cls of ['.pidux-apply', '.pidux-reject', '.pidux-steer']) {
+			await expect(wb.window.locator(cls).first()).toBeVisible();
+		}
+		const note = 'use uppercase for that line instead';
+		await wb.window.locator('.pidux-steer').first().click();
+		const widget = wb.window.locator('.quick-input-widget').first();
+		await widget.waitFor({ state: 'visible', timeout: 30_000 });
+		const box = widget.locator('input');
+		await box.fill(note);
+		await box.press('Enter');
+		// The daemon owns the verdict: the row must become steered there, not just
+		// disappear from the DOM (a click that posted nothing would also empty the
+		// pane once the next frame arrived).
+		await expect(wb.window.locator('.pidux-row-change')).toHaveCount(0, { timeout: 90_000 });
+		let status = '';
+		for (let i = 0; i < 30 && status !== 'steered'; i++) {
+			const changes = await api(a, 'GET', `/api/sessions/${sessionId}/changes`);
+			status = (changes.json.changes?.[0]?.status ?? '') as string;
+			if (status !== 'steered') {
+				await new Promise(r => setTimeout(r, 1000));
+			}
+		}
+		expect(status, 'the daemon never marked the change steered').toBe('steered');
+		// Steering is feedback, not approval: the file must still not exist.
+		const read = await api(a, 'GET', `/api/fs/read?root=${encodeURIComponent(a.root)}&path=redo.txt`);
+		expect(read.status).toBe(404);
+	} finally {
+		await wb.close();
+	}
+});
+
 test('a peer that publishes a cursor shows up in the presence pane', async () => {
 	const a = await startServer('presence');
 	// cleared in the finally: the peer keeps publishing so a hub that had to
