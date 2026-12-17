@@ -4002,6 +4002,20 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return this.input.getPromptText();
 	}
 
+	/**
+	 * pidux: put text in the box and submit it the way a keystroke would.
+	 *
+	 * A participant is resolved by parsing *typed* input; a query handed to
+	 * acceptInput is flagged isUserQuery=false and never parsed for a mention, so it
+	 * goes looking for a language model and dies as "Language model unavailable" in a
+	 * product whose model deliberately says nothing. Anything this product wants the
+	 * agent to answer has to come through the door a human uses.
+	 */
+	submitTextAsUser(text: string): void {
+		this.input.setValue(text, false);
+		void this.acceptInput();
+	}
+
 	getContrib<T extends IChatWidgetContrib>(id: string): T | undefined {
 		return this.contribs.find(c => c.id === id) as T | undefined;
 	}

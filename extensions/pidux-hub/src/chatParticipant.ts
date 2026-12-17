@@ -347,3 +347,92 @@ function parseMaybeJson(value: unknown): Record<string, unknown> | undefined {
   }
   return undefined;
 }
+
+/** The conversation so far, as the daemon recorded it. */
+export const HISTORY_COMMAND = 'history';
+
+export interface HistoryLine {
+	readonly who: 'you' | 'agent';
+	readonly text: string;
+}
+
+/** How many messages to show before saying so rather than filling the pane. */
+export const HISTORY_MAX_LINES = 60;
+
+function rowsOf(body: unknown): readonly unknown[] {
+	if (Array.isArray(body)) {
+		return body;
+	}
+	if (body && typeof body === 'object') {
+		const b = body as Record<string, unknown>;
+		for (const key of ['messages', 'rows', 'entries', 'data']) {
+			if (Array.isArray(b[key])) {
+				return b[key] as readonly unknown[];
+			}
+		}
+	}
+	return [];
+}
+
+function roleAndText(row: Record<string, unknown>): { readonly role: string; readonly text: string } {
+	// The daemon stores pi's own record, so the role and the words can live in three
+	// places: nested at message.content[] (pi's shape), inside entry — which arrives
+	// JSON-encoded — or flattened onto the row itself. A parser that reads one of
+	// them reports an empty conversation, which is the difference between "the agent
+	// has nothing to say" and "we could not read what it said".
+	const candidates: readonly (Record<string, unknown> | undefined)[] = [
+		parseMaybeJson(row.message),
+		// an entry that arrived JSON-encoded still nests its record under message,
+		// so that one is expanded a level too
+		parseMaybeJson(parseMaybeJson(row.entry)?.message),
+		parseMaybeJson(row.entry),
+		row,
+	];
+	for (const c of candidates) {
+		if (!c) {
+			continue;
+		}
+		const role = typeof c.role === 'string' ? c.role.toLowerCase() : '';
+		const content = c.content;
+		let text = '';
+		if (Array.isArray(content)) {
+			// thinking and text parts sit side by side; only what the agent said out
+			// loud belongs in a conversation.
+			text = content
+				.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+				.filter(x => x.type === 'text')
+				.map(x => typeof x.text === 'string' ? x.text : '')
+				.join(' ')
+				.trim();
+		}
+		if (!text && typeof c.text === 'string') {
+			text = c.text.trim();
+		}
+		if (role && text) {
+			return { role, text };
+		}
+	}
+	return { role: '', text: '' };
+}
+
+/** Parse a /api/sessions/{id}/messages body into the conversation, both roles. */
+export function historyLinesFrom(body: unknown): readonly HistoryLine[] {
+	const out: HistoryLine[] = [];
+	for (const raw of rowsOf(body)) {
+		if (!raw || typeof raw !== 'object') {
+			continue;
+		}
+		const { role, text } = roleAndText(raw as Record<string, unknown>);
+		if (text && (role === 'user' || role === 'assistant')) {
+			out.push({ who: role === 'user' ? 'you' : 'agent', text });
+		}
+	}
+	return out;
+}
+
+/** The recent tail of a long conversation, plus how much was left out — never silence. */
+export function historyWindow(lines: readonly HistoryLine[], max: number = HISTORY_MAX_LINES): { readonly shown: readonly HistoryLine[]; readonly omitted: number } {
+	return lines.length <= max
+		? { shown: lines, omitted: 0 }
+		: { shown: lines.slice(lines.length - max), omitted: lines.length - max };
+}

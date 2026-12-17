@@ -29,7 +29,7 @@ import {
   providerResponseParts,
 } from './modelProvider.js';
 import {
-  assistantRowsFromRows,
+  assistantRowsFromRows, historyLinesFrom, historyWindow, HISTORY_COMMAND,
   assistantTextFrom,
   runChatTurn,
   waitForReply,
@@ -515,6 +515,38 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const chatParticipant = chatApi?.createChatParticipant('pidux.agent', async (request, _context, stream, token) => {
+      if (request.command === HISTORY_COMMAND) {
+        // pidux: "show me the conversation so far". The daemon holds the only
+        // record of it — vscode chat sessions carry no pidux session id, and this
+        // build declares the proposed chatSessionsProvider API without ever wiring
+        // registerChatSessionProvider into the extension host, so an extension
+        // cannot hand the Chat view a session of its own. The participant is the
+        // supported way to put content in that pane, so the daemon's real rows are
+        // rendered verbatim rather than a placeholder standing in for them.
+        const target = await chatTarget();
+        if (!target) {
+          stream.markdown('Pick a session in the pidux panel first, then ask for its history.');
+          return;
+        }
+        const res = await performFor(target.serverId, {
+          method: 'GET',
+          path: `/api/sessions/${encodeURIComponent(target.sessionId)}/messages`,
+          query: { limit: 200 },
+        });
+        const all = historyLinesFrom(res.body);
+        if (!all.length) {
+          stream.markdown('Nothing recorded for this session yet.');
+          return;
+        }
+        const { shown, omitted } = historyWindow(all);
+        if (omitted > 0) {
+          stream.markdown(`_${String(omitted)} earlier messages not shown._`);
+        }
+        for (const line of shown) {
+          stream.markdown(line.who === 'you' ? `**you** ${line.text}` : `**agent** ${line.text}`);
+        }
+        return;
+      }
       await runChatTurn(
         {
           target: chatTarget,

@@ -18,6 +18,7 @@
  * empty — which is the failure mode this feature has been built around.
  */
 import { $, append } from '../../../../base/browser/dom.js';
+import { IChatWidgetService } from '../../chat/browser/chat.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
@@ -292,6 +293,7 @@ export class MissionControlPane extends PiduxPane {
 		@IHoverService hoverService: IHoverService,
 		@IPiduxService pidux: IPiduxService,
 		@ICommandService private readonly commandService: ICommandService,
+		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService, pidux);
 	}
@@ -334,7 +336,20 @@ export class MissionControlPane extends PiduxPane {
 // an unmentioned prompt now reaches pidux.agent because ChatAgentService
 // defaults to it (see chatAgents.ts), which is what the "@pidux " text was
 // quietly compensating for.
-this.commandService.executeCommand('workbench.action.chat.open').catch(error => onUnexpectedError(error));
+// The Chat pane restores the last conversation it showed, and if that
+					// conversation was a harness session its model id is harness-qualified
+					// ("agent-host-copilotcli:…"), which our provider cannot resolve — every
+					// turn then died as "Language model unavailable" with the daemon never
+					// called, however the pane was configured. Talking to a pidux session
+					// means a conversation this product owns, so start one: newLocalChat.
+					void this.commandService.executeCommand('workbench.action.chat.newLocalChat').then(() =>
+						this.commandService.executeCommand('workbench.action.chat.open')
+					).then(() => {
+						// …and show the conversation so far, submitted the way a keystroke is
+						// (see ChatWidget.submitTextAsUser) so the participant is resolved.
+						const w = this.chatWidgetService.lastFocusedWidget as unknown as { submitTextAsUser?: (text: string) => void } | undefined;
+						w?.submitTextAsUser?.('/history');
+					}, error => onUnexpectedError(error));
 					this.repaint();
 				};
 				el.addEventListener('click', choose);

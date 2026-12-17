@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  assistantRowsFromRows,
+  assistantRowsFromRows, historyLinesFrom, historyWindow,
   assistantTextFrom,
   modeForCommand,
   NO_TARGET_REPLY,
@@ -373,4 +373,40 @@ test('rows without an id from the daemon still get a stable one', () => {
 	assert.deepEqual(rows.map(r => r.id), ['#0', '#1']);
 	const byRowid = assistantRowsFromRows([{ rowid: 99, role: 'assistant', text: 'one' }]);
 	assert.equal(byRowid[0]?.id, '99', 'the daemon’s own row id wins');
+});
+
+// The daemon stores pi's record with the role on entry.message.role and the words
+// in content[] parts, thinking and text side by side. A parser that looks for the
+// role on the row itself drops the whole conversation — the bug that made the chat
+// pane look empty while the agent had answered.
+test('historyLinesFrom: both roles, thinking left out, shapes tolerated', () => {
+	const cases: readonly { readonly name: string; readonly body: unknown; readonly want: readonly string[] }[] = [
+		{
+			name: 'pi records, thinking included',
+			body: [{ message: { role: 'user', content: [{ type: 'text', text: 'hello there' }] } },
+			{ message: { role: 'assistant', content: [{ type: 'thinking', text: 'private scratch' }, { type: 'text', text: 'pong' }] } }],
+			want: ['you:hello there', 'agent:pong'],
+		},
+		{ name: 'flattened rows', body: [{ role: 'user', text: 'a question' }, { role: 'assistant', text: 'an answer' }], want: ['you:a question', 'agent:an answer'] },
+		{ name: 'system rows are not conversation', body: [{ role: 'system', text: 'preamble' }], want: [] },
+		{ name: 'thinking only contributes nothing', body: [{ role: 'assistant', content: [{ type: 'thinking', text: 'only thinking' }] }], want: [] },
+		{ name: 'wrapped body', body: { messages: [{ role: 'assistant', text: 'wrapped' }] }, want: ['agent:wrapped'] },
+		{
+			name: 'entry arrives JSON-encoded, as the daemon stores it',
+			body: [{ entry_id: 7, entry: JSON.stringify({ message: { role: 'assistant', content: [{ type: 'thinking', text: 'scratch' }, { type: 'text', text: 'pong' }] } }) }],
+			want: ['agent:pong'],
+		},
+		{ name: 'junk tolerated', body: [null, 3, 'x', {}], want: [] },
+	];
+	for (const c of cases) {
+		assert.deepStrictEqual(historyLinesFrom(c.body).map(l => `${l.who}:${l.text}`), c.want, c.name);
+	}
+});
+
+test('historyWindow: a long conversation is truncated, and says how much', () => {
+	const many = Array.from({ length: 10 }, (_, i) => ({ who: 'agent' as const, text: `m${String(i)}` }));
+	assert.strictEqual(historyWindow(many, 60).omitted, 0);
+	const cut = historyWindow(many, 4);
+	assert.strictEqual(cut.omitted, 6);
+	assert.deepStrictEqual(cut.shown.map(l => l.text), ['m6', 'm7', 'm8', 'm9'], 'the recent messages are the ones worth showing');
 });
