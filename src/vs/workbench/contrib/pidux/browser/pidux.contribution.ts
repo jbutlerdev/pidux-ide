@@ -997,7 +997,14 @@ registerWorkbenchContribution2(PiduxStartup.ID, PiduxStartup, WorkbenchPhase.Aft
 class PiduxAIDefaults implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.pidux.aiDefaults';
 
-	private static readonly OFF: readonly string[] = ['chat.disableAIFeatures', 'workbench.disableAICustomizations'];
+	// `chat.disableAIFeatures` is NOT in this list, and that is load-bearing: the
+	// setting does not merely hide Copilot's chrome, it takes the Chat view away
+	// with it — and the Chat view is the only way to talk to a pidux session, so
+	// forcing it on looked like "chat is broken" (auxiliary bar: "Drag a view
+	// here to display") while every pidux component was healthy. Upstream AI
+	// furniture is removed by unregistering its contributions, which
+	// scripts/pidux-no-microsoft-junk.sh guards, not by this switch.
+	private static readonly OFF: readonly string[] = ['workbench.disableAICustomizations'];
 
 	private static readonly VALUES: ReadonlyArray<[string, string]> = [
 		// The chat widget's empty state takes its title from the *selected mode*,
