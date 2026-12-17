@@ -54,7 +54,7 @@ import { groupByFile } from './presenceOverlay/actorMap.js';
 import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
-import { buildCreateSessionRequest, buildModeToggleRequest } from './missionControl/requests.js';
+import { buildCreateSessionRequest, buildModeToggleRequest, buildPromptRequest } from './missionControl/requests.js';
 import { IPiduxService } from './piduxService.js';
 import type { ExecutionMode, InvolvedStrategy, ProposedChange } from './protocol.js';
 

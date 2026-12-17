@@ -14,15 +14,15 @@
  * preview comes from ./diffWorkbenchView (which is also what the daemon's
  * compare-and-swap will check), and the editor is `vscode.diff`.
  */
-import { URI } from '../../../../base/common/uri.js';
-import { localize2 } from '../../../../nls.js';
-import { IFileService } from '../../../../platform/files/common/files.js';
-import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
-import { INotificationService } from '../../../../platform/notification/common/notification.js';
-import { ICommandService } from '../../../../platform/commands/common/commands.js';
-import { ILanguageService } from '../../../../editor/common/languages/language.js';
-import { ITextModelService } from '../../../../editor/common/services/model.js';
-import { Action2, registerAction2 } from '../../common/actions.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { localize2 } from '../../../../../nls.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { ILanguageService } from '../../../../../editor/common/languages/language.js';
+import { IModelService } from '../../../../../editor/common/services/model.js';
+import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import type { ProposedChange } from '../protocol.js';
 import { buildReview } from './diffWorkbenchView.js';
 
@@ -49,7 +49,7 @@ function proposedFileUri(serverId: string, cwd: string, path: string): URI {
 export async function openProposedChange(
 	deps: {
 		fileService: IFileService;
-		modelService: ITextModelService;
+		modelService: IModelService;
 		languageService: ILanguageService;
 		notificationService: INotificationService;
 		commandService: ICommandService;
@@ -61,7 +61,7 @@ export async function openProposedChange(
 	const original = proposedFileUri(serverId, cwd, change.path);
 	let baseText = '';
 	try {
-		baseText = (await deps.fileService.readFile(original)).value.getText();
+		baseText = (await deps.fileService.readFile(original)).value.toString();
 	} catch {
 		baseText = ''; // op=create has no base; a real read failure shows up as an empty left side
 	}
@@ -74,7 +74,10 @@ export async function openProposedChange(
 	}
 	const resource = previewResource(change.id);
 	deps.modelService.destroyModel(resource); // a stale preview of an earlier round must not survive
-	deps.modelService.createModel(review.result.text, deps.languageService.createByPath(change.path), resource);
+	// createById(null) is plaintext on purpose: the left side gets its language
+	// from the real file's path, and inventing a path→language table here would
+	// be a second one to keep in step with the extensions that already own it.
+	deps.modelService.createModel(review.result.text, deps.languageService.createById(null), resource);
 	await deps.commandService.executeCommand('vscode.diff', original, resource, `${change.path} (proposed ${change.op})`);
 	return true;
 }
@@ -93,7 +96,7 @@ class ViewProposedChangeCommand extends Action2 {
 		// valid during the synchronous part of run().
 		return openProposedChange({
 			fileService: accessor.get(IFileService),
-			modelService: accessor.get(ITextModelService),
+			modelService: accessor.get(IModelService),
 			languageService: accessor.get(ILanguageService),
 			notificationService: accessor.get(INotificationService),
 			commandService: accessor.get(ICommandService),
