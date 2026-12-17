@@ -25,6 +25,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
+import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -327,10 +328,13 @@ export class MissionControlPane extends PiduxPane {
 					// The selection is what the Chat view sends through: the participant asks
 					// IPiduxService for the aimed session, so this click is the whole wiring.
 					this.pidux.setSelectedSession(serverId, sessionId);
-					// pidux: picking a session aims the Chat view at it — the pane opens with the
-					// participant mentioned, so the next thing typed is a prompt for this session.
-					// (isPartialQuery: it is a starting point, not a sent message.)
-					void this.commandService.executeCommand('workbench.action.chat.open', { query: '@pidux ', isPartialQuery: true });
+// pidux: picking a session aims the Chat view at it. The aim travels through
+// IPiduxService — the participant asks it which session is selected — so the
+// pane is opened and nothing is typed for the user. No mention is prefilled:
+// an unmentioned prompt now reaches pidux.agent because ChatAgentService
+// defaults to it (see chatAgents.ts), which is what the "@pidux " text was
+// quietly compensating for.
+this.commandService.executeCommand('workbench.action.chat.open').catch(error => onUnexpectedError(error));
 					this.repaint();
 				};
 				el.addEventListener('click', choose);
@@ -753,6 +757,24 @@ class AbortSessionCommand extends Action2 {
 
 // The chat participant runs in the extension host, which has no view of what the
 // panels have selected. "Which session do my words go to?" is the workbench's
+// pidux: upstream registers this command to start GitHub Copilot sign-in, and this
+// product unregisters that contribution. Without a replacement, any prompt the
+// Chat pane routes down the Copilot path dies with
+// "command 'workbench.action.chat.triggerSetup' not found" — an internal detail
+// served to a human as if it were an answer. Say what is actually true instead:
+// this product has no Copilot account, and the pidux agent answers from the
+// daemon session. Returning false keeps upstream's own "sign-in did not happen"
+// behaviour, which is the correct outcome here.
+CommandsRegistry.registerCommand('workbench.action.chat.triggerSetup', accessor => {
+	const notificationService = accessor.get(INotificationService);
+	notificationService.notify({
+		severity: Severity.Warning,
+		source: 'pidux',
+		message: localize('pidux.noCopilotSignIn', "pidux has no Copilot sign-in. The pidux agent answers from the daemon session."),
+	});
+	return false;
+});
+
 // answer to give, and null is a better answer than guessing.
 CommandsRegistry.registerCommand('pidux.chat.target', (accessor: ServicesAccessor) => {
 	const selected = accessor.get(IPiduxService).getSelectedSession();
