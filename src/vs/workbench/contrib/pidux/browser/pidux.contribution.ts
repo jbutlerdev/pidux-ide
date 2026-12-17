@@ -1006,6 +1006,16 @@ class PiduxAIDefaults implements IWorkbenchContribution {
 	// scripts/pidux-no-microsoft-junk.sh guards, not by this switch.
 	private static readonly OFF: readonly string[] = ['workbench.disableAICustomizations'];
 
+	// Do NOT reach for `chat.disableAIFeatures` or the `chatSetupHidden` context
+	// key to hide upstream AI furniture. The first deletes the Chat view — the
+	// only way to talk to a pidux session — and the second hides it too, which is
+	// how "chat is broken" was reported twice while every pidux component was
+	// healthy. Both pieces of furniture are removed at source instead: the editor
+	// watermark's "Open Chat" entry (editorGroupWatermark.ts) and the Chat view's
+	// "Generate Agent Instructions" onboarding (chatWidget.ts
+	// SHOW_AGENT_INSTRUCTIONS_ONBOARDING), plus the unregistered contributions
+	// guarded by scripts/pidux-no-microsoft-junk.sh.
+
 	private static readonly VALUES: ReadonlyArray<[string, string]> = [
 		// The chat widget's empty state takes its title from the *selected mode*,
 		// and a fresh session opened in Agent — the mode that paints "Build with
@@ -1021,20 +1031,7 @@ class PiduxAIDefaults implements IWorkbenchContribution {
 		['chat.defaultModel', 'pidux-session'],
 	];
 
-	constructor(
-		@IConfigurationService configurationService: IConfigurationService,
-		@IContextKeyService contextKeyService: IContextKeyService,
-	) {
-		// Upstream's editor watermark offers "Open Chat" while `chatSetupHidden`
-		// is explicitly false (editorGroupWatermark.ts checks `equals(..., false)`),
-		// and the Chat view's empty state hangs the "Generate Agent Instructions /
-		// Review Migrations" onboarding off the same setup state. Unregistering the
-		// setup contribution leaves the keys undefined rather than hidden, so the
-		// state is asserted here: the keys are true, and Copilot onboarding has no
-		// branch to render through. Safe because pidux.agent is registered as the
-		// default participant, so the view's own `when` clause has an honest branch.
-		contextKeyService.createKey<boolean>('chatSetupHidden', true).set(true);
-		contextKeyService.createKey<boolean>('chatSetupDisabledInWorkspace', true).set(true);
+	constructor(@IConfigurationService configurationService: IConfigurationService) {
 		for (const key of PiduxAIDefaults.OFF) {
 			if (configurationService.getValue<boolean>(key) !== true) {
 				void configurationService.updateValue(key, true, ConfigurationTarget.MEMORY);
