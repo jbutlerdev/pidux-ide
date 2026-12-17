@@ -1006,6 +1006,12 @@ class PiduxAIDefaults implements IWorkbenchContribution {
 		// Instructions onboarding link. That is agent-mode furniture this gate
 		// cannot unregister, and asking is what a pidux session actually does.
 		['chat.newSession.defaultMode', 'ask'],
+		// A fresh conversation has no model, and without one the workbench refuses
+		// to invoke the participant at all — the request reaches pidux.agent and
+		// dies as "Language model unavailable", which looks exactly like a broken
+		// agent. This product has one model, the daemon session, so it is selected
+		// rather than left for the user to discover in the Models picker.
+		['chat.defaultModel', 'pidux-session'],
 	];
 
 	constructor(@IConfigurationService configurationService: IConfigurationService) {
