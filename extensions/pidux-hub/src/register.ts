@@ -26,7 +26,7 @@ import {
   approximateTokens,
   piduxModelInformation,
   PIDUX_VENDOR,
-  providerResponseParts,
+  providerResponseParts, directTurnGuidance,
 } from './modelProvider.js';
 import {
   assistantRowsFromRows,
@@ -460,9 +460,17 @@ export function activate(context: vscode.ExtensionContext): void {
   const modelProvider: vscode.LanguageModelChatProvider = {
     provideLanguageModelChatInformation: () => [piduxModelInformation()],
     provideLanguageModelChatResponse: async () => {
-      // No tokens, on purpose — see ./modelProvider.ts: the daemon session is the
-      // only thing in this product that answers. Must still be a Thenable<void>.
-      providerResponseParts();
+        // No tokens, on purpose — see ./modelProvider.ts: the daemon session is the
+        // only thing in this product that answers. Must still be a Thenable<void>.
+        // "No tokens" was also being reached by turns nothing had aimed at a session,
+        // which returned a blank bubble ~2s later and let the reader blame the agent.
+        // Those turns now fail visibly; directTurnGuidance is the whole reason it throws.
+        const target = await chatTarget();
+        const guidance = directTurnGuidance(!!target?.sessionId);
+        if (guidance) {
+            throw new Error(guidance);
+        }
+        providerResponseParts();
     },
     provideTokenCount: (_model, text) =>
       Promise.resolve(approximateTokens(typeof text === 'string' ? text : JSON.stringify(text))),

@@ -1,3 +1,4 @@
+import { directTurnGuidance } from './modelProvider.js';
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -47,4 +48,16 @@ test('the provider generates nothing — the daemon session is the only agent', 
 	// indistinguishable from the real one. This is the line that says otherwise.
 	assert.deepEqual(providerResponseParts(), []);
 	assert.equal(providerResponseParts().length, 0);
+});
+
+// A turn the model itself is asked to answer must never come back empty-handed:
+// empty reads as a broken agent, and the daemon was never even called.
+test('directTurnGuidance: an unaimed turn is told who actually answers', () => {
+	const guidance = directTurnGuidance(false);
+	assert.ok(guidance, 'an unaimed turn must get a message, not silence');
+	assert.match(guidance, /pidux panel/);
+});
+
+test('directTurnGuidance: an aimed turn stays out of the way', () => {
+	assert.strictEqual(directTurnGuidance(true), undefined);
 });
