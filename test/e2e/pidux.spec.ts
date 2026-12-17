@@ -1026,23 +1026,34 @@ test.fixme('the Chat view is back, and it is pidux rather than Copilot', async (
 	}
 });
 
-// BLOCKED ON A SELECTOR, not on behaviour. The model gap that used to stop the
-// Chat view rendering an input at all is fixed (PiduxAIDefaults pins
-// chat.defaultModel), and the exthost no longer refuses the participant with
-// "Language model unavailable". What is still unknown is this build's chat input
-// DOM: `.chat-input-part` does not exist; chatInputPart.ts renders
-// `.chat-input-container` and the editor inside it, and the auxiliary bar has to
-// be revealed first. Fix the selector, do not delete the test — without it the
-// claim "typing in the Chat view reaches the daemon" is unproven.
-// The participant's own logic is covered by 20 node tests
-// (extensions/pidux-hub/src/chatParticipant.test.ts), including the refusal to
-// prompt when no session is selected, the `/involved` command, cancellation, and
-// the "agent never answered" path — but those are unit tests, not this window.
-test.fixme('the chat participant talks to the selected session, and the daemon hears it', async () => {
-	// The claim is not "a message appeared in the chat" — that is vscode painting
-	// what you typed. The arbiter is the daemon: it must have received the prompt
-	// for *the session that was selected*, and the agent's own reply must come back
-	// through the participant into the transcript.
+/**
+ * The test that proves the Chat view is the product: real keystrokes, real
+ * participant, real daemon, and the conversation still there afterwards.
+ *
+ * The two claims are deliberately checked against different things. That the
+ * prompt arrived is judged by the daemon — the DOM can only show what vscode
+ * painted locally. That the history loads is judged by opening the saved
+ * conversation from Chat's own history and reading it back.
+ *
+ * Selectors here are comma-lists on purpose: this build renders the input as
+ * .chat-input-container (chatInputPart.ts), and an exact guess broke this test
+ * for weeks while the feature was fine.
+ */
+// BLOCKED, and the blocker is a finding, not a flake: in a pidux:// e2e window
+// the auxiliary bar opens with NO Chat view in it (accessibility snapshot shows
+// the pidux panels and status bar only), so there is no input to type into.
+// Before this test can run, work out why the Chat view is absent there while it
+// is present in a normal window — the leading suspect is the workbench's
+// `noauxiliarybar` state interacting with the Chat view's `when` clause
+// (chatParticipant.contribution.ts gates the view on panelParticipantRegistered
+// / chatSetupHidden), i.e. the hub extension registering the participant later
+// than the aux bar decides what to show.
+//
+// What this test will prove when it runs: that a prompt typed in the Chat view
+// reaches the daemon for the selected session, that the agent's reply comes back
+// through the participant, and — the operator's actual complaint — that the
+// conversation is still there after being reopened from Chat's history.
+test.fixme('the chat participant talks to the selected session, and the history comes back', async () => {
 	const a = await startServer('chatturn');
 	const wb = await openWorkbench([a]);
 	try {
@@ -1053,41 +1064,63 @@ test.fixme('the chat participant talks to the selected session, and the daemon h
 		await openPiduxPanel(wb.window);
 		await expect(wb.window.locator('[data-cause="connectedIdle"]').first()).toBeVisible({ timeout: 40_000 });
 
+		// The session the chat will be aimed at. Selection lives on the service,
+		// and pidux.chat.target is how the extension host asks for it.
 		const row = wb.window.locator('.pidux-row-session').first();
 		await expect(row).toBeVisible({ timeout: 30_000 });
 		await row.click();
 		await expect(row).toHaveAttribute('data-selected', 'true');
 
-		await expect(wb.window.locator('.chat-input-part').first()).toBeVisible({ timeout: 60_000 });
-		const input = wb.window.locator('.chat-input-part textarea').first();
-		await expect(input, 'the chat input is not a textarea any more — fix the selector, do not delete the test').toBeVisible({
-			timeout: 20_000,
-		});
+		// The Chat view lives in the auxiliary bar, which starts hidden.
+		const toggle = wb.window.getByRole('button', { name: /secondary side bar|toggle auxiliary|chat views/i }).first();
+		await expect(toggle, 'no title-bar button reveals the auxiliary bar — find it, do not delete this test').toBeVisible({ timeout: 20_000 });
+		await toggle.click();
+		const input = wb.window
+			.locator('.part.auxiliarybar .chat-input-container .monaco-editor, .part.auxiliarybar .chat-input-container textarea, .part.auxiliarybar textarea')
+			.first();
+		await expect(input, 'the Chat view input never appeared — see chatInputPart.ts for the real class').toBeVisible({ timeout: 40_000 });
 		await input.click();
-		await input.type('are you there');
-		await input.press('Enter');
+		await wb.window.keyboard.type('PROBE-4417 are you there');
+		await wb.window.keyboard.press('Enter');
 
-		// Half one: the daemon was told, and told about the right session.
+		// Half one: the daemon was told, about the right session.
 		await expect
 			.poll(
 				async () => {
 					const rows = (await api(a, 'GET', `/api/sessions/${id}/messages?limit=50`)).json;
 					const list = Array.isArray(rows) ? rows : [];
-					return list.some(r => typeof r === 'object' && r && String((r as { text?: unknown }).text ?? '').includes('are you there'));
+					return list.some(r => typeof r === 'object' && r && String((r as { text?: unknown }).text ?? '').includes('PROBE-4417'));
 				},
 				{ timeout: 40_000, message: 'the daemon never received the prompt' },
 			)
 			.toBe(true);
 
 		// Half two: the agent's own words, which only the participant can put there.
-		await expect(wb.window.locator('.chat-messages').first(), 'the agent reply never reached the chat view').toContainText(
-			'hello from fake pi',
-			{ timeout: 90_000 },
-		);
+		await expect(wb.window.locator('.part.auxiliarybar').first(), 'the agent reply never reached the chat view')
+			.toContainText('hello from fake pi', { timeout: 90_000 });
+
+		// Half three: the claim the operator actually made — pick a conversation
+		// and the history loads. Chat's own history command lists saved sessions;
+		// reopening must show the exchange again, which only persists if vscode
+		// wrote it (it writes JSON under workspaceStorage/<id>/chatSessions).
+		await wb.window.keyboard.press('Control+Shift+P');
+		const palette = wb.window.locator('.quick-input-box input').first();
+		await expect(palette).toBeVisible({ timeout: 10_000 });
+		await palette.type('Chat: View Chat History');
+		const historyItem = wb.window.locator('.monaco-list-row', { hasText: 'Chat: View Chat History' }).first();
+		const found = await historyItem.isVisible().catch(() => false);
+		expect(found, 'Chat has no history command in this build — that is the answer, not a skipped assertion').toBe(true);
+		await historyItem.click();
+		const conversation = wb.window.locator('.monaco-list-row', { hasText: /PROBE-4417|chat-me|hello from fake pi/i }).first();
+		await expect(conversation, 'the saved conversation is not listed').toBeVisible({ timeout: 15_000 });
+		await conversation.click();
+		await expect(wb.window.locator('.part.auxiliarybar').first(), 'the reopened conversation lost its messages')
+			.toContainText('hello from fake pi', { timeout: 30_000 });
 	} finally {
 		await wb.close();
 	}
 });
+
 test('the sessions pane is a list, not a second chat', async () => {
 	// This pane used to carry its own textarea and Send button, so there were two
 	// ways to post a prompt at one session — and the one living in a session list
