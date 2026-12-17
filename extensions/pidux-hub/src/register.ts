@@ -17,6 +17,7 @@
  */
 import * as vscode from 'vscode';
 import { HubManager, type Server } from './hubManager.js';
+import { registerProposalDiff } from './proposalDiff.js';
 import { bridgeRequestError, querySuffix } from './types.js';
 import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from './vscodeFsProvider.js';
 import { PiduxLanguageFeatures, type LspServerSpec } from './vscodeLsp.js';
@@ -101,6 +102,10 @@ export function activate(context: vscode.ExtensionContext): void {
   const log = (msg: string, err?: unknown) => {
     output.appendLine(err ? `${msg}: ${err instanceof Error ? err.message : String(err)}` : msg);
   };
+
+  // "View" on a change row: the proposal is shown here, because a text document
+  // that exists only in memory is the extension host's to serve (proposalDiff.ts).
+  registerProposalDiff(context);
 
   let servers = new Map<string, PiduxServerRef>();
   const lookup = (id: string) => servers.get(id);

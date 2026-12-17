@@ -21,6 +21,7 @@ import { $, append } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -31,6 +32,7 @@ import { IContextMenuService } from '../../../../platform/contextview/browser/co
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
@@ -47,7 +49,7 @@ import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptorS
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { buildReviewModel } from './diffWorkbench/hunks.js';
 import { diffLinesFor } from './diffWorkbench/diffWorkbenchView.js';
-import { PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
+import { openProposedChange, PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
 import { diffInserted, diffRemoved } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
@@ -876,6 +878,34 @@ registerAction2(SteerChangeCommand);
  * changes nothing: no status moves, no file is touched, and the answer arrives
  * in the Chat view like any other reply.
  */
+/**
+ * "View" — hand the proposal to the hub extension, which opens it in the
+ * workbench's diff editor. The pane owns what the proposal says; the editor
+ * area owns reading it, because 40 lines in a sidebar is not a review.
+ */
+class ViewProposedChangeCommand extends Action2 {
+	constructor() {
+		super({ id: PIDUX_OPEN_REVIEW_COMMAND, title: localize2('piduxViewChange', 'pidux: View a proposed change in the diff editor') });
+	}
+
+	async run(accessor: ServicesAccessor, args?: { serverId?: string; cwd?: string; change?: ProposedChange }): Promise<boolean> {
+		const change = args?.change;
+		if (!args?.serverId || !change) {
+			return false;
+		}
+		// All accessor.get() before the first await: vscode's accessor is only
+		// valid during the synchronous part of run().
+		const fileService = accessor.get(IFileService);
+		return openProposedChange({
+			readFileText: async (uriText: string) => (await fileService.readFile(URI.parse(uriText))).value.toString(),
+			notificationService: accessor.get(INotificationService),
+			commandService: accessor.get(ICommandService),
+		}, args.serverId, args.cwd ?? '', change);
+	}
+}
+
+registerAction2(ViewProposedChangeCommand);
+
 class AskChangeCommand extends Action2 {
 	constructor() {
 		super({ id: PIDUX_ASK_COMMAND, title: localize2('piduxAskChange', 'pidux: Ask the agent about a proposed change') });

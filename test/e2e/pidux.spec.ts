@@ -663,14 +663,15 @@ test('requesting changes steers the agent and applies nothing to disk', async ()
 		// lines, but the reading belongs in the editor, where the file the daemon
 		// serves sits next to the buffer it would write if you accepted.
 		await wb.window.locator('.pidux-view-diff').first().click();
-		// PENDING, not dropped: the button is there and clickable, but as of this
-		// commit the assertions below never became true — a diff editor opened
-		// with an in-memory modified side does not show the proposed buffer
-		// (.tabs .tab 'proposed edit' and .part_editor 'the first attempt' both
-		// timed out). Keep them until the open actually works; a review that
-		// silently opens nothing is worse than one that is visibly unfinished.
-		// await expect(wb.window.locator('.tabs .tab').filter({ hasText: 'proposed edit' }).first()).toBeVisible({ timeout: 30_000 });
-		// await expect(wb.window.locator('.part.editor').getByText('the first attempt').first()).toBeVisible({ timeout: 15_000 });
+		// .part.editor .view-lines is the selector the editor tests in this file
+		// already trust; the text of both sides is collected because a diff editor
+		// renders two, and the claim is that the proposal is readable in one of them.
+		const sides = wb.window.locator('.part.editor .view-lines');
+		await expect(sides.first()).toBeVisible({ timeout: 30_000 });
+		// Monaco renders runs of spaces as U+00A0, so a byte-exact compare against
+		// the seeded text would fail on a screen that is showing it perfectly.
+		const shown = (await sides.allInnerTexts()).join('\n').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ');
+		expect(shown, `the diff editor showed: ${shown.slice(0, 240)}`).toContain('the first attempt');
 
 		// Asking is a separate answer from requesting: it leaves the proposal
 		// pending and puts the question in front of the agent.
