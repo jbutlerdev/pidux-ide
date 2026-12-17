@@ -376,6 +376,14 @@ export interface IChatWidgetRequestAcceptedEvent {
  */
 const SHOW_AGENT_INSTRUCTIONS_ONBOARDING = false;
 
+/**
+ * pidux: the product's only participant. vscode mentions a participant by its
+ * *name* ("pidux" in the pidux-hub manifest), not its id ("pidux.agent") — using the
+ * id renders the mention as text nothing resolves and the turn dies with "Language
+ * model unavailable", which is exactly what this line used to do.
+ */
+const PIDUX_PARTICIPANT_ID = 'pidux';
+
 export class ChatWidget extends Disposable implements IChatWidget {
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -4417,6 +4425,37 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	}
 
 	private async _acceptInput(query: { query: string } | undefined, options: IChatAcceptInputOptions = {}, onDidCreateResponse?: IChatSendRequestOptions['onDidCreateResponse'], forkPromptSourceInput?: IForkPromptSourceInput): Promise<IChatResponseModel | undefined> {
+		// pidux: this product has exactly one agent — pidux.agent, which talks to a pidux
+		// daemon session. The agent-host harness lock sends the turn to a Copilot coding
+		// agent instead, and this build has no Copilot account, no Copilot model and no
+		// setup flow: the prompt used to die on a missing command, then on "authentication
+		// is required". Either way the human typed a question at the pidux agent and the
+		// pane handed it to somebody else. A turn leaving this widget for a harness cannot
+		// be what the product promises, so the lock is dropped here and the participant
+		// resolves normally. Upstream behaviour is untouched whenever the pane is not
+		// harness-locked (inline chat, terminal chat, editor chat keep their agent).
+		// shortcut: unlocked at send time; upgrade by not harness-locking the Chat view in
+		// this product at all (chatViewPane lockToCodingAgent) once that path is pruned.
+		if (this._lockedAgent?.agentHostProviderId) {
+			this.unlockFromCodingAgent();
+		}
+		if (!query && !this._lockedAgent) {
+			// pidux: one participant in this product — pidux.agent, which talks to the pidux
+			// daemon session. vscode routes a turn to a participant by mention, and a model
+			// provider cannot stand in: ours deliberately yields no tokens, because a model
+			// that generated text would be a second fake agent nobody could tell apart from
+			// the real one, and vscode reports the empty result as "Language model
+			// unavailable". So the mention is added here, at the moment the turn leaves the
+			// widget, using upstream's own idiom (see setValue(`@${agentId} …`) above). The
+			// human types a question; the routing is our business, not something to read,
+			// decode or delete in the input box.
+			// shortcut: string-prefix routing at send time; upgrade when a participant can be
+			// designated the responder without a mention (see chatAgents getDefaultAgent).
+			const typed = this.input.getPromptText();
+			if (typed.trim() && !typed.trimStart().startsWith('@')) {
+				this.input.setValue(`@${PIDUX_PARTICIPANT_ID} ${typed}`, false);
+			}
+		}
 		if (this.isTranscriptProgressActive || this.isSubmissionBlockedByManagedSettingsRefresh()) {
 			return undefined;
 		}

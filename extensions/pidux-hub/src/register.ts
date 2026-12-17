@@ -26,7 +26,7 @@ import {
   approximateTokens,
   piduxModelInformation,
   PIDUX_VENDOR,
-  providerResponseParts, directTurnGuidance,
+  providerResponseParts,
 } from './modelProvider.js';
 import {
   assistantRowsFromRows,
@@ -460,19 +460,17 @@ export function activate(context: vscode.ExtensionContext): void {
   const modelProvider: vscode.LanguageModelChatProvider = {
     provideLanguageModelChatInformation: () => [piduxModelInformation()],
     provideLanguageModelChatResponse: async () => {
-        // No tokens, on purpose — see ./modelProvider.ts: the daemon session is the
-        // only thing in this product that answers. Must still be a Thenable<void>.
-        // "No tokens" was also being reached by turns nothing had aimed at a session,
-        // which returned a blank bubble ~2s later and let the reader blame the agent.
-        // Those turns now fail visibly; directTurnGuidance is the whole reason it throws.
-        const target = await chatTarget();
-        const guidance = directTurnGuidance(!!target?.sessionId);
-        if (guidance) {
-            throw new Error(guidance);
-        }
-        providerResponseParts();
-    },
-    provideTokenCount: (_model, text) =>
+      // No tokens, on purpose — see ./modelProvider.ts: the daemon session is the
+      // only thing in this product that answers. Must still be a Thenable<void>.
+      //
+      // An earlier version threw when no pidux session was aimed, intending to
+      // replace a silent blank with a message. Measured, it did the opposite: the
+      // workbench stopped trusting the provider and every turn — including aimed
+      // ones — came back "Language model unavailable". A provider that refuses is
+      // worse than one that yields nothing, because it takes the whole product
+      // down with it. Keep this method total; guide the user from the participant.
+      providerResponseParts();
+    },    provideTokenCount: (_model, text) =>
       Promise.resolve(approximateTokens(typeof text === 'string' ? text : JSON.stringify(text))),
   };
   context.subscriptions.push(vscode.lm.registerLanguageModelChatProvider(PIDUX_VENDOR, modelProvider));

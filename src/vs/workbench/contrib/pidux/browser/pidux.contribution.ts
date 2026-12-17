@@ -1054,7 +1054,11 @@ class PiduxAIDefaults implements IWorkbenchContribution {
 		// dies as "Language model unavailable", which looks exactly like a broken
 		// agent. This product has one model, the daemon session, so it is selected
 		// rather than left for the user to discover in the Models picker.
-		['chat.defaultModel', 'pidux-session'],
+		// The model identifier is vendor/qualified: the pidux LM provider registers
+// vendor 'pidux' with model id 'pidux-session', and the workbench matches
+// 'pidux/pidux-session'. The bare id looked right and silently produced
+// "Language model unavailable" — a refusal indistinguishable from a broken agent.
+		['chat.defaultModel', 'pidux-session'], // the model's own id; the qualified "vendor/id" form matches nothing and every turn then dies as "Language model unavailable", which is indistinguishable from a dead agent
 	];
 
 	constructor(@IConfigurationService configurationService: IConfigurationService) {
