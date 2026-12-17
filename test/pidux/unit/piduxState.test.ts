@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * The panels' state store: config parsing, the fold from hub frames to the rows
  * the panes paint, hydration rows, link reporting and peer eviction.
@@ -14,9 +18,21 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { PiduxState, parseServers } from "../../../src/vs/workbench/contrib/pidux/browser/piduxState.js";
-import { ago, composerHint, repoName, renderMissionStrip } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/missionControlView.js";
+import { ago, repoName, renderMissionStrip } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/missionControlView.js";
 import { getSession } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/reducer.js";
 import { groupByFile } from "../../../src/vs/workbench/contrib/pidux/browser/presenceOverlay/actorMap.js";
+
+import type { HubEvent, SessionRow } from "../../../src/vs/workbench/contrib/pidux/browser/protocol.js";
+
+/**
+ * A frame as the daemon really sends it: often partial, because what the store does
+ * with a half-populated or unknown-type frame is exactly what is under test. Cast
+ * through `unknown` and not `any` — it keeps the ban on `any` doing its job (a field
+ * the store *does* read is still checked wherever it is written plainly) and states
+ * the claim actually being made here: the store only reads the fields present.
+ */
+const wire = (frame: object): HubEvent => frame as unknown as HubEvent;
+const wireRows = (rows: readonly object[]): readonly SessionRow[] => rows as unknown as readonly SessionRow[];
 
 function makeClock(start = 1_000) {
 	const queue: { at: number; fn: () => void; id: number }[] = [];
@@ -102,8 +118,8 @@ describe("parseServers", () => {
 describe("PiduxState", () => {
 	it("folds hub frames into the rows Mission Control paints", () => {
 		const h = store();
-		h.store.ingest("lab", SESSION_FRAME as any);
-		h.store.ingest("lab", PROPOSED_FRAME as any);
+		h.store.ingest("lab", wire(SESSION_FRAME));
+		h.store.ingest("lab", wire(PROPOSED_FRAME));
 		const rows = renderMissionStrip(h.store.getState(), h.clock.now());
 		assert.deepEqual(rows.map(r => r.kind), ["server", "session"]);
 		assert.equal(rows[0].label, "Lab box", "the server's own name, not its id");
@@ -115,8 +131,8 @@ describe("PiduxState", () => {
 
 	it("keeps two servers' sessions apart", () => {
 		const h = store([{ id: "a", baseUrl: "http://a", token: "t" }, { id: "b", baseUrl: "http://b", token: "t" }]);
-		h.store.ingest("a", { type: "session", session_id: "s1", data: { id: "s1", mode: "hosted", name: "in A", cwd: "/a", status: "idle" } } as any);
-		h.store.ingest("b", { type: "session", session_id: "s1", data: { id: "s1", mode: "hosted", name: "in B", cwd: "/b", status: "idle" } } as any);
+		h.store.ingest("a", wire({ type: "session", session_id: "s1", data: { id: "s1", mode: "hosted", name: "in A", cwd: "/a", status: "idle" } }));
+		h.store.ingest("b", wire({ type: "session", session_id: "s1", data: { id: "s1", mode: "hosted", name: "in B", cwd: "/b", status: "idle" } }));
 		const labels = renderMissionStrip(h.store.getState(), h.clock.now()).filter(r => r.kind === "session").map(r => r.label);
 		assert.deepEqual(labels, ["in A", "in B"], "the same session id on two servers is two sessions");
 	});
@@ -124,18 +140,18 @@ describe("PiduxState", () => {
 	it("ignores a bridge payload that is not a frame instead of throwing", () => {
 		const h = store();
 		for (const junk of [undefined, null, {}, { type: 42 }, "text"]) {
-			h.store.ingest("lab", junk as any);
+			h.store.ingest("lab", wire(junk));
 		}
 		assert.equal(renderMissionStrip(h.store.getState(), h.clock.now()).length, 1, "only the server badge survives");
 	});
 
 	it("hydrates from /api/sessions rows and counts what it accepted", () => {
 		const h = store();
-		const accepted = h.store.ingestRows("lab", [
+		const accepted = h.store.ingestRows("lab", wireRows([
 			{ id: "s1", mode: "hosted", name: "from list", cwd: "/r", status: "exited" },
 			{ mode: "hosted", name: "no id" },
 			undefined,
-		] as any);
+		]));
 		assert.equal(accepted, 1);
 		const rows = renderMissionStrip(h.store.getState(), h.clock.now());
 		assert.equal(rows[1].label, "from list");
@@ -154,11 +170,11 @@ describe("PiduxState", () => {
 
 	it("drops a peer nobody has heard from, and stops the sweep when disposed", () => {
 		const h = store(SERVER, { presenceIntervalMs: 1000 });
-		h.store.ingest("lab", SESSION_FRAME as any);
-		h.store.ingest("lab", {
+		h.store.ingest("lab", wire(SESSION_FRAME));
+		h.store.ingest("lab", wire({
 			type: "presence_update", session_id: "s1",
 			actor: { id: "amy", name: "Amy", kind: "human" }, file: "src/a.ts", cursor: { line: 3, character: 1 },
-		} as any);
+		}));
 		assert.equal(groupByFile(h.store.getState().sessions["lab\u0000s1"].presence).length, 1);
 		h.clock.advance(61_000);            // past the 60s human TTL, plus sweeps
 		assert.equal(groupByFile(h.store.getState().sessions["lab\u0000s1"].presence).length, 0, "a stale cursor looks exactly like a person who is still here");
@@ -175,33 +191,33 @@ describe("applyServers — a settings edit without a window reload", () => {
 	// screen forever, and keeps folding frames under an id the user removed.
 	it("removes a deleted daemon together with what it owned", () => {
 		const h = store();
-		h.store.ingest("lab", SESSION_FRAME as any);
+		h.store.ingest("lab", wire(SESSION_FRAME));
 		assert.ok(h.store.getState().sessions["lab\u0000s1"], "precondition: the session is on screen");
 		h.store.applyServers([]);
 		assert.equal(h.store.getState().sessions["lab\u0000s1"], undefined, "removing the server must remove its sessions");
-		assert.equal(h.store.getState().servers["lab"], undefined, "and its badge");
+		assert.equal(h.store.getState().servers.lab, undefined, "and its badge");
 		assert.deepEqual(h.store.getServers(), []);
 	});
 
 	it("keeps what is still configured and adopts what was added", () => {
 		const h = store();
-		h.store.ingest("lab", SESSION_FRAME as any);
+		h.store.ingest("lab", wire(SESSION_FRAME));
 		h.store.applyServers([
 			{ id: "lab", baseUrl: "http://h:8899", token: "t", name: "Lab box" },
 			{ id: "other", baseUrl: "http://h2:8899", token: "t2" },
 		]);
 		assert.deepEqual(h.store.getServers().map(s => s.id), ["lab", "other"]);
 		assert.ok(h.store.getState().sessions["lab\u0000s1"], "the kept daemon keeps its rows");
-		assert.ok(h.store.getState().servers["other"], "the new daemon gets a badge");
+		assert.ok(h.store.getState().servers.other, "the new daemon gets a badge");
 	});
 
 	it("a daemon that comes back starts from its own rows, not stale ones", () => {
 		const h = store();
-		h.store.ingest("lab", SESSION_FRAME as any);
+		h.store.ingest("lab", wire(SESSION_FRAME));
 		h.store.applyServers([]);
 		h.store.applyServers([{ id: "lab", baseUrl: "http://h:8899", token: "t", name: "Lab box" }]);
 		assert.equal(h.store.getState().sessions["lab\u0000s1"], undefined, "a removed daemon's rows must not survive a round trip");
-		assert.ok(h.store.getState().servers["lab"], "but the badge is back, waiting for hydration");
+		assert.ok(h.store.getState().servers.lab, "but the badge is back, waiting for hydration");
 	});
 });
 
@@ -229,7 +245,7 @@ function sessionStrip(over: Record<string, unknown> = {}, activeMsAgo?: number) 
 	if (activeMsAgo !== undefined) {
 		row.last_active_at = new Date(h.clock.now() - activeMsAgo).toISOString();
 	}
-	h.store.ingestRows("lab", [row as never]);
+	h.store.ingestRows("lab", wireRows([row as never]));
 	return { h, row: renderMissionStrip(h.store.getState(), h.clock.now()).find(r => r.kind === "session")! };
 }
 
@@ -304,30 +320,6 @@ describe("repoName()", () => {
 	}
 });
 
-describe("composerHint", () => {
-	// The composer is the difference between "I can start a session" and "I can
-	// talk to it", and it is disabled in three different situations that look the
-	// same from outside. Each must say which one it is.
-	it("cannot send until a session is chosen", () => {
-		const { h } = sessionStrip();
-		assert.equal(composerHint(h.store.getState(), undefined), "Select a session to talk to");
-	});
-
-	it("can send to a session the server still lists", () => {
-		const { h } = sessionStrip();
-		assert.equal(composerHint(h.store.getState(), { serverId: "lab", sessionId: "s1" }), undefined);
-	});
-
-	it("says so when the chosen session went away", () => {
-		const { h } = sessionStrip();
-		assert.equal(composerHint(h.store.getState(), { serverId: "lab", sessionId: "gone" }), "That session is gone");
-	});
-
-	it("says it is still connecting rather than blaming the session", () => {
-		assert.equal(composerHint(undefined, { serverId: "lab", sessionId: "s1" }), "Still connecting…");
-	});
-});
-
 describe("unnamed session rows", () => {
 	// The screenshot that prompted this: an unnamed session read "IDLE repo ·
 	// repo · just now" — the folder name twice because the label falls back to it.
@@ -380,23 +372,23 @@ describe("a user message has one row, whichever way it arrived", () => {
 
 	it("collapses the broadcast and the tailed row, broadcast first", () => {
 		const h = store();
-		h.store.ingest("lab", prompt("add a TODO comment") as any);
-		h.store.ingest("lab", userRow("jsonl-1", "add a TODO comment") as any);
+		h.store.ingest("lab", wire(prompt("add a TODO comment")));
+		h.store.ingest("lab", wire(userRow("jsonl-1", "add a TODO comment")));
 		assert.deepEqual(rowsOf(h), ["user:add a TODO comment"]);
 	});
 
 	it("collapses them the other way round too", () => {
 		const h = store();
-		h.store.ingest("lab", userRow("jsonl-1", "add a TODO comment") as any);
-		h.store.ingest("lab", prompt("add a TODO comment") as any);
+		h.store.ingest("lab", wire(userRow("jsonl-1", "add a TODO comment")));
+		h.store.ingest("lab", wire(prompt("add a TODO comment")));
 		assert.deepEqual(rowsOf(h), ["user:add a TODO comment"]);
 	});
 
 	it("does not confuse two sentences, or an agent echoing one back", () => {
 		const h = store();
-		h.store.ingest("lab", prompt("yes") as any);
-		h.store.ingest("lab", userRow("jsonl-2", "run it") as any);
-		h.store.ingest("lab", agentRow("jsonl-3", "yes") as any);
+		h.store.ingest("lab", wire(prompt("yes")));
+		h.store.ingest("lab", wire(userRow("jsonl-2", "run it")));
+		h.store.ingest("lab", wire(agentRow("jsonl-3", "yes")));
 		assert.deepEqual(rowsOf(h), ["user:yes", "user:run it", "agent:yes"]);
 	});
 });
@@ -406,9 +398,9 @@ describe("the same words sent twice", () => {
 	// typed": asking again later is a second message and has to read as one.
 	it("keeps two sends of the same words as two messages", () => {
 		const h = store();
-		const send = (text: string) => h.store.ingest("lab", {
+		const send = (text: string) => h.store.ingest("lab", wire({
 			type: "user_prompt", session_id: "s1", data: { text, source: "remote" },
-		} as any);
+		}));
 		send("run the tests");
 		h.clock.advance(60_000);
 		send("run the tests");

@@ -140,6 +140,39 @@
           "description": "Skip completion in buffers larger than this."
         }
       }
-    }
-  }
+    },
+    "chatParticipants": [
+      {
+        "id": "pidux.agent",
+        "name": "pidux",
+        "fullName": "pidux agent",
+        "description": "Talk to a pidux daemon session",
+        "isDefault": true,
+        "isSticky": true,
+        "modes": [
+          "ask",
+          "agent"
+        ],
+        "commands": [
+          {
+            "name": "involved",
+            "description": "Switch this session to involved mode: every edit is proposed and you approve it"
+          },
+          {
+            "name": "auto",
+            "description": "Switch this session back to auto mode: pi edits files directly"
+          }
+        ]
+      }
+    ],
+    "languageModelChatProviders": [
+      {
+        "vendor": "pidux",
+        "displayName": "pidux"
+      }
+    ]
+  },
+  "enabledApiProposals": [
+    "defaultChatParticipant"
+  ]
 }

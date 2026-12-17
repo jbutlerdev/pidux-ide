@@ -65,6 +65,14 @@ export interface IPiduxService {
 	getServers(): readonly ServerRef[];
 
 	/**
+	 * The session the panels are aimed at: what "this session" means to the
+	 * commands. It lives here rather than on the view because a command outside
+	 * the pane has to be able to ask, and the chat participant will too.
+	 */
+	getSelectedSession(): { readonly serverId: string; readonly sessionId: string } | undefined;
+	setSelectedSession(serverId: string, sessionId: string | undefined): void;
+
+	/**
 	 * `getServers()`, but re-reading `pidux.servers` first when the startup read
 	 * found nothing. The settings file can be written a moment *after* the
 	 * workbench starts (a script that launches the app and then writes the
@@ -143,6 +151,16 @@ export class PiduxService extends Disposable implements IPiduxService {
 
 	getState(): PiduxState | undefined {
 		return this.state;
+	}
+
+	private selected: { serverId: string; sessionId: string } | undefined;
+
+	getSelectedSession(): { readonly serverId: string; readonly sessionId: string } | undefined {
+		return this.selected;
+	}
+
+	setSelectedSession(serverId: string, sessionId: string | undefined): void {
+		this.selected = serverId && sessionId ? { serverId, sessionId } : undefined;
 	}
 
 	getServers(): readonly ServerRef[] {

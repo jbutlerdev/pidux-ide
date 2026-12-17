@@ -1,0 +1,86 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/**
+ * What "View" hands the extension, and therefore what the review shows.
+ *
+ * Two silent failures live here. If the left-hand resource cannot be read the
+ * editor refuses to open at all — which is how every op=create proposal, the
+ * common case, became unreviewable. And if the right-hand text is not the
+ * buffer the daemon would write, the user reads one thing and accepts another.
+ * Both are pinned, plus the path joining that turns a session cwd and a
+ * daemon-relative path into the resource the pidux provider has to recognise.
+ */
+import * as assert from 'node:assert';
+import { test } from 'node:test';
+import { proposalDiffRequest, proposedFileUriText, virtualBaseUriText } from '../../../src/vs/workbench/contrib/pidux/browser/diffWorkbench/openReview.js';
+import type { ProposedChange } from '../../../src/vs/workbench/contrib/pidux/browser/protocol.js';
+
+const BASE = 'one\ntwo\nthree\n';
+
+function change(partial: Record<string, unknown>): ProposedChange {
+	// Cast through unknown, not any: these are wire fixtures, deliberately
+	// partial, and the ban on `any` should still mean something here.
+	return {
+		id: 'c1', session_id: 's1', path: 'a.txt', op: 'edit',
+		base_sha256: null, content: null, status: 'pending', created_at: '2026-01-01T00:00:00.000Z',
+		...partial,
+	} as unknown as ProposedChange;
+}
+
+const EDIT = change({
+	id: 'c2', path: 'src/app.ts',
+	hunks: [{ id: 0, old_start: 2, old_lines: 1, new_start: 2, new_lines: 1, lines: ['-two', '+the first attempt'] }],
+});
+
+const CREATE = change({
+	id: 'c3', path: 'src/new.ts', op: 'create',
+	hunks: [{ id: 0, old_start: 0, old_lines: 0, new_start: 1, new_lines: 1, lines: ['+written by the agent'] }],
+});
+
+test('an existing file is diffed against the file the daemon serves', () => {
+	const got = proposalDiffRequest('demo', '/srv/repo', EDIT, BASE, true);
+	assert.equal(got.ok, true, 'the request must be built');
+	assert.equal(got.original, 'pidux://demo/srv/repo/src/app.ts', 'the left side is the real remote file');
+	assert.ok(got.text.includes('the first attempt'), 'the right side is the buffer that would be written');
+	assert.ok(!got.text.includes('\ntwo\n'), 'and it is the applied result, not the proposal text verbatim');
+	assert.equal(got.key, 'c2', 'the key identifies the change, not the path');
+});
+
+test('a file that does not exist yet still gets a review', () => {
+	// The bug this pins: vscode refuses a diff whose original cannot be read, so
+	// an op=create proposal opened nothing at all — no editor, no explanation.
+	const got = proposalDiffRequest('demo', '/srv/repo', CREATE, '', false);
+	assert.equal(got.ok, true);
+	assert.ok(got.original.startsWith('pidux-proposal:/'), `a missing base needs a readable empty side, got ${got.original}`);
+	assert.ok(got.text.includes('written by the agent'));
+});
+
+test('a base that moved under the proposal is reported, not papered over', () => {
+	// The daemon compare-and-swaps on accept. A preview that quietly showed
+	// something else would have the user approve a change that cannot be applied.
+	const got = proposalDiffRequest('demo', '/srv/repo', EDIT, 'one\nUNRELATED\nthree\n', true);
+	assert.equal(got.ok, false, 'a base the hunks do not fit must produce a reason');
+	assert.ok((got as unknown as { failure: string }).failure.length > 0, 'and the reason has to be readable');
+});
+
+test('the empty base is addressable and cannot collide with a proposal', () => {
+	const a = virtualBaseUriText('7');
+	const b = virtualBaseUriText('7/base');
+	assert.notEqual(a, b);
+	assert.ok(a.startsWith('pidux-proposal:/'), a);
+});
+
+test('paths are joined without doubling or dropping a slash', () => {
+	const cases: ReadonlyArray<readonly [string, string, string]> = [
+		['/srv/repo', 'src/app.ts', 'pidux://demo/srv/repo/src/app.ts'],
+		['srv/repo/', '/src/app.ts', 'pidux://demo/srv/repo/src/app.ts'],
+		['/srv/repo/./sub', 'a/../b.ts', 'pidux://demo/srv/repo/sub/b.ts'],
+		['', 'b.ts', 'pidux://demo/b.ts'],
+	];
+	for (const [cwd, path, want] of cases) {
+		assert.equal(proposedFileUriText('demo', cwd, path), want, `cwd ${cwd} + ${path}`);
+	}
+});

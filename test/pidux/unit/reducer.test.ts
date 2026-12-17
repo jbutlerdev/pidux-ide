@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * Mission Control reducer: the hub stream folded into the strip's view model.
  * Run: node --experimental-strip-types --test \
@@ -356,7 +360,7 @@ describe("subagent cards", () => {
 		let st = seeded();
 		st = reduce(st, ev("status", "s1", { status: "running" }), ctx());
 		st = reduce(st, pev("presence_update", "s1", { actor: agent, file: "src/a.ts", cursor: { line: 3, character: 0 } }), ctx());
-		let cards = foldSubagents(st, S);
+		const cards = foldSubagents(st, S);
 		assert.equal(cards.length, 1);
 		assert.deepEqual([cards[0].name, cards[0].status, cards[0].file, cards[0].source], ["auth refactor", "running", "src/a.ts", "presence"]);
 

@@ -21,9 +21,10 @@ import { $, append } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
-import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -31,31 +32,33 @@ import { IContextMenuService } from '../../../../platform/contextview/browser/co
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { IThemeService, registerThemingParticipant } from '../../../../platform/theme/common/themeService.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
-import { buttonBackground, buttonForeground, contrastBorder, descriptionForeground, editorForeground, focusBorder, inputBackground, inputBorder, inputForeground, listHoverBackground } from '../../../../platform/theme/common/colorRegistry.js';
+import { buttonBackground, buttonForeground, contrastBorder, descriptionForeground, editorForeground, focusBorder, listHoverBackground } from '../../../../platform/theme/common/colorRegistry.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
 import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
-import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
-import { ChatViewContainerId } from '../../chat/browser/chat.js';
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptorService, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { buildReviewModel } from './diffWorkbench/hunks.js';
+import { diffLinesFor } from './diffWorkbench/diffWorkbenchView.js';
+import { openProposedChange, PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
+import { diffInserted, diffRemoved } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
-import { composerHint, renderMissionStrip, repoName } from './missionControl/missionControlView.js';
+import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
-import { buildCreateSessionRequest, buildMessagesRequest, buildModeToggleRequest, buildPromptRequest, messageRowsToEntries } from './missionControl/requests.js';
+import { buildCreateSessionRequest, buildModeToggleRequest, buildPromptRequest } from './missionControl/requests.js';
 import { IPiduxService } from './piduxService.js';
-import type { ProposedChange } from './protocol.js';
+import type { ExecutionMode, InvolvedStrategy, ProposedChange } from './protocol.js';
 
 export const PIDUX_CONTAINER_ID = 'pidux.container';
 export const MISSION_CONTROL_ID = 'pidux.missionControl';
@@ -70,6 +73,13 @@ export const PIDUX_SET_MODE_COMMAND = 'pidux.session.setMode';
 export const PIDUX_APPLY_COMMAND = 'pidux.change.apply';
 export const PIDUX_REJECT_COMMAND = 'pidux.change.reject';
 export const PIDUX_STEER_COMMAND = 'pidux.change.steer';
+export const PIDUX_ASK_COMMAND = 'pidux.change.ask';
+
+/**
+ * A sidebar row is not a diff viewer. Past this many lines the pane says how
+ * many it left out and points at the file instead of pretending to be complete.
+ */
+const DIFF_LINES_CAP = 400;
 export const PIDUX_NEW_SESSION_COMMAND = 'pidux.session.new';
 
 const piduxIcon = registerIcon('pidux-view-icon', Codicon.rocket, localize('piduxViewIcon', 'View icon of the pidux panels.'));
@@ -246,192 +256,28 @@ interface RowActions {
 
 // ─── Mission Control ─────────────────────────────────────────────────────────
 
-/** How much of the conversation the panel repaints. The history is pi's; this is a glance. */
-const CONVERSATION_TAIL = 8;
-
 export class MissionControlPane extends PiduxPane {
 	static readonly ID = MISSION_CONTROL_ID;
 	static readonly TITLE = localize2('piduxMissionControl', 'Sessions');
 
-	/** The session the composer talks to. Clicking a row chooses it. */
-	private selected: { serverId: string; sessionId: string } | undefined;
-	private conversation: HTMLElement | undefined;
-	private input: HTMLTextAreaElement | undefined;
-	private sendButton: HTMLButtonElement | undefined;
-	private note: HTMLElement | undefined;
-	private sending = false;
-	/** Where the conversation pane is at for the session aimed at; the daemon owns the rows. */
-	private transcript: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
-	private transcriptWhy: string | undefined;
+	/**
+	 * The session the Chat view talks to. Clicking a row chooses it, and the
+	 * participant asks the service — never the view — which one that is.
+	 */
+	private get selected(): { readonly serverId: string; readonly sessionId: string } | undefined {
+		return this.pidux.getSelectedSession();
+	}
 
 	/**
-	 * A panel that can start a session but not talk to one is what "I'm also not
-	 * able to chat with the session that we started" meant, so the chosen session's
-	 * conversation and the box that adds to it live under the list.
+	 * A list, and nothing else. The conversation lives in the Chat view: this pane
+	 * used to paint the transcript under the list, and with @pidux registered that
+	 * was a second, lazier copy of the same thing in the window that is not for
+	 * talking. Sessions are managed here; they are talked to there.
 	 */
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
-		this.conversation = append(container, $('div.pidux-conversation'));
-		const box = append(container, $('div.pidux-composer'));
-		const input = append(box, $('textarea.pidux-input')) as HTMLTextAreaElement;
-		this.input = input;
-		input.rows = 2;
-		input.addEventListener('keydown', e => {
-			// Enter sends, Shift+Enter makes a newline: the two bindings a person
-			// guesses without reading a tooltip.
-			if (e.key === 'Enter' && !e.shiftKey) {
-				e.preventDefault();
-				void this.send();
-			}
-		});
-		const send = append(box, $('button.pidux-btn-send')) as HTMLButtonElement;
-		this.sendButton = send;
-		send.type = 'button';
-		send.textContent = localize('piduxSend', 'Send');
-		send.addEventListener('click', () => void this.send());
-		this.note = append(box, $('div.pidux-composer-note'));
 		this.repaint();
 	}
-
-	protected override repaint(): void {
-		super.repaint();
-		this.renderConversation();
-	}
-
-	private renderConversation(): void {
-	const box = this.conversation;
-		const input = this.input;
-		const send = this.sendButton;
-		if (!box || !input || !send) {
-			return; // the pane is hidden
-		}
-		box.textContent = '';
-		// Stamped for the e2e and for anyone poking at the DOM: an empty box means
-		// something different depending on whether the ask is still out.
-		box.setAttribute('data-transcript', this.transcript);
-		// getState() is the store; the fold's read model is one call deeper.
-		const state = this.pidux.getState()?.getState();
-		const hint = composerHint(state, this.selected);
-		input.disabled = hint !== undefined || this.sending;
-		send.disabled = input.disabled;
-		input.placeholder = hint ?? localize('piduxComposerPlaceholder', 'Ask this session to do something — Enter sends');
-		if (!this.selected || !state) {
-			box.style.display = 'none';
-			return;
-		}
-		box.style.display = 'block';
-		const session = getSession(state, this.selected.serverId, this.selected.sessionId);
-		if (!session) {
-			return;
-		}
-		if (!session.transcript.length) {
-			// An empty conversation has four different reasons and they need four
-			// different sentences — including the one where the daemon never located
-			// pi's transcript file, which otherwise reads as "this session said nothing"
-			// while it happily takes prompts.
-			const why = this.transcript === 'loading'
-				? localize('piduxTranscriptLoading', 'Reading the transcript…')
-				: this.transcript === 'failed'
-					? localize('piduxTranscriptFailed', 'The transcript could not be read: {0}', this.transcriptWhy ?? 'no response')
-					: session.sessionFile === null
-						? localize('piduxTranscriptUnfound', 'The daemon has not found this session’s transcript file yet — it still takes prompts.')
-						: localize('piduxTranscriptEmpty', 'Nothing said yet.');
-			const note = append(box, $('div.pidux-msg'));
-			note.classList.add('pidux-msg-note'); // the pane's own voice, not a row
-			const noteWho = append(note, $('span.pidux-msg-who'));
-			noteWho.textContent = 'pidux';
-			const noteText = append(note, $('span.pidux-msg-text'));
-			noteText.textContent = why;
-			return;
-		}
-		for (const entry of session.transcript.slice(-CONVERSATION_TAIL)) {
-			const el = append(box, $('div.pidux-msg'));
-			el.classList.add(`pidux-msg-${entry.kind}`);
-			const who = append(el, $('span.pidux-msg-who'));
-			who.textContent = entry.kind === 'user' ? 'you' : entry.kind;
-			const body = append(el, $('span.pidux-msg-text'));
-			body.textContent = entry.text.length > 600 ? `${entry.text.slice(0, 600)}…` : entry.text;
-		}
-	}
-
-	/**
-	 * Pull the rows the daemon already parsed out of pi's jsonl. Hub frames only
-	 * carry what happened while this window was open, so without this a session
-	 * that has been talking for an hour opens as an empty box.
-	 */
-	private async readTranscript(): Promise<void> {
-		const target = this.selected;
-		if (!target) {
-			return;
-		}
-		this.transcript = 'loading';
-		this.transcriptWhy = undefined;
-		this.renderConversation();
-		const reply = await this.pidux.perform(target.serverId, buildMessagesRequest(target.sessionId));
-		// The person may have aimed at another session while this was in flight,
-		// and their answer must not be painted into this one.
-		if (!this.selected || this.selected.serverId !== target.serverId || this.selected.sessionId !== target.sessionId) {
-			return;
-		}
-		if (reply.status < 200 || reply.status >= 300) {
-			this.transcript = 'failed';
-			this.transcriptWhy = (reply.body as { error?: string } | undefined)?.error ?? `status ${reply.status}`;
-		} else {
-			const state = this.pidux.getState();
-			for (const entry of messageRowsToEntries(reply.body)) {
-				// The same object and the same id the live frame carries, so the
-				// reducer's seen-message set is what stops a hydrated row printing
-				// again when the tailer gets to it.
-				state?.ingest(target.serverId, { type: 'message', session_id: target.sessionId, data: entry });
-			}
-			this.transcript = 'ready';
-		}
-		this.renderConversation();
-	}
-
-	private async send(): Promise<void> {
-		const target = this.selected;
-		const input = this.input;
-		if (!target || !input || this.sending) {
-			return;
-		}
-		const text = input.value.trim();
-		if (!text) {
-			return;
-		}
-		this.sending = true;
-		this.renderConversation();
-		try {
-			const reply = await this.pidux.perform(target.serverId, buildPromptRequest(target.sessionId, text));
-			if (reply.status < 200 || reply.status >= 300) {
-				const why = (reply.body as { error?: string } | undefined)?.error ?? `status ${reply.status}`;
-				if (this.note) {
-					this.note.textContent = localize('piduxSendFailed', 'The prompt was not accepted: {0}', why);
-				}
-				return; // the text stays put so it can be fixed and retried
-			}
-			// No local echo. The daemon broadcasts a `user_prompt` frame for what we
-			// just posted, and the reducer can only collapse duplicates that carry the
-			// same fingerprint — echoing here ourselves printed the line twice. The box
-			// stays disabled while the request is in flight, which is the half that had
-			// to feel immediate.
-			input.value = '';
-			if (this.note) {
-				this.note.textContent = '';
-			}
-			await this.pidux.hydrateAll();
-			// Pull the rows rather than trusting that we were listening when the
-			// daemon broadcast them: the hub socket connects a moment after the window
-			// opens, and a prompt sent in that gap would otherwise never appear at all
-			// — the hub has no replay. Cheap, and it is what makes the first prompt of
-			// a freshly opened window show up.
-			await this.readTranscript();
-		} finally {
-			this.sending = false;
-			this.renderConversation();
-		}
-	}
-
 	constructor(
 		options: IViewPaneOptions,
 		@IKeybindingService keybindingService: IKeybindingService,
@@ -473,16 +319,15 @@ export class MissionControlPane extends PiduxPane {
 				// The absolute path is recovered on hover, which is where it belongs:
 				// on the face of the row it was the loudest thing and the least useful.
 				el.title = row.title ?? '';
-				// Choosing the session is what makes the composer able to send at all,
-				// so being the obvious thing to click has to be one of its jobs.
+				// Choosing the session is what aims the Chat view at it, so being the
+				// obvious thing to click is one of the row's jobs.
 				el.classList.add('pidux-row-clickable');
 				el.tabIndex = 0;
 				const choose = () => {
-					this.selected = { serverId, sessionId };
-					this.transcript = 'idle';
-					this.transcriptWhy = undefined;
+					// The selection is what the Chat view sends through: the participant asks
+					// IPiduxService for the aimed session, so this click is the whole wiring.
+					this.pidux.setSelectedSession(serverId, sessionId);
 					this.repaint();
-					void this.readTranscript();
 				};
 				el.addEventListener('click', choose);
 				el.addEventListener('keydown', e => {
@@ -571,13 +416,13 @@ export class DiffReviewPane extends PiduxPane {
 					if (change.status !== 'pending') {
 						continue;
 					}
-					container.appendChild(this.renderChange(serverId, session.id, change));
+					container.appendChild(this.renderChange(serverId, session.id, session.cwd, change));
 				}
 			}
 		}
 	}
 
-	private renderChange(serverId: string, sessionId: string, change: ProposedChange): HTMLElement {
+	private renderChange(serverId: string, sessionId: string, cwd: string, change: ProposedChange): HTMLElement {
 		// buildReviewModel, not buildReview: the latter also runs the apply
 		// preview, which needs the base buffer, and reading it here would put a
 		// remote file read on every repaint. The daemon refuses a stale apply
@@ -594,7 +439,23 @@ export class DiffReviewPane extends PiduxPane {
 			const line = append(card, $('div.pidux-hunk'));
 			line.setAttribute('data-hunk-id', String(hunk.id));
 			line.setAttribute('data-accepted', String(hunk.selected));
-			line.textContent = `${hunk.selected ? '✓' : '○'} ${hunk.label}`;
+			const head = append(line, $('div.pidux-hunk-head'));
+			head.textContent = `${hunk.selected ? '✓' : '○'} ${hunk.label}`;
+			// The label only says "something changes here". Accepting a change you
+			// cannot read is a coin flip, and the request-for-changes flow needs the
+			// lines on screen too — you comment on a diff, not on a hunk count. The
+			// daemon already computed them, so the frame carries them.
+			const raw = change.hunks[hunk.id] ?? change.hunks[model.hunks.indexOf(hunk)];
+			const shown = diffLinesFor(raw?.lines, DIFF_LINES_CAP);
+			for (const dl of shown.lines) {
+				const row = append(line, $('div.pidux-diff-line'));
+				row.classList.add(`pidux-diff-${dl.kind}`);
+				row.textContent = dl.text;
+			}
+			if (shown.hidden > 0) {
+				const more = append(line, $('div.pidux-diff-more'));
+				more.textContent = `… ${shown.hidden} more line${shown.hidden === 1 ? '' : 's'} — open ${change.path} to read it all`;
+			}
 			line.addEventListener('click', () => {
 				// Clicking a hunk makes it the selection if it was the only one, or
 				// toggles it into the set otherwise: accepting one hunk out of five is
@@ -609,6 +470,12 @@ export class DiffReviewPane extends PiduxPane {
 		}
 		const actions = append(card, $('div.pidux-actions'));
 		const selectedIds = model.hunks.filter(h => h.selected).map(h => h.id);
+		// Reading a change belongs in the editor: Monaco brings side-by-side,
+		// inline view, word wrap and scrolling, with the file the daemon serves on
+		// the left and the buffer it would write on the right. The sidebar row is
+		// the queue; this is the review.
+		button(actions, 'pidux-view-diff', localize('piduxViewDiff', 'View'), () =>
+			void this.commandService.executeCommand(PIDUX_OPEN_REVIEW_COMMAND, { serverId, cwd, change }));
 		button(actions, 'pidux-apply', localize('piduxApply', 'Accept'), () =>
 			void this.commandService.executeCommand(PIDUX_APPLY_COMMAND, { serverId, sessionId, changeId: change.id, hunkIds: selectedIds }));
 		button(actions, 'pidux-reject', localize('piduxReject', 'Reject'), () =>
@@ -625,6 +492,16 @@ export class DiffReviewPane extends PiduxPane {
 				sessionId,
 				changeId: change.id,
 				hunkIds: selectedIds.length ? selectedIds : model.hunks.map(h => h.id),
+			}));
+		// Asking is not requesting: a question leaves the proposal pending and the
+		// agent answers in the chat, which is where the back-and-forth belongs.
+		button(actions, 'pidux-ask', localize('piduxAsk', 'Ask about it'), () =>
+			void this.commandService.executeCommand(PIDUX_ASK_COMMAND, {
+				serverId,
+				sessionId,
+				path: change.path,
+				op: change.op,
+				hunkCount: model.hunks.length,
 			}));
 		return card;
 	}
@@ -870,22 +747,63 @@ class AbortSessionCommand extends Action2 {
 	}
 }
 
+// The chat participant runs in the extension host, which has no view of what the
+// panels have selected. "Which session do my words go to?" is the workbench's
+// answer to give, and null is a better answer than guessing.
+CommandsRegistry.registerCommand('pidux.chat.target', (accessor: ServicesAccessor) => {
+	const selected = accessor.get(IPiduxService).getSelectedSession();
+	return selected ? { serverId: selected.serverId, sessionId: selected.sessionId, name: undefined } : null;
+});
+
 class SetModeCommand extends Action2 {
 	constructor() {
-		super({ id: PIDUX_SET_MODE_COMMAND, title: localize2('piduxSetMode', 'pidux: Switch a session between auto and involved') });
+		super({ id: PIDUX_SET_MODE_COMMAND, title: localize2('piduxSetMode', 'pidux: Switch a session between auto and involved'), icon: Codicon.splitVertical, f1: true });
 	}
 	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; executionMode?: string; involvedStrategy?: string }): Promise<void> {
-		if (!args?.serverId || !args.sessionId) {
+		// Every accessor.get before the first await: vscode's accessor is only
+		// valid during the synchronous part of run().
+		const pidux = accessor.get(IPiduxService);
+		const quick = accessor.get(IQuickInputService);
+		const notifications = accessor.get(INotificationService);
+		const report = failureReporter(accessor);
+		// This command used to require both ids and `return` silently without
+		// them, so the one person who found it in the palette got nothing — and
+		// it was in no menu either, which is how "switch to review mode" ended up
+		// unreachable. The panel's selection is the only sensible subject
+		// otherwise, and no selection deserves a message rather than a shrug.
+		const target = args?.serverId && args?.sessionId
+			? { serverId: args.serverId, sessionId: args.sessionId }
+			: pidux.getSelectedSession();
+		if (!target) {
+			notifications.warn(localize('piduxSetModeNoTarget', 'Select a session in the pidux panel first.'));
 			return;
 		}
-		const next = args.executionMode === 'involved' ? 'auto' : 'involved';
-		const strategy = args.involvedStrategy === 'worktree' ? 'worktree' : 'virtual';
+		let executionMode = args?.executionMode as ExecutionMode | undefined;
+		if (executionMode !== 'auto' && executionMode !== 'involved') {
+			const pick = await quick.pick([
+				{ id: 'auto', label: localize('piduxModeAuto', 'auto'), description: localize('piduxModeAutoDesc', 'pi edits files itself; nothing waits for you') },
+				{ id: 'involved', label: localize('piduxModeInvolved', 'involved'), description: localize('piduxModeInvolvedDesc', 'every edit is proposed, and you approve each one') },
+			], { title: localize('piduxModeTitle', 'Execution mode for this session') });
+			if (!pick) {
+				return;
+			}
+			executionMode = (pick as unknown as { id: ExecutionMode }).id;
+		}
+		let strategy = args?.involvedStrategy as InvolvedStrategy | undefined;
+		if (executionMode === 'involved' && strategy !== 'virtual' && strategy !== 'worktree') {
+			const pick = await quick.pick([
+				{ id: 'virtual', label: localize('piduxStrategyVirtual', 'virtual'), description: localize('piduxStrategyVirtualDesc', 'proposals are checked against the files on disk') },
+				{ id: 'worktree', label: localize('piduxStrategyWorktree', 'worktree'), description: localize('piduxStrategyWorktreeDesc', 'pi works in a separate git worktree') },
+			], { title: localize('piduxStrategyTitle', 'How involved mode works') });
+			if (!pick) {
+				return;
+			}
+			strategy = (pick as unknown as { id: InvolvedStrategy }).id;
+		}
 		// Both axes are always sent: the daemon's SetExecutionMode takes the pair
 		// and a partial body would silently pin the strategy (see requests.ts).
-		const pidux = accessor.get(IPiduxService);
-		const report = failureReporter(accessor);
-		const res = await pidux.perform(args.serverId, buildModeToggleRequest(args.sessionId, next, strategy));
-		report(`mode → ${next}`, args.serverId, res?.status, res?.body);
+		const res = await pidux.perform(target.serverId, buildModeToggleRequest(target.sessionId, executionMode, strategy ?? 'virtual'));
+		report(`mode \u2192 ${executionMode}`, target.serverId, res?.status, res?.body);
 	}
 }
 
@@ -954,6 +872,68 @@ registerAction2(ApplyChangeCommand);
 registerAction2(RejectChangeCommand);
 registerAction2(SteerChangeCommand);
 
+/**
+ * "Ask about it" — a question about a proposal, put on the session's prompt
+ * queue with enough context that the agent knows which change is meant. It
+ * changes nothing: no status moves, no file is touched, and the answer arrives
+ * in the Chat view like any other reply.
+ */
+/**
+ * "View" — hand the proposal to the hub extension, which opens it in the
+ * workbench's diff editor. The pane owns what the proposal says; the editor
+ * area owns reading it, because 40 lines in a sidebar is not a review.
+ */
+class ViewProposedChangeCommand extends Action2 {
+	constructor() {
+		super({ id: PIDUX_OPEN_REVIEW_COMMAND, title: localize2('piduxViewChange', 'pidux: View a proposed change in the diff editor') });
+	}
+
+	async run(accessor: ServicesAccessor, args?: { serverId?: string; cwd?: string; change?: ProposedChange }): Promise<boolean> {
+		const change = args?.change;
+		if (!args?.serverId || !change) {
+			return false;
+		}
+		// All accessor.get() before the first await: vscode's accessor is only
+		// valid during the synchronous part of run().
+		const fileService = accessor.get(IFileService);
+		return openProposedChange({
+			readFileText: async (uriText: string) => (await fileService.readFile(URI.parse(uriText))).value.toString(),
+			notificationService: accessor.get(INotificationService),
+			commandService: accessor.get(ICommandService),
+		}, args.serverId, args.cwd ?? '', change);
+	}
+}
+
+registerAction2(ViewProposedChangeCommand);
+
+class AskChangeCommand extends Action2 {
+	constructor() {
+		super({ id: PIDUX_ASK_COMMAND, title: localize2('piduxAskChange', 'pidux: Ask the agent about a proposed change') });
+	}
+
+	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; path?: string; op?: string; hunkCount?: number; question?: string }): Promise<void> {
+		if (!args?.serverId || !args.sessionId || !args.path) {
+			return;
+		}
+		const pidux = accessor.get(IPiduxService);
+		const quick = accessor.get(IQuickInputService);
+		const report = failureReporter(accessor);
+		const question = args.question ?? await quick.input({
+			prompt: localize('piduxAskPrompt', 'Ask the agent about this change'),
+			placeHolder: localize('piduxAskPlaceHolder', 'Why is the old branch needed here?'),
+		});
+		if (!question || !question.trim()) {
+			return; // dismissed or blank — a context line alone would only confuse the agent
+		}
+		const hunks = args.hunkCount ?? 0;
+		const framed = `About the proposed change to ${args.path} (${args.op ?? 'edit'}, ${hunks} hunk${hunks === 1 ? '' : 's'}):\n\n${question.trim()}`;
+		const res = await pidux.perform(args.serverId, buildPromptRequest(args.sessionId, framed));
+		report(`ask about ${args.path}`, args.serverId, res?.status, res?.body);
+	}
+}
+
+registerAction2(AskChangeCommand);
+
 // pidux actions live in the container header, not in each pane's title: a
 // `MenuId.ViewTitle` entry gated on `view == <id>` renders permanently hidden for
 // these stacked panes (three copies in the DOM, none visible), so it looked
@@ -971,6 +951,15 @@ MenuRegistry.appendMenuItem(MenuId.ViewContainerTitle, {
 	when: ContextKeyExpr.equals('viewContainer', PIDUX_CONTAINER_ID),
 	group: 'navigation',
 	order: 1,
+});
+
+// The mode switch has to be somewhere a person can see, not only in the palette
+// behind two required arguments.
+MenuRegistry.appendMenuItem(MenuId.ViewContainerTitle, {
+	command: { id: PIDUX_SET_MODE_COMMAND, title: localize('piduxSetModeContainer', 'Switch session mode'), icon: Codicon.splitVertical },
+	when: ContextKeyExpr.equals('viewContainer', PIDUX_CONTAINER_ID),
+	group: 'navigation',
+	order: 2,
 });
 
 // ─── startup ─────────────────────────────────────────────────────────────────
@@ -1010,10 +999,24 @@ class PiduxAIDefaults implements IWorkbenchContribution {
 
 	private static readonly OFF: readonly string[] = ['chat.disableAIFeatures', 'workbench.disableAICustomizations'];
 
+	private static readonly VALUES: ReadonlyArray<[string, string]> = [
+		// The chat widget's empty state takes its title from the *selected mode*,
+		// and a fresh session opened in Agent — the mode that paints "Build with
+		// Agent", "AI responses may be inaccurate" and the Generate Agent
+		// Instructions onboarding link. That is agent-mode furniture this gate
+		// cannot unregister, and asking is what a pidux session actually does.
+		['chat.newSession.defaultMode', 'ask'],
+	];
+
 	constructor(@IConfigurationService configurationService: IConfigurationService) {
 		for (const key of PiduxAIDefaults.OFF) {
 			if (configurationService.getValue<boolean>(key) !== true) {
 				void configurationService.updateValue(key, true, ConfigurationTarget.MEMORY);
+			}
+		}
+		for (const [key, value] of PiduxAIDefaults.VALUES) {
+			if (configurationService.getValue<string>(key) !== value) {
+				void configurationService.updateValue(key, value, ConfigurationTarget.MEMORY);
 			}
 		}
 	}
@@ -1033,28 +1036,26 @@ registerWorkbenchContribution2(PiduxAIDefaults.ID, PiduxAIDefaults, WorkbenchPha
 class HideCopilotChatContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.pidux.hideCopilotChat';
 
-	constructor(
-		@IContextKeyService contextKeyService: IContextKeyService,
-		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
-	) {
+	// No services: everything this class used to do is now done at source, and
+	// injecting a service it no longer touches would only make the reader look
+	// for the effect.
+	constructor() {
 		super();
-		// setForceHidden is the switch upstream provides for exactly this (the account
-		// policy gate uses it too) and it survives the entitlement service's own
-		// context-key updates; the raw key is the documented fallback for a product
-		// with no defaultChatAgent, which is closer to what pidux is.
-		chatEntitlementService.setForceHidden(true);
-		ChatEntitlementContextKeys.Setup.hidden.bindTo(contextKeyService).set(true);
-		// …and the key is not enough on its own: the view also shows when the Copilot
-		// extension is missing or no participant is registered, which is exactly what a
-		// Copilot-free product looks like to that `when` clause. Deregistering the
-		// container is the same thing that happens when an extension is disabled, so
-		// the auxiliary bar drops it — and any restored layout that named it — instead
-		// of rendering a pane with nothing behind it.
-		const chatContainer = viewContainers.get(ChatViewContainerId);
-		if (chatContainer) {
-			viewsRegistry.deregisterViews(viewsRegistry.getViews(chatContainer), chatContainer);
-			viewContainers.deregisterViewContainer(chatContainer);
-		}
+		// Deliberately NOT forcing `chatSetupHidden` any more. It was the answer to
+		// "the Copilot pane greets me with sign-in nags", and those nags are gone for
+		// a better reason now: their contributions are unregistered at source (see
+		// the chat.shared.contribution list, enforced by
+		// scripts/pidux-no-microsoft-junk.sh). Forcing the key hid the Chat view too,
+		// because that same key is one of the two OR branches the view's `when`
+		// clause reads — so a product with a real @pidux participant could not show
+		// it. Hiding the wrong thing to fix a symptom is still hiding the wrong thing.
+		// The container is deliberately left registered. It used to be deregistered
+		// here because a Copilot-free product looks like a broken install to that
+		// `when` clause, and the pane drew with nothing behind it. @pidux (the
+		// pidux-hub chat participant) is the thing that was missing: registering it
+		// sets `panelParticipantRegistered`, the OR branch that makes the clause
+		// honest — so the Chat view comes back with something real on the other
+		// side, and the sign-in nags stay suppressed by the two lines above.
 	}
 }
 registerWorkbenchContribution2(HideCopilotChatContribution.ID, HideCopilotChatContribution, WorkbenchPhase.BlockStartup);
@@ -1076,10 +1077,14 @@ registerThemingParticipant((theme, collector) => {
 	const btnBg = theme.getColor(buttonBackground);
 	const btnFg = theme.getColor(buttonForeground);
 	const focus = theme.getColor(focusBorder);
-	const inputBg = theme.getColor(inputBackground);
-	const inputFg = theme.getColor(inputForeground);
-	const inputEdge = theme.getColor(inputBorder);
 	const rules = [
+		// A review you cannot read is a coin flip, so the diff lines get the
+		// editor's own add/remove colours rather than invented ones.
+		`.pidux-diff-line { font-family: var(--monaco-monospace-font); font-size: 12px; white-space: pre-wrap; word-break: break-all; padding: 0 4px; }`,
+		`.pidux-hunk-head { font-family: var(--monaco-monospace-font); font-size: 12px; opacity: .85; }`,
+		`.pidux-diff-add { background: ${theme.getColor(diffInserted)?.toString() ?? 'rgba(78,161,72,.25)'}; }`,
+		`.pidux-diff-del { opacity: .8; background: ${theme.getColor(diffRemoved)?.toString() ?? 'rgba(220,60,60,.22)'}; }`,
+		`.pidux-diff-more { font-size: 11px; opacity: .7; padding: 0 4px; }`,
 		`.pidux-view { font-size: 13px; line-height: 1.35; }`,
 		`.pidux-list { display: flex; flex-direction: column; }`,
 		`.pidux-row { padding: 7px 10px; border-left: 2px solid transparent; }`,
@@ -1106,16 +1111,6 @@ registerThemingParticipant((theme, collector) => {
 		border ? `.pidux-hunk { border-left: 2px solid ${border}; padding-left: 6px; margin: 4px 0; }` : `.pidux-hunk { margin: 4px 0; }`,
 		`.pidux-row-clickable { cursor: pointer; }`,
 		focus ? `.pidux-row[data-selected="true"] { border-left-color: ${focus}; }` : ``,
-		`.pidux-conversation { display: flex; flex-direction: column; gap: 4px; padding: 4px 10px; }`,
-		`.pidux-msg { display: flex; gap: 6px; align-items: baseline; }`,
-		`.pidux-msg-who { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; flex: none; min-width: 46px; opacity: .75; }`,
-		`.pidux-msg-text { white-space: pre-wrap; word-break: break-word; font-size: 12px; }`,
-		`.pidux-composer { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 10px; }`,
-		inputBg && inputFg
-			? `.pidux-input { flex: 1 1 100%; min-height: 44px; resize: vertical; background: ${inputBg}; color: ${inputFg}; border: 1px solid ${inputEdge ?? 'transparent'}; border-radius: 3px; padding: 4px 6px; font-family: inherit; font-size: 12px; }`
-			: `.pidux-input { flex: 1 1 100%; min-height: 44px; resize: vertical; font-size: 12px; }`,
-		`.pidux-composer button { align-self: flex-start; }`,
-		muted ? `.pidux-composer-note { flex: 1 1 100%; color: ${muted}; font-size: 11px; }` : `.pidux-composer-note { flex: 1 1 100%; font-size: 11px; }`,
 	];
 	for (const rule of rules) {
 		if (rule) {

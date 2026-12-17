@@ -2735,4 +2735,22 @@ export default [
 			'local/code-no-new-javascript-files': 'error',
 		},
 	},
+	{
+		// pidux: the node test harness is not product code. `fakels.mjs`, `registerTsHooks.mjs`
+		// and `tsJsResolver.mjs` are ESM loader hooks that node imports directly — they cannot be
+		// compiled first, so they stay .mjs. Nothing here ships or is localized, so the
+		// unexternalized-string and translation nags are noise, and the src/vs layering rules do
+		// not describe a directory whose whole job is importing across those layers to test them.
+		// Rules that describe real defects (curly, headers, any-casts) stay on: those get fixed.
+		files: [
+			'test/pidux/**',
+			'test/e2e/**',
+		],
+		rules: {
+			'local/code-no-unexternalized-strings': 'off',
+			'local/code-translation-remind': 'off',
+			'local/code-no-new-javascript-files': 'off',
+			'local/code-import-patterns': 'off',
+		},
+	},
 ];

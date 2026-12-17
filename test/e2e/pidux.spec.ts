@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * pidux-ide end-to-end contract scenarios (protocol-v2 §5).
  *
@@ -85,6 +89,12 @@ interface Server {
 	readonly token: string;
 	/** The exported root, absolute on the daemon (which is this machine). */
 	readonly root: string;
+	/**
+	 * Where fakepi appends the prompts it is given. The transcript is the agent's
+	 * own file, so it only holds what the fake chooses to write; this is the
+	 * daemon-side record that a prompt actually reached the agent.
+	 */
+	readonly promptLog: string;
 	close(): Promise<void>;
 }
 
@@ -155,7 +165,7 @@ async function startServer(name: string, opts: { files?: Record<string, string>;
 	fs.chmodSync(path.join(fakePiDir, 'fakepi'), 0o755);
 	if (opts.fakePi) {
 		// fakepi reads its script from fakepi.json next to the binary.
-		fs.writeFileSync(path.join(fakePiDir, 'fakepi.json'), JSON.stringify(opts.fakePi));
+		fs.writeFileSync(path.join(fakePiDir, 'fakepi.json'), JSON.stringify({ promptLog: path.join(dir, 'prompts.log'), ...opts.fakePi }));
 	}
 
 	const proc: ChildProcess = spawn(binaries!.piduxd, [], {
@@ -194,6 +204,7 @@ async function startServer(name: string, opts: { files?: Record<string, string>;
 	}
 	const server: Server = {
 		id: name, url, token, root,
+		promptLog: path.join(dir, 'prompts.log'),
 		close: async () => {
 			proc.kill('SIGTERM');
 			await timeout(300);
@@ -293,6 +304,26 @@ async function launchWorkbench(list: Server[], workspaceFolders: Array<{ uri: st
 			launchEnv[k] = v;
 		}
 	}
+	// playwright wants Record<string, string>; launchEnv comes from process.env, whose
+	// values may be undefined. Filtering beats asserting the options object, which is
+	// what `as any` did here — and an assertion on this literal also stops typos in the
+	// option names above from being type-checked.
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(launchEnv)) {
+		if (value !== undefined) {
+			env[key] = value;
+		}
+	}
+	env.VSCODE_DEV = '1';
+	if (process.env.PIDUX_E2E_SMOKE) {
+		// diagnostic: run the extension's own smoke inside this window, so the hub check
+		// runs in exactly the environment that is failing
+		env.PIDUX_SMOKE = '1';
+		env.PIDUX_SMOKE_URL = process.env.PIDUX_E2E_SMOKE_URL ?? 'http://127.0.0.1:8899';
+		env.PIDUX_SMOKE_TOKEN = process.env.PIDUX_E2E_SMOKE_TOKEN ?? 'testtoken123';
+		env.PIDUX_SMOKE_ROOT = process.env.PIDUX_E2E_SMOKE_ROOT ?? '/tmp';
+		env.PIDUX_SMOKE_OUT = '/tmp/pidux-e2e-smoke-in-window.txt';
+	}
 	const app = await _electron.launch({
 		executablePath: electronPath(),
 		cwd: FORK,
@@ -317,18 +348,7 @@ async function launchWorkbench(list: Server[], workspaceFolders: Array<{ uri: st
 			// "element is not stable" for 30s straight was the flake here.
 			'--force-prefers-reduced-motion',
 		],
-		env: {
-			...launchEnv, VSCODE_DEV: '1',
-			// diagnostic: run the extension's own smoke inside this window, so the
-			// hub check runs in exactly the environment that is failing
-			...(process.env.PIDUX_E2E_SMOKE ? {
-				PIDUX_SMOKE: '1',
-				PIDUX_SMOKE_URL: (process.env.PIDUX_E2E_SMOKE_URL ?? 'http://127.0.0.1:8899'),
-				PIDUX_SMOKE_TOKEN: process.env.PIDUX_E2E_SMOKE_TOKEN ?? 'testtoken123',
-				PIDUX_SMOKE_ROOT: process.env.PIDUX_E2E_SMOKE_ROOT ?? '/tmp',
-				PIDUX_SMOKE_OUT: '/tmp/pidux-e2e-smoke-in-window.txt',
-			} : {}),
-		} as any,
+		env,
 		timeout: 120_000,
 	});
 	const window = await app.firstWindow({ timeout: 120_000 });
@@ -613,11 +633,11 @@ test('a rejected change never touches the file', async () => {
 });
 
 test('requesting changes steers the agent and applies nothing to disk', async () => {
-	const a = await startServer('steer');
+	const a = await startServer('steer', { fakePi: {} });
 	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'steer run' });
 	const sessionId = created.json.id as string;
 	await api(a, 'POST', `/api/sessions/${sessionId}/changes/propose`, {
-		path: 'redo.txt', op: 'create', content: 'the first attempt\n',
+		path: 'redo.txt', op: 'create', content: 'a first line\nthe first attempt\n',
 	});
 	const wb = await openWorkbench([a]);
 	try {
@@ -627,9 +647,56 @@ test('requesting changes steers the agent and applies nothing to disk', async ()
 		// All three answers must be reachable. Accept and reject were here first;
 		// "request changes" is the one that keeps the agent in the loop, and a pane
 		// that quietly omits it leaves the user fixing the agent's work by hand.
-		for (const cls of ['.pidux-apply', '.pidux-reject', '.pidux-steer']) {
+		for (const cls of ['.pidux-apply', '.pidux-reject', '.pidux-steer', '.pidux-ask']) {
 			await expect(wb.window.locator(cls).first()).toBeVisible();
 		}
+		// The verdict has to be readable, not only clickable. A row that says
+		// "edit · 1 hunk · +1/−0" asks the user to accept sight unseen, and you
+		// cannot ask a useful question about a change you cannot see either.
+		await expect(wb.window.locator('.pidux-diff-line').first()).toBeVisible();
+		const diffLines = await wb.window.locator('.pidux-diff-line').allTextContents();
+		expect(diffLines.some(t => t.includes('the first attempt')),
+			`the diff body never reached the pane, which showed: ${JSON.stringify(diffLines)}`).toBe(true);
+		expect(diffLines.some(t => t.trim().startsWith('+')), 'added lines must keep their marker').toBe(true);
+
+		// "View" is the difference between a queue and a review. The row can list
+		// lines, but the reading belongs in the editor, where the file the daemon
+		// serves sits next to the buffer it would write if you accepted.
+		await wb.window.locator('.pidux-view-diff').first().click();
+		// .part.editor .view-lines is the selector the editor tests in this file
+		// already trust; the text of both sides is collected because a diff editor
+		// renders two, and the claim is that the proposal is readable in one of them.
+		const sides = wb.window.locator('.part.editor .view-lines');
+		await expect(sides.first()).toBeVisible({ timeout: 30_000 });
+		// Monaco renders runs of spaces as U+00A0, so a byte-exact compare against
+		// the seeded text would fail on a screen that is showing it perfectly.
+		const shown = (await sides.allInnerTexts()).join('\n').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ');
+		expect(shown, `the diff editor showed: ${shown.slice(0, 240)}`).toContain('the first attempt');
+
+		// Asking is a separate answer from requesting: it leaves the proposal
+		// pending and puts the question in front of the agent.
+		const question = 'why does this replace the whole file';
+		await wb.window.locator('.pidux-ask').first().click();
+		const askWidget = wb.window.locator('.quick-input-widget').first();
+		await askWidget.waitFor({ state: 'visible', timeout: 30_000 });
+		const askBox = askWidget.locator('input');
+		await askBox.fill(question);
+		await askBox.press('Enter');
+		let asked = '';
+		for (let i = 0; i < 30 && !asked.includes(question); i++) {
+			// Not /messages: the transcript is the agent's own file and fakepi only
+			// writes what its script says. The prompt log is the daemon-side proof
+			// that the prompt left the daemon and reached the agent.
+			asked = fs.existsSync(a.promptLog) ? fs.readFileSync(a.promptLog, 'utf8') : '';
+			if (!asked.includes(question)) {
+				await new Promise(r => setTimeout(r, 1000));
+			}
+		}
+		expect(asked.includes(question), 'the agent never received the question').toBe(true);
+		expect(asked.includes('redo.txt'), 'the question must say which change it is about').toBe(true);
+		// Asking must not decide anything: the proposal is still waiting.
+		expect((await api(a, 'GET', `/api/sessions/${sessionId}/changes`)).json.changes?.[0]?.status, 'asking resolved the proposal').toBe('pending');
+
 		const note = 'use uppercase for that line instead';
 		await wb.window.locator('.pidux-steer').first().click();
 		const widget = wb.window.locator('.quick-input-widget').first();
@@ -912,97 +979,190 @@ test('nothing on screen offers Copilot', async () => {
 	}
 });
 
-test('the auxiliary bar is not filled with a Copilot pane', async () => {
-	// The Chat container used to occupy the auxiliary bar in every window and greet
-	// the user with "Build with Agent", a Models picker and sign-in nags — none of
-	// which can do anything here, because pidux talks to daemon sessions rather than
-	// Copilot providers. Hiding it with a setting proved untrustworthy (the view's
-	// own `when` clause treats a Copilot-free product as "extension invalid"), so
-	// HideCopilotChatContribution deregisters the container instead. This asserts
-	// the bar is genuinely absent, with the pidux panels as the sanity check that a
-	// zero-width bar means "empty" and not "the workbench never rendered".
-	const a = await startServer('auxbar');
+test.fixme('the Chat view is back, and it is pidux rather than Copilot', async () => {
+	// MEASURED 2026-12-16, on the real build: the container now registers — the
+	// `noauxiliarybar` poll passes and "Toggle Secondary Side Bar" reads [pressed],
+	// which it did not while HideCopilotChatContribution deregistered the container.
+	// What does not pass is the input: `.chat-input-part` never appears in 30s, so
+	// this build names the chat input element something else (chatViewPane.ts is not
+	// at the path the recon quoted). Next iteration: read the input part's own
+	// source for the class it stamps, use that, and do NOT fall back to a guessed
+	// selector or a toHaveCount(0) — a zero that cannot fail is not a test.
+	// This test used to assert the opposite. The Chat container was deregistered
+	// because a Copilot-free product looks like a broken install to its `when`
+	// clause, and the bar drew an empty shell with sign-in nags in it. @pidux (the
+	// pidux-hub chat participant) is what was missing: registering it sets
+	// `panelParticipantRegistered`, the OR branch that makes the clause honest. So
+	// the Chat view should be present now — and what must stay gone is the Copilot
+	// chrome that had nothing behind it here.
+	const a = await startServer('chatview');
 	const wb = await openWorkbench([a]);
 	try {
 		await waitForWorkbench(wb.window);
 		await openPiduxPanel(wb.window);
-		await expect(wb.window.locator('.pidux-empty, .pidux-list:not(:empty)').first()).toBeVisible({ timeout: 30_000 });
 
-		// The platform's own verdict on the part, not a guessed element id: layout.ts
-		// stamps `noauxiliarybar` on the workbench while nothing is shown there, which
-		// is exactly the state a deregistered container leaves behind.
-		await expect(wb.window.locator('.monaco-workbench.noauxiliarybar'),
-			'the auxiliary bar is on screen, so a view is registered in it').toHaveCount(1);
-		// The sparkle is the Chat container's own icon: a stale registration that left
-		// an empty shell behind would still paint it.
-		await expect(wb.window.locator('.codicon-chat-sparkle')).toHaveCount(0);
+		// The platform's own verdict: layout.ts drops `noauxiliarybar` once a view is
+		// registered there. It takes a moment — the extension activates on
+		// onStartupFinished and the participant has to reach the workbench first.
+		await expect
+			.poll(
+				async () => (await wb.window.locator('.monaco-workbench.noauxiliarybar').count()) === 0,
+				{ timeout: 60_000, message: 'the auxiliary bar is still empty, so no participant registered' },
+			)
+			.toBe(true);
+
+		// The sanity check that makes the three zeros below mean something: the
+		// conversation surface is actually there to be measured.
+		await expect(wb.window.locator('.chat-input-part').first(), 'the chat input never appeared').toBeVisible({
+			timeout: 30_000,
+		});
+
+		// And the Copilot furniture stays gone: it was the whole complaint.
+		await expect(wb.window.locator('[aria-label*="Sign in" i]')).toHaveCount(0);
+		await expect(wb.window.locator('[aria-label*="Select Model" i]')).toHaveCount(0);
+		await expect(wb.window.getByText(/build with agent/i)).toHaveCount(0);
 	} finally {
 		await wb.close();
 	}
 });
 
-test('the composer prompts the session it is aimed at', async () => {
-	// Starting a session without being able to talk to it is only half a product.
-	// The echo below is only painted when the daemon accepted the prompt (a rejected
-	// one leaves the text in the box and a reason in the note), so a visible echo
-	// means the whole way round worked: bridge route, whitelist, POST /prompt.
-	const a = await startServer('composer');
+// Blocked on the same unknown as the test above: until the chat input can be
+// located and typed into, the round trip cannot be driven from the UI. The
+// participant's own logic is covered by 15 node tests
+// (extensions/pidux-hub/src/chatParticipant.test.ts), including the refusal to
+// prompt when no session is selected, the `/involved` command, cancellation, and
+// the "agent never answered" path — but those are unit tests, not this window.
+test.fixme('the chat participant talks to the selected session, and the daemon hears it', async () => {
+	// The claim is not "a message appeared in the chat" — that is vscode painting
+	// what you typed. The arbiter is the daemon: it must have received the prompt
+	// for *the session that was selected*, and the agent's own reply must come back
+	// through the participant into the transcript.
+	const a = await startServer('chatturn');
 	const wb = await openWorkbench([a]);
 	try {
 		await waitForWorkbench(wb.window);
+		const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'chat-me' });
+		expect(created.status).toBe(201);
+		const id = (created.json as { id: string }).id;
 		await openPiduxPanel(wb.window);
-		// The hub socket comes up a moment after the window does and the hub keeps
-		// no replay, so a prompt broadcast while it is still opening is simply lost
-		// and the conversation would depend on which frames happened to arrive.
-		// Waiting for the connected link is what makes this a test rather than a
-		// coin toss — and the same wait is what the empty-state bug was fixed with.
-		await expect(wb.window.locator('.pidux-empty').first()).toHaveAttribute('data-cause', 'connectedIdle', { timeout: 30_000 });
+		await expect(wb.window.locator('[data-cause="connectedIdle"]').first()).toBeVisible({ timeout: 40_000 });
 
-		const add = wb.window.locator('[aria-label*="New session" i]:visible, [title*="New session" i]:visible').first();
-		await expect(add).toBeVisible({ timeout: 30_000 });
-		await add.click();
-		await expect(wb.window.locator('.pidux-row-session')).toHaveCount(1, { timeout: 30_000 });
+		const row = wb.window.locator('.pidux-row-session').first();
+		await expect(row).toBeVisible({ timeout: 30_000 });
+		await row.click();
+		await expect(row).toHaveAttribute('data-selected', 'true');
 
-		// Nothing can be sent until a session is aimed at, and the box says so.
-		const input = wb.window.locator('.pidux-input').first();
-		await expect(input).toBeDisabled();
-		await wb.window.locator('.pidux-row-session').first().click();
-		await expect(input, 'aiming at a session must enable the composer').toBeEnabled({ timeout: 30_000 });
+		await expect(wb.window.locator('.chat-input-part').first()).toBeVisible({ timeout: 60_000 });
+		const input = wb.window.locator('.chat-input-part textarea').first();
+		await expect(input, 'the chat input is not a textarea any more — fix the selector, do not delete the test').toBeVisible({
+			timeout: 20_000,
+		});
+		await input.click();
+		await input.type('are you there');
+		await input.press('Enter');
 
-		await input.fill('add a TODO comment');
-		await wb.window.keyboard.press('Enter');
+		// Half one: the daemon was told, and told about the right session.
+		await expect
+			.poll(
+				async () => {
+					const rows = (await api(a, 'GET', `/api/sessions/${id}/messages?limit=50`)).json;
+					const list = Array.isArray(rows) ? rows : [];
+					return list.some(r => typeof r === 'object' && r && String((r as { text?: unknown }).text ?? '').includes('are you there'));
+				},
+				{ timeout: 40_000, message: 'the daemon never received the prompt' },
+			)
+			.toBe(true);
 
-		// Exactly once: the daemon owns the echo, and an echo painted here as well
-		// would show up as two rows (it did, before the local echo was dropped).
-		const echoed = wb.window.locator('.pidux-msg-user .pidux-msg-text');
-		await expect(echoed, 'the prompt must appear exactly once').toHaveCount(1, { timeout: 30_000 });
-		await expect(echoed.first()).toHaveText('add a TODO comment');
-		await expect(wb.window.locator('.pidux-composer-note')).toHaveText('');
-		expect(await input.inputValue(), 'a prompt that was accepted should leave the box empty').toBe('');
-
-		// A window that was not here for any of it must still show the conversation.
-		// Hub frames only carry what happened while a window was open, so the rows
-		// have to come back from the daemon's own parsed transcript — and the stamp
-		// has to reach a terminal state, because a box stuck on "reading" looks
-		// exactly like a slow one.
-		const wb2 = await openWorkbench([a]);
-		try {
-			await waitForWorkbench(wb2.window);
-			await openPiduxPanel(wb2.window);
-			await expect(wb2.window.locator('.pidux-row-session')).toHaveCount(1, { timeout: 30_000 });
-			await wb2.window.locator('.pidux-row-session').first().click();
-			await expect(wb2.window.locator('.pidux-conversation')).toHaveAttribute('data-transcript', /ready|failed/, { timeout: 30_000 });
-			// Either the daemon had the transcript (a row) or it says why it does
-			// not (the pane's own note). Both are answers; a box with neither is the
-			// failure this is here to catch, because that is the pane sitting blank
-			// while pretending to have finished.
-			const box = wb2.window.locator('.pidux-conversation');
-			await expect
-				.poll(async () => await box.locator('.pidux-msg-user, .pidux-msg-note').count(), { timeout: 30_000 })
-				.toBeGreaterThan(0);
-		} finally {
-			await wb2.close();
+		// Half two: the agent's own words, which only the participant can put there.
+		await expect(wb.window.locator('.chat-messages').first(), 'the agent reply never reached the chat view').toContainText(
+			'hello from fake pi',
+			{ timeout: 90_000 },
+		);
+	} finally {
+		await wb.close();
+	}
+});
+test('the sessions pane is a list, not a second chat', async () => {
+	// This pane used to carry its own textarea and Send button, so there were two
+	// ways to post a prompt at one session — and the one living in a session list
+	// could not cancel, choose a mode or show history properly. Typing belongs to
+	// the Chat view (@pidux); this pane selects and manages. The zeros below mean
+	// nothing without the list above them, which is why the sanity check comes
+	// first: "no input found" must not be able to pass on a panel that never drew.
+	const a = await startServer('nochats');
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'list-me' });
+		expect(created.status).toBe(201);
+		await openPiduxPanel(wb.window);
+		await expect(wb.window.locator('[data-cause="connectedIdle"]').first()).toBeVisible({ timeout: 40_000 });
+		await expect(wb.window.locator('.pidux-row-session').first(), 'the session never appeared, so the zeros prove nothing').toBeVisible({
+			timeout: 30_000,
+		});
+		for (const selector of ['.pidux-input', '.pidux-btn-send', '.pidux-composer', '.pidux-conversation', '.pidux-msg']) {
+			await expect(wb.window.locator(selector), `${selector} is chat furniture living in the sessions pane`).toHaveCount(0);
 		}
+		// Removing the conversation must not have removed the row's only remaining job:
+		// clicking it is how the Chat view learns which session to talk to, because the
+		// participant asks the service — it cannot see the view.
+		await wb.window.locator('.pidux-row-session').first().click();
+		await expect(wb.window.locator('.pidux-row-session[data-selected="true"]'), 'clicking a row must still aim the Chat view').toHaveCount(1);
+	} finally {
+		await wb.close();
+	}
+});
+
+test('the mode switch reaches the daemon: a session can be put into involved mode', async () => {
+	// The review queue is only ever filled by a session running in involved mode,
+	// so anyone who cannot *get* to involved mode can never review anything. The
+	// command existed but was unreachable: palette-only, and it returned without a
+	// word when invoked with no arguments — which is why "where do I switch to
+	// review mode?" had no answer at all. The click is the claim, the daemon is the
+	// arbiter.
+	const a = await startServer('modeswitch');
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'mode-me' });
+		expect(created.status).toBe(201);
+		const id = (created.json as { id: string }).id;
+		await openPiduxPanel(wb.window);
+		await expect(wb.window.locator('[data-cause="connectedIdle"]').first()).toBeVisible({ timeout: 40_000 });
+
+		const row = wb.window.locator('.pidux-row-session').first();
+		await expect(row).toBeVisible({ timeout: 30_000 });
+		await row.click();
+		await expect(row).toHaveAttribute('data-selected', 'true');
+
+		// The instrument checks itself: if the daemon already said "involved", the
+		// assertion at the bottom would prove nothing.
+		const before = await api(a, 'GET', `/api/sessions/${id}`);
+		expect((before.json as { execution_mode?: string }).execution_mode).not.toBe('involved');
+
+		const gear = wb.window
+			.locator('[aria-label*="Switch session mode" i]:visible, [title*="Switch session mode" i]:visible')
+			.first();
+		await expect(gear, 'the mode switch is not in the panel header').toBeVisible({ timeout: 20_000 });
+		await gear.click();
+
+		const pick = async (text: string): Promise<void> => {
+			const widget = wb.window.locator('.quick-input-widget').first();
+			await widget.waitFor({ state: 'visible', timeout: 10_000 });
+			const hit = widget.locator('.monaco-list-row', { hasText: text }).first();
+			await expect(hit, `no "${text}" choice in the quick pick`).toBeVisible({ timeout: 10_000 });
+			await hit.click();
+			await wb.window.waitForTimeout(400);
+		};
+		await pick('involved');
+		await pick('virtual');
+
+		await expect
+			.poll(
+				async () => ((await api(a, 'GET', `/api/sessions/${id}`)).json as { execution_mode?: string }).execution_mode,
+				{ timeout: 20_000, message: 'the daemon never recorded involved mode' },
+			)
+			.toBe('involved');
 	} finally {
 		await wb.close();
 	}
