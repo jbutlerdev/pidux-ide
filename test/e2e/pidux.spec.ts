@@ -1046,9 +1046,14 @@ test('the sessions pane is a list, not a second chat', async () => {
 		await expect(wb.window.locator('.pidux-row-session').first(), 'the session never appeared, so the zeros prove nothing').toBeVisible({
 			timeout: 30_000,
 		});
-		await expect(wb.window.locator('.pidux-input'), 'a text input is still living in the sessions pane').toHaveCount(0);
-		await expect(wb.window.locator('.pidux-btn-send')).toHaveCount(0);
-		await expect(wb.window.locator('.pidux-composer')).toHaveCount(0);
+		for (const selector of ['.pidux-input', '.pidux-btn-send', '.pidux-composer', '.pidux-conversation', '.pidux-msg']) {
+			await expect(wb.window.locator(selector), `${selector} is chat furniture living in the sessions pane`).toHaveCount(0);
+		}
+		// Removing the conversation must not have removed the row's only remaining job:
+		// clicking it is how the Chat view learns which session to talk to, because the
+		// participant asks the service — it cannot see the view.
+		await wb.window.locator('.pidux-row-session').first().click();
+		await expect(wb.window.locator('.pidux-row-session[data-selected="true"]'), 'clicking a row must still aim the Chat view').toHaveCount(1);
 	} finally {
 		await wb.close();
 	}

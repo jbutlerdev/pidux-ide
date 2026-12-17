@@ -36,7 +36,13 @@ export interface ChatTurnDeps {
   prompt(target: ChatTarget, text: string): Promise<{ status: number; body?: unknown } | undefined>;
   setMode(target: ChatTarget, mode: 'auto' | 'involved'): Promise<{ status: number } | undefined>;
   /** Resolve with the agent's next reply, or null when it never arrived. */
-  awaitReply(target: ChatTarget, isCancelled: () => boolean): Promise<string | null>;
+  /**
+   * Wait for this session's next assistant text. `baseline` is what the transcript
+   * held *before* the prompt went out — see runChatTurn for why that matters.
+   */
+  awaitReply(target: ChatTarget, isCancelled: () => boolean, baseline: readonly TranscriptRow[]): Promise<string | null>;
+  /** The assistant rows already in the transcript. Read before the prompt is sent. */
+  readTranscriptRows(target: ChatTarget): Promise<TranscriptRow[]>;
 }
 
 export type TurnOutcome = 'answered' | 'no-target' | 'prompt-failed' | 'timeout' | 'cancelled' | 'mode';
@@ -115,6 +121,13 @@ export async function runChatTurn(
     return 'answered';
   }
 
+  // The baseline has to come from before the prompt. An agent that answers within
+  // the second the POST returns is already in the transcript when the wait starts,
+  // so a baseline taken afterwards files their answer under "was already here" and
+  // the chat sits at "Waiting for the agent…" for the full deadline on a session
+  // that has plainly said the thing — which is exactly what this used to do.
+  const baseline = await deps.readTranscriptRows(target).catch(() => [] as TranscriptRow[]);
+
   stream.progress(`Asking ${target.name ?? 'the agent'}…`);
   const sent = await deps.prompt(target, text);
   if (!sent || sent.status < 200 || sent.status >= 300) {
@@ -129,7 +142,7 @@ export async function runChatTurn(
   }
 
   stream.progress('Waiting for the agent…');
-  const reply = await deps.awaitReply(target, isCancelled);
+  const reply = await deps.awaitReply(target, isCancelled, baseline);
   if (reply === null) {
     if (isCancelled()) {
       return 'cancelled';
@@ -153,26 +166,91 @@ export function assistantTextFrom(event: HubEvent | undefined, sessionId: string
   if (!event || event.type !== 'message' || event.session_id !== sessionId) {
     return null;
   }
-  const data = event.data as Record<string, unknown> | undefined;
-  if (!data) {
-    return null;
+  return assistantTextOf(event.data as Record<string, unknown> | undefined) ?? null;
+}
+
+/**
+ * The assistant text carried by one transcript row or `message` frame payload, or
+ * undefined if this is not an assistant message with words in it.
+ *
+ * The daemon writes pi's jsonl record into `entry` *and* a flattened `role`/`text`
+ * beside it, and the two do not agree about where the role lives: the row has it at
+ * the top level, the entry has it at `entry.message.role`, and the words are one of
+ * several `content` parts (`thinking` first, then `text`). Preferring `entry` and
+ * then looking for `role` at its top level found nothing and dropped the row — which
+ * is how the chat came to sit at "Waiting for the agent…" while the daemon had
+ * already answered and the session list showed the reply.
+ *
+ * `thinking` parts are deliberately not returned: the agent's reasoning is not its
+ * answer, and streaming it would put private scratch work in the chat.
+ */
+function assistantTextOf(row: Record<string, unknown> | undefined): string | undefined {
+  if (!row) {
+    return undefined;
   }
-  const role = typeof data.role === 'string' ? data.role : typeof (data.entry as Record<string, unknown> | undefined)?.role === 'string'
-    ? String((data.entry as Record<string, unknown>).role)
-    : undefined;
+  const entry = parseMaybeJson(row.entry);
+  const message = parseMaybeJson(entry?.message);
+  // A row whose `text` is itself the jsonl line, which is how the daemon used to
+  // store a transcript it had not parsed yet.
+  const jsonl = parseMaybeJson(row.text);
+  const role = [row.role, message?.role, entry?.role, jsonl?.role]
+    .find(v => typeof v === 'string') as string | undefined;
   if (role !== 'assistant') {
-    return null;
+    return undefined;
   }
-  const candidate = [data.text, (data.entry as Record<string, unknown> | undefined)?.text, data.content]
+  // The flattened `text` wins because that is what the session list shows, so the
+  // chat and the list can never disagree; but when `text` is the raw jsonl line it
+  // is not prose and must be unwrapped rather than printed.
+  const nested = contentText(message?.content) ?? contentText(row.content) ?? contentText(jsonl?.content);
+  const candidate = [jsonl === undefined ? row.text : undefined, nested, jsonl?.text, message?.text, entry?.text]
     .find(v => typeof v === 'string' && (v as string).trim().length > 0);
-  return typeof candidate === 'string' ? candidate : null;
+  return typeof candidate === 'string' ? candidate : undefined;
+}
+
+/**
+ * The `text` parts of a pi message's `content`, in order — or the string itself when
+ * the provider sent plain text instead of parts.
+ */
+function contentText(content: unknown): string | undefined {
+  if (typeof content === 'string') {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return undefined;
+  }
+  const parts = content
+    .map(part => (part && typeof part === 'object' ? (part as Record<string, unknown>) : undefined))
+    .filter((part): part is Record<string, unknown> => part?.type === 'text' && typeof part.text === 'string')
+    .map(part => part.text as string);
+  return parts.length > 0 ? parts.join('') : undefined;
+}
+
+/**
+ * One assistant row, with the identity the daemon gave it.
+ *
+ * "What is new since I asked" has to be answered by id. Comparing prose looks
+ * harmless until an agent says the same words twice — and it will: asking a session
+ * to "reply with exactly pong" a second time produced a reply that was already in
+ * the baseline, was filed as history, and the chat waited out its deadline while
+ * the session list showed the answer.
+ */
+export interface TranscriptRow {
+  readonly id: string;
+  readonly text: string;
 }
 
 export interface ReplyWaiter {
   /** Receive `message` frames for this session; returns an unsubscribe. */
   onMessage(emit: (text: string) => void): () => void;
-  /** Assistant texts the daemon already has, oldest last (its parsed transcript). */
-  readAssistantTexts(): Promise<string[]>;
+  /** Assistant rows the daemon already has, oldest last (its parsed transcript). */
+  readAssistantRows(): Promise<TranscriptRow[]>;
+  /**
+   * The texts that were there before the question was asked. When given, this is
+   * the baseline — `readAssistantTexts` is only consulted for what is new. When it
+   * is omitted the first read doubles as the baseline, which cannot tell an answer
+   * from history if the agent was quick.
+   */
+  baselineRows?: readonly TranscriptRow[];
   isCancelled(): boolean;
   now(): number;
   sleep(ms: number): Promise<void>;
@@ -192,7 +270,7 @@ export interface ReplyWaiter {
 export async function waitForReply(w: ReplyWaiter): Promise<string | null> {
   const deadlineMs = w.deadlineMs ?? REPLY_DEADLINE_MS;
   const pollMs = w.pollMs ?? TRANSCRIPT_POLL_MS;
-  const baseline = new Set((await w.readAssistantTexts().catch(() => [] as string[])).map(t => t.trim()));
+  const baseline = new Set((w.baselineRows ?? (await w.readAssistantRows().catch(() => [] as TranscriptRow[]))).map(r => r.id));
   let seen: string | undefined;
   const off = w.onMessage(text => { seen ??= text; });
   try {
@@ -208,10 +286,10 @@ export async function waitForReply(w: ReplyWaiter): Promise<string | null> {
       if (seen !== undefined) {
         return seen;
       }
-      const texts = await w.readAssistantTexts().catch(() => [] as string[]);
-      const fresh = texts.map(t => t.trim()).find(t => t.length > 0 && !baseline.has(t));
+      const rows = await w.readAssistantRows().catch(() => [] as TranscriptRow[]);
+      const fresh = rows.find(r => !baseline.has(r.id) && r.text.trim().length > 0);
       if (fresh) {
-        return fresh;
+        return fresh.text;
       }
     }
     return seen ?? null;
@@ -229,27 +307,28 @@ export async function waitForReply(w: ReplyWaiter): Promise<string | null> {
  * parsed `entry`, and a flat row. A reply dropped because of which shape came
  * back looks to the user exactly like an agent that never answered.
  */
-export function assistantTextsFromRows(body: unknown): string[] {
+
+/**
+ * The assistant rows of a `GET /api/sessions/{id}/messages` payload, with the
+ * identity the daemon stores them under. `entry_id` is pi's own, `rowid` the
+ * daemon's; both are stable, which is what makes "what appeared since I asked"
+ * answerable at all — by text it is not, since an agent can say the same thing
+ * twice and mean it both times.
+ */
+export function assistantRowsFromRows(body: unknown): TranscriptRow[] {
   if (!Array.isArray(body)) {
     return [];
   }
-  const out: string[] = [];
-  for (const raw of body) {
-    if (!raw || typeof raw !== 'object') {
+  const out: TranscriptRow[] = [];
+  for (let i = 0; i < body.length; i++) {
+    const raw = body[i] as Record<string, unknown> | undefined;
+    const text = assistantTextOf(raw);
+    if (text === undefined) {
       continue;
     }
-    const row = raw as Record<string, unknown>;
-    const entry = parseMaybeJson(row.entry) ?? parseMaybeJson(row.text);
-    const source = entry ?? row;
-    const role = typeof source.role === 'string' ? source.role : undefined;
-    if (role !== 'assistant') {
-      continue;
-    }
-    const text = [source.text, source.content, (entry?.entry as Record<string, unknown> | undefined)?.text]
-      .find(v => typeof v === 'string' && (v as string).trim().length > 0);
-    if (typeof text === 'string') {
-      out.push(text);
-    }
+    const row = (raw ?? {}) as Record<string, unknown>;
+    const id = [row.entry_id, row.rowid, row.id, row.ts].find(v => v !== undefined && v !== null);
+    out.push({ id: id === undefined ? `#${String(i)}` : String(id), text });
   }
   return out;
 }

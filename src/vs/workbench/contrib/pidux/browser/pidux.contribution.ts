@@ -51,7 +51,7 @@ import { groupByFile } from './presenceOverlay/actorMap.js';
 import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
-import { buildCreateSessionRequest, buildMessagesRequest, buildModeToggleRequest, messageRowsToEntries } from './missionControl/requests.js';
+import { buildCreateSessionRequest, buildModeToggleRequest } from './missionControl/requests.js';
 import { IPiduxService } from './piduxService.js';
 import type { ExecutionMode, InvolvedStrategy, ProposedChange } from './protocol.js';
 
@@ -244,129 +244,28 @@ interface RowActions {
 
 // ─── Mission Control ─────────────────────────────────────────────────────────
 
-/** How much of the conversation the panel repaints. The history is pi's; this is a glance. */
-const CONVERSATION_TAIL = 8;
-
 export class MissionControlPane extends PiduxPane {
 	static readonly ID = MISSION_CONTROL_ID;
 	static readonly TITLE = localize2('piduxMissionControl', 'Sessions');
 
-	/** The session the composer talks to. Clicking a row chooses it. */
+	/**
+	 * The session the Chat view talks to. Clicking a row chooses it, and the
+	 * participant asks the service — never the view — which one that is.
+	 */
 	private get selected(): { readonly serverId: string; readonly sessionId: string } | undefined {
-			return this.pidux.getSelectedSession();
-		}
-	private conversation: HTMLElement | undefined;
-	/** Where the conversation pane is at for the session aimed at; the daemon owns the rows. */
-	private transcript: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
-	private transcriptWhy: string | undefined;
+		return this.pidux.getSelectedSession();
+	}
 
 	/**
-	 * A panel that can start a session but not talk to one is what "I'm also not
-	 * able to chat with the session that we started" meant, so the chosen session's
-	 * conversation and the box that adds to it live under the list.
+	 * A list, and nothing else. The conversation lives in the Chat view: this pane
+	 * used to paint the transcript under the list, and with @pidux registered that
+	 * was a second, lazier copy of the same thing in the window that is not for
+	 * talking. Sessions are managed here; they are talked to there.
 	 */
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
-		this.conversation = append(container, $('div.pidux-conversation'));
-		// Read-only transcript, and deliberately no input box. Typing belongs to the
-		// Chat view (@pidux, registered by pidux-hub): two boxes that both post
-		// prompts to the same session is what made this feel unusable, and the
-		// platform's chat widget has modes, cancellation and history that a
-		// textarea in a session list can only imitate badly.
 		this.repaint();
 	}
-
-	protected override repaint(): void {
-		super.repaint();
-		this.renderConversation();
-	}
-
-	private renderConversation(): void {
-		const box = this.conversation;
-		if (!box) {
-			return; // the pane is hidden
-		}
-		box.textContent = '';
-		// Stamped for the e2e and for anyone poking at the DOM: an empty box means
-		// something different depending on whether the ask is still out.
-		box.setAttribute('data-transcript', this.transcript);
-		// getState() is the store; the fold's read model is one call deeper.
-		const state = this.pidux.getState()?.getState();
-		if (!this.selected || !state) {
-			box.style.display = 'none';
-			return;
-		}
-		box.style.display = 'block';
-		const session = getSession(state, this.selected.serverId, this.selected.sessionId);
-		if (!session) {
-			return;
-		}
-		if (!session.transcript.length) {
-			// An empty conversation has four different reasons and they need four
-			// different sentences — including the one where the daemon never located
-			// pi's transcript file, which otherwise reads as "this session said nothing"
-			// while it happily takes prompts.
-			const why = this.transcript === 'loading'
-				? localize('piduxTranscriptLoading', 'Reading the transcript…')
-				: this.transcript === 'failed'
-					? localize('piduxTranscriptFailed', 'The transcript could not be read: {0}', this.transcriptWhy ?? 'no response')
-					: session.sessionFile === null
-						? localize('piduxTranscriptUnfound', 'The daemon has not found this session’s transcript file yet — it still takes prompts.')
-						: localize('piduxTranscriptEmpty', 'Nothing said yet.');
-			const note = append(box, $('div.pidux-msg'));
-			note.classList.add('pidux-msg-note'); // the pane's own voice, not a row
-			const noteWho = append(note, $('span.pidux-msg-who'));
-			noteWho.textContent = 'pidux';
-			const noteText = append(note, $('span.pidux-msg-text'));
-			noteText.textContent = why;
-			return;
-		}
-		for (const entry of session.transcript.slice(-CONVERSATION_TAIL)) {
-			const el = append(box, $('div.pidux-msg'));
-			el.classList.add(`pidux-msg-${entry.kind}`);
-			const who = append(el, $('span.pidux-msg-who'));
-			who.textContent = entry.kind === 'user' ? 'you' : entry.kind;
-			const body = append(el, $('span.pidux-msg-text'));
-			body.textContent = entry.text.length > 600 ? `${entry.text.slice(0, 600)}…` : entry.text;
-		}
-	}
-
-	/**
-	 * Pull the rows the daemon already parsed out of pi's jsonl. Hub frames only
-	 * carry what happened while this window was open, so without this a session
-	 * that has been talking for an hour opens as an empty box.
-	 */
-	private async readTranscript(): Promise<void> {
-		const target = this.selected;
-		if (!target) {
-			return;
-		}
-		this.transcript = 'loading';
-		this.transcriptWhy = undefined;
-		this.renderConversation();
-		const reply = await this.pidux.perform(target.serverId, buildMessagesRequest(target.sessionId));
-		// The person may have aimed at another session while this was in flight,
-		// and their answer must not be painted into this one.
-		if (!this.selected || this.selected.serverId !== target.serverId || this.selected.sessionId !== target.sessionId) {
-			return;
-		}
-		if (reply.status < 200 || reply.status >= 300) {
-			this.transcript = 'failed';
-			this.transcriptWhy = (reply.body as { error?: string } | undefined)?.error ?? `status ${reply.status}`;
-		} else {
-			const state = this.pidux.getState();
-			for (const entry of messageRowsToEntries(reply.body)) {
-				// The same object and the same id the live frame carries, so the
-				// reducer's seen-message set is what stops a hydrated row printing
-				// again when the tailer gets to it.
-				state?.ingest(target.serverId, { type: 'message', session_id: target.sessionId, data: entry });
-			}
-			this.transcript = 'ready';
-		}
-		this.renderConversation();
-	}
-
-
 	constructor(
 		options: IViewPaneOptions,
 		@IKeybindingService keybindingService: IKeybindingService,
@@ -408,16 +307,15 @@ export class MissionControlPane extends PiduxPane {
 				// The absolute path is recovered on hover, which is where it belongs:
 				// on the face of the row it was the loudest thing and the least useful.
 				el.title = row.title ?? '';
-				// Choosing the session is what makes the composer able to send at all,
-				// so being the obvious thing to click has to be one of its jobs.
+				// Choosing the session is what aims the Chat view at it, so being the
+				// obvious thing to click is one of the row's jobs.
 				el.classList.add('pidux-row-clickable');
 				el.tabIndex = 0;
 				const choose = () => {
+					// The selection is what the Chat view sends through: the participant asks
+					// IPiduxService for the aimed session, so this click is the whole wiring.
 					this.pidux.setSelectedSession(serverId, sessionId);
-					this.transcript = 'idle';
-					this.transcriptWhy = undefined;
 					this.repaint();
-					void this.readTranscript();
 				};
 				el.addEventListener('click', choose);
 				el.addEventListener('keydown', e => {
@@ -1100,10 +998,6 @@ registerThemingParticipant((theme, collector) => {
 		border ? `.pidux-hunk { border-left: 2px solid ${border}; padding-left: 6px; margin: 4px 0; }` : `.pidux-hunk { margin: 4px 0; }`,
 		`.pidux-row-clickable { cursor: pointer; }`,
 		focus ? `.pidux-row[data-selected="true"] { border-left-color: ${focus}; }` : ``,
-		`.pidux-conversation { display: flex; flex-direction: column; gap: 4px; padding: 4px 10px; }`,
-		`.pidux-msg { display: flex; gap: 6px; align-items: baseline; }`,
-		`.pidux-msg-who { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; flex: none; min-width: 46px; opacity: .75; }`,
-		`.pidux-msg-text { white-space: pre-wrap; word-break: break-word; font-size: 12px; }`,
 	];
 	for (const rule of rules) {
 		if (rule) {

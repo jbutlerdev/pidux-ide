@@ -28,11 +28,12 @@ import {
   providerResponseParts,
 } from './modelProvider.js';
 import {
-  assistantTextsFromRows,
+  assistantRowsFromRows,
   assistantTextFrom,
   runChatTurn,
   waitForReply,
   type ChatTarget,
+  type TranscriptRow,
 } from './chatParticipant.js';
 
 const SCHEME = 'pidux';
@@ -482,6 +483,26 @@ export function activate(context: vscode.ExtensionContext): void {
     void vscode.window.showWarningMessage('pidux: the Chat API is not available in this window, so @pidux is not registered.');
   } else {
     try {
+  /**
+   * The assistant texts already stored for a session, plus a progress line saying
+   * what the read actually returned. The line matters: "Waiting for the agent…" on
+   * its own could mean the agent is thinking, the daemon is unreachable, or the
+   * transcript came back and every row was ignored — and those want different fixes.
+   */
+  let chatProgress: ((text: string) => void) | undefined;
+  let transcriptReads = 0;
+  const readTranscriptRows = async (t: ChatTarget): Promise<TranscriptRow[]> => {
+    const res = await performFor(t.serverId, {
+      method: 'GET',
+      path: `/api/sessions/${encodeURIComponent(t.sessionId)}/messages`,
+      query: { limit: 50 },
+    });
+    transcriptReads++;
+    const texts = assistantRowsFromRows(res.body);
+    chatProgress?.(`Waiting for the agent… (${String(transcriptReads)} transcript reads, last status ${String(res.status)}, ${String(Array.isArray(res.body) ? res.body.length : 0)} rows, ${String(texts.length)} answers)`);
+    return texts;
+  };
+
   const chatParticipant = chatApi?.createChatParticipant('pidux.agent', async (request, _context, stream, token) => {
       await runChatTurn(
         {
@@ -501,8 +522,13 @@ export function activate(context: vscode.ExtensionContext): void {
               path: `/api/sessions/${encodeURIComponent(t.sessionId)}/mode`,
               body: { execution_mode: mode, involved_strategy: 'virtual' },
             }),
-          awaitReply: (t, isCancelled) =>
+          readTranscriptRows: (t) => readTranscriptRows(t),
+          awaitReply: (t, isCancelled, baseline) =>
             waitForReply({
+              // Captured before the prompt went out. Taking it here instead would
+              // file a fast agent's answer under "already here" and wait forever on
+              // a session that had answered.
+              baselineRows: baseline,
               onMessage: (emit) =>
                 hub?.subscribe((event, serverId) => {
                   if (serverId !== t.serverId) {
@@ -513,14 +539,7 @@ export function activate(context: vscode.ExtensionContext): void {
                     emit(text);
                   }
                 }) ?? (() => undefined),
-              readAssistantTexts: async () => {
-                const res = await performFor(t.serverId, {
-                  method: 'GET',
-                  path: `/api/sessions/${encodeURIComponent(t.sessionId)}/messages`,
-                  query: { limit: 50 },
-                });
-                return assistantTextsFromRows(res.body);
-              },
+              readAssistantRows: () => readTranscriptRows(t),
               isCancelled,
               now: () => Date.now(),
               sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
@@ -529,7 +548,10 @@ export function activate(context: vscode.ExtensionContext): void {
         request.prompt,
         request.command,
         {
-          progress: (value) => stream.progress(value),
+          progress: (value) => {
+            chatProgress = (text) => stream.progress(text);
+            stream.progress(value);
+          },
           markdown: (value) => stream.markdown(value),
         },
         () => token.isCancellationRequested,
