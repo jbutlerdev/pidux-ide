@@ -36,7 +36,7 @@ export interface PiduxModelInformation {
 	// Literal types on purpose: this entry must not claim an ability nothing backs.
 	// toolCalling is true because the agent behind this entry does call tools — in the
 	// daemon — and Agent mode will not route a turn to a model that lacks the flag.
-	readonly capabilities: { readonly imageInput: false; readonly toolCalling: true };
+	readonly capabilities: { readonly imageInput: true; readonly toolCalling: true };
 }
 
 /**
@@ -54,7 +54,12 @@ export function piduxModelInformation(): PiduxModelInformation {
 		maxOutputTokens: 32_000,
 		tooltip: 'Answers come from the selected pidux session, not from a model in this window.',
 		detail: 'The daemon session is the agent. This entry exists so the chat can send it a turn.',
-		// toolCalling must be true. Agent mode filters candidate models by this
+		// imageInput is true because the session behind this entry takes pictures: the
+	// daemon's prompt route accepts an images[] array (validated, size-capped) and
+	// the Android app already sends them. Claiming false here would refuse the
+	// attachment in this window for a capability the agent has.
+	//
+	// toolCalling must be true. Agent mode filters candidate models by this
 		// capability before it will send a turn at all: with false, getDefaultLanguageModel
 		// returns nothing for the pidux extension and every Agent-mode turn dies inside
 		// $invokeAgent as "Language model unavailable" without the daemon ever being
@@ -62,7 +67,7 @@ export function piduxModelInformation(): PiduxModelInformation {
 		// there and nowhere else). It is also the honest value: this entry stands for the
 		// daemon session, and that agent does call tools — it edits files, runs commands
 		// and proposes changes. No text is generated in this window either way.
-		capabilities: { imageInput: false, toolCalling: true },
+		capabilities: { imageInput: true, toolCalling: true },
 	};
 }
 

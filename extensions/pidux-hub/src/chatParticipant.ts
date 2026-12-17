@@ -33,7 +33,7 @@ export interface ChatTarget {
 export interface ChatTurnDeps {
   /** The session Mission Control is aimed at; null when the user has not picked one. */
   target(): ChatTarget | null | Promise<ChatTarget | null>;
-  prompt(target: ChatTarget, text: string): Promise<{ status: number; body?: unknown } | undefined>;
+  prompt(target: ChatTarget, text: string, images?: readonly DaemonImage[]): Promise<{ status: number; body?: unknown } | undefined>;
   setMode(target: ChatTarget, mode: 'auto' | 'involved'): Promise<{ status: number } | undefined>;
   /** Resolve with the agent's next reply, or null when it never arrived. */
   /**
@@ -86,6 +86,7 @@ export async function runChatTurn(
   command: string | undefined,
   stream: ChatStream,
   isCancelled: () => boolean = () => false,
+  images?: readonly DaemonImage[],
 ): Promise<TurnOutcome> {
   const target = await deps.target();
 
@@ -129,7 +130,7 @@ export async function runChatTurn(
   const baseline = await deps.readTranscriptRows(target).catch(() => [] as TranscriptRow[]);
 
   stream.progress(`Asking ${target.name ?? 'the agent'}…`);
-  const sent = await deps.prompt(target, text);
+  const sent = await deps.prompt(target, text, images);
   if (!sent || sent.status < 200 || sent.status >= 300) {
     // `performFor` answers 0 when the extension itself refused, so a >=400 test
     // would let "never sent" pass as success.
@@ -435,4 +436,102 @@ export function historyWindow(lines: readonly HistoryLine[], max: number = HISTO
 	return lines.length <= max
 		? { shown: lines, omitted: 0 }
 		: { shown: lines.slice(lines.length - max), omitted: lines.length - max };
+}
+
+/** What the daemon's prompt route expects in its images[] array. */
+export interface DaemonImage {
+	readonly type: 'image';
+	readonly data: string;
+	readonly mimeType: string;
+}
+
+/**
+ * The daemon's own limits, mirrored rather than invented: accept 8 pictures at
+ * ~8 MB each (server.go validateImages). A client that is stricter than the server
+ * drops a picture the agent could have seen and says nothing about it; one that is
+ * looser gets the whole prompt rejected, taking the human's words down with it.
+ */
+export const MAX_IMAGES = 8;
+export const MAX_IMAGE_BASE64 = Math.floor((8 << 20) * 4 / 3);
+export const MAX_IMAGE_BYTES = 8 << 20;
+
+/** Again the daemon's list (server.go): anything else is refused there outright. */
+export const SUPPORTED_IMAGE_MIME: readonly string[] = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
+function mimeOf(holder: Record<string, unknown>): string {
+	for (const key of ['mimeType', 'mime', 'mediaType'] as const) {
+		const value = holder[key];
+		if (typeof value === 'string') {
+			return value;
+		}
+	}
+	return '';
+}
+
+function payloadOf(value: unknown, bareOk: boolean): { readonly data: string; readonly mimeType: string } | undefined {
+	if (typeof value === 'string') {
+		// A pasted picture arrives as a data: URI, which carries its own type.
+		const m = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,(.*)$/i.exec(value.trim());
+		if (!m) {
+			// A base64 blob is only an image when something next to it says what it is;
+			// a bare string in an ambiguous position is more likely a path or a word.
+			if (!bareOk || !/^[A-Za-z0-9+/=\s]+$/.test(value)) {
+				return undefined;
+			}
+			const data2 = value.trim();
+			return data2.length > 0 && data2.length <= MAX_IMAGE_BASE64 ? { data: data2, mimeType: '' } : undefined;
+		}
+		const data = m[2].trim();
+		return data.length > 0 && data.length <= MAX_IMAGE_BASE64 ? { data, mimeType: m[1] } : undefined;
+	}
+	if (value instanceof Uint8Array) {
+		// Bound the bytes before encoding them: base64-ing a 200 MB paste to discover
+		// it was too big is a memory incident caused by the guard meant to prevent one.
+		if (value.byteLength > MAX_IMAGE_BYTES) {
+			return undefined;
+		}
+		const data = Buffer.from(value).toString('base64');
+		return data.length <= MAX_IMAGE_BASE64 ? { data, mimeType: '' } : undefined;
+	}
+	return undefined;
+}
+
+/**
+ * Pictures the human attached to this turn, in the shape the daemon wants.
+ *
+ * vscode hands attachments over under several shapes depending on where they came
+ * from (pasted, dragged, picked) — a data: URI that carries its own type, an object
+ * with mimeType + data, or raw bytes — and an image nobody recognised is a picture
+ * that silently never arrived, which is worse than one that failed loudly. Non-images
+ * and oversized payloads are skipped rather than forwarded: the daemon would reject
+ * them and the rest of the turn would be lost along with them.
+ */
+export function imagesFromRequest(references: readonly unknown[] | undefined): readonly DaemonImage[] {
+	const out: DaemonImage[] = [];
+	for (const ref of references ?? []) {
+		if (out.length >= MAX_IMAGES) {
+			break;
+		}
+		if (!ref || typeof ref !== 'object') {
+			continue;
+		}
+		const r = ref as Record<string, unknown>;
+		const holder = (r.value && typeof r.value === 'object' ? r.value : r) as Record<string, unknown>;
+		let payload: { readonly data: string; readonly mimeType: string } | undefined;
+		for (const [candidate, bareOk] of [[holder.data, true], [holder.value, false], [r.value, false]] as const) {
+			payload = payloadOf(candidate, bareOk);
+			if (payload) {
+				break;
+			}
+		}
+		const mimeType = mimeOf(holder) || payload?.mimeType || '';
+		// The whitelist, not merely image/*: forwarding a type the daemon refuses would
+		// fail the entire prompt, so one unsupported attachment would cost the human
+		// their question too. It is dropped here, where the shape is known.
+		if (!payload || !SUPPORTED_IMAGE_MIME.some(m => m.toLowerCase() === mimeType.toLowerCase())) {
+			continue;
+		}
+		out.push({ type: 'image', data: payload.data, mimeType });
+	}
+	return out;
 }
