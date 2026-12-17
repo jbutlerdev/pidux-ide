@@ -70,7 +70,9 @@ jobs:
       # them accumulated across a year of green CI precisely because no job ever
       # invoked it. Scoped to the two vendored trees: the rest of the tree is
       # upstream's to lint, and a job that fails on inherited noise gets ignored.
-      - run: npm run oxlint -- src/vs/workbench/contrib extensions/pidux-hub/src
+      # Our own trees only, but all of them: the day the specs drifted (missing
+      # header, an `as any`) nobody noticed because the gate never looked there.
+      - run: npm run oxlint -- src/vs/workbench/contrib extensions/pidux-hub/src test/pidux test/e2e
       - run: npm run compile-client
       # The adapters in extensions/pidux-hub are compiled by the same gulp
       # pipeline; compile-client alone does not look at them, and they are the

@@ -1,3 +1,8 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
 /**
  * pidux-ide end-to-end contract scenarios (protocol-v2 §5).
  *
@@ -85,6 +90,12 @@ interface Server {
 	readonly token: string;
 	/** The exported root, absolute on the daemon (which is this machine). */
 	readonly root: string;
+	/**
+	 * Where fakepi appends the prompts it is given. The transcript is the agent's
+	 * own file, so it only holds what the fake chooses to write; this is the
+	 * daemon-side record that a prompt actually reached the agent.
+	 */
+	readonly promptLog: string;
 	close(): Promise<void>;
 }
 
@@ -155,7 +166,7 @@ async function startServer(name: string, opts: { files?: Record<string, string>;
 	fs.chmodSync(path.join(fakePiDir, 'fakepi'), 0o755);
 	if (opts.fakePi) {
 		// fakepi reads its script from fakepi.json next to the binary.
-		fs.writeFileSync(path.join(fakePiDir, 'fakepi.json'), JSON.stringify(opts.fakePi));
+		fs.writeFileSync(path.join(fakePiDir, 'fakepi.json'), JSON.stringify({ promptLog: path.join(dir, 'prompts.log'), ...opts.fakePi }));
 	}
 
 	const proc: ChildProcess = spawn(binaries!.piduxd, [], {
@@ -194,6 +205,7 @@ async function startServer(name: string, opts: { files?: Record<string, string>;
 	}
 	const server: Server = {
 		id: name, url, token, root,
+		promptLog: path.join(dir, 'prompts.log'),
 		close: async () => {
 			proc.kill('SIGTERM');
 			await timeout(300);
@@ -328,7 +340,7 @@ async function launchWorkbench(list: Server[], workspaceFolders: Array<{ uri: st
 				PIDUX_SMOKE_ROOT: process.env.PIDUX_E2E_SMOKE_ROOT ?? '/tmp',
 				PIDUX_SMOKE_OUT: '/tmp/pidux-e2e-smoke-in-window.txt',
 			} : {}),
-		} as any,
+		},
 		timeout: 120_000,
 	});
 	const window = await app.firstWindow({ timeout: 120_000 });
@@ -613,11 +625,11 @@ test('a rejected change never touches the file', async () => {
 });
 
 test('requesting changes steers the agent and applies nothing to disk', async () => {
-	const a = await startServer('steer');
+	const a = await startServer('steer', { fakePi: {} });
 	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'steer run' });
 	const sessionId = created.json.id as string;
 	await api(a, 'POST', `/api/sessions/${sessionId}/changes/propose`, {
-		path: 'redo.txt', op: 'create', content: 'the first attempt\n',
+		path: 'redo.txt', op: 'create', content: 'a first line\nthe first attempt\n',
 	});
 	const wb = await openWorkbench([a]);
 	try {
@@ -627,9 +639,42 @@ test('requesting changes steers the agent and applies nothing to disk', async ()
 		// All three answers must be reachable. Accept and reject were here first;
 		// "request changes" is the one that keeps the agent in the loop, and a pane
 		// that quietly omits it leaves the user fixing the agent's work by hand.
-		for (const cls of ['.pidux-apply', '.pidux-reject', '.pidux-steer']) {
+		for (const cls of ['.pidux-apply', '.pidux-reject', '.pidux-steer', '.pidux-ask']) {
 			await expect(wb.window.locator(cls).first()).toBeVisible();
 		}
+		// The verdict has to be readable, not only clickable. A row that says
+		// "edit · 1 hunk · +1/−0" asks the user to accept sight unseen, and you
+		// cannot ask a useful question about a change you cannot see either.
+		await expect(wb.window.locator('.pidux-diff-line').first()).toBeVisible();
+		const diffLines = await wb.window.locator('.pidux-diff-line').allTextContents();
+		expect(diffLines.some(t => t.includes('the first attempt')),
+			`the diff body never reached the pane, which showed: ${JSON.stringify(diffLines)}`).toBe(true);
+		expect(diffLines.some(t => t.trim().startsWith('+')), 'added lines must keep their marker').toBe(true);
+
+		// Asking is a separate answer from requesting: it leaves the proposal
+		// pending and puts the question in front of the agent.
+		const question = 'why does this replace the whole file';
+		await wb.window.locator('.pidux-ask').first().click();
+		const askWidget = wb.window.locator('.quick-input-widget').first();
+		await askWidget.waitFor({ state: 'visible', timeout: 30_000 });
+		const askBox = askWidget.locator('input');
+		await askBox.fill(question);
+		await askBox.press('Enter');
+		let asked = '';
+		for (let i = 0; i < 30 && !asked.includes(question); i++) {
+			// Not /messages: the transcript is the agent's own file and fakepi only
+			// writes what its script says. The prompt log is the daemon-side proof
+			// that the prompt left the daemon and reached the agent.
+			asked = fs.existsSync(a.promptLog) ? fs.readFileSync(a.promptLog, 'utf8') : '';
+			if (!asked.includes(question)) {
+				await new Promise(r => setTimeout(r, 1000));
+			}
+		}
+		expect(asked.includes(question), 'the agent never received the question').toBe(true);
+		expect(asked.includes('redo.txt'), 'the question must say which change it is about').toBe(true);
+		// Asking must not decide anything: the proposal is still waiting.
+		expect((await api(a, 'GET', `/api/sessions/${sessionId}/changes`)).json.changes?.[0]?.status, 'asking resolved the proposal').toBe('pending');
+
 		const note = 'use uppercase for that line instead';
 		await wb.window.locator('.pidux-steer').first().click();
 		const widget = wb.window.locator('.quick-input-widget').first();
