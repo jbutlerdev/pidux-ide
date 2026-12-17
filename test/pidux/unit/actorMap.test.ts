@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * Presence actor map: join/update/leave/TTL, grouping, colours, decorations.
  * Run: node --experimental-strip-types --test \
@@ -18,8 +22,8 @@ import {
 	groupByFile,
 	reducePresence,
 	ttlFor,
+	type PresenceBook,
 } from "../../../src/vs/workbench/contrib/pidux/browser/presenceOverlay/actorMap.js";
-import type { PresenceBook } from "../../../src/vs/workbench/contrib/pidux/browser/presenceOverlay/actorMap.js";
 import type { PresenceActor } from "../../../src/vs/workbench/contrib/pidux/browser/protocol.js";
 
 const T0 = 1_000_000;
@@ -285,8 +289,8 @@ describe("presence_state is the truth, including about absences", () => {
 	it("clears a file and cursor the snapshot does not name", () => {
 		let book = reducePresence(emptyPresence(), update(human("amy"), "a.ts", 2, 3), T0);
 		book = reducePresence(book, { type: "presence_state", data: { actors: [{ actor: human("amy") }] } }, T0 + 1000);
-		assert.equal(book.actors["amy"].file, null, "an entry with no file means no file");
-		assert.equal(book.actors["amy"].cursor, null, "an entry with no cursor means no cursor");
+		assert.equal(book.actors.amy.file, null, "an entry with no file means no file");
+		assert.equal(book.actors.amy.cursor, null, "an entry with no cursor means no cursor");
 	});
 
 	it("still trusts what the snapshot does name", () => {
@@ -295,7 +299,7 @@ describe("presence_state is the truth, including about absences", () => {
 			type: "presence_state",
 			data: { actors: [{ actor: human("amy"), file: "new.ts", cursor: { line: 9, character: 1 } }] },
 		}, T0 + 1000);
-		assert.equal(book.actors["amy"].file, "new.ts");
-		assert.deepEqual(book.actors["amy"].cursor, { line: 9, character: 1 });
+		assert.equal(book.actors.amy.file, "new.ts");
+		assert.deepEqual(book.actors.amy.cursor, { line: 9, character: 1 });
 	});
 });

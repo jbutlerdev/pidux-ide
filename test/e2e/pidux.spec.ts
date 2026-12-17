@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * pidux-ide end-to-end contract scenarios (protocol-v2 §5).
  *
@@ -293,6 +297,26 @@ async function launchWorkbench(list: Server[], workspaceFolders: Array<{ uri: st
 			launchEnv[k] = v;
 		}
 	}
+	// playwright wants Record<string, string>; launchEnv comes from process.env, whose
+	// values may be undefined. Filtering beats asserting the options object, which is
+	// what `as any` did here — and an assertion on this literal also stops typos in the
+	// option names above from being type-checked.
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(launchEnv)) {
+		if (value !== undefined) {
+			env[key] = value;
+		}
+	}
+	env.VSCODE_DEV = '1';
+	if (process.env.PIDUX_E2E_SMOKE) {
+		// diagnostic: run the extension's own smoke inside this window, so the hub check
+		// runs in exactly the environment that is failing
+		env.PIDUX_SMOKE = '1';
+		env.PIDUX_SMOKE_URL = process.env.PIDUX_E2E_SMOKE_URL ?? 'http://127.0.0.1:8899';
+		env.PIDUX_SMOKE_TOKEN = process.env.PIDUX_E2E_SMOKE_TOKEN ?? 'testtoken123';
+		env.PIDUX_SMOKE_ROOT = process.env.PIDUX_E2E_SMOKE_ROOT ?? '/tmp';
+		env.PIDUX_SMOKE_OUT = '/tmp/pidux-e2e-smoke-in-window.txt';
+	}
 	const app = await _electron.launch({
 		executablePath: electronPath(),
 		cwd: FORK,
@@ -317,18 +341,7 @@ async function launchWorkbench(list: Server[], workspaceFolders: Array<{ uri: st
 			// "element is not stable" for 30s straight was the flake here.
 			'--force-prefers-reduced-motion',
 		],
-		env: {
-			...launchEnv, VSCODE_DEV: '1',
-			// diagnostic: run the extension's own smoke inside this window, so the
-			// hub check runs in exactly the environment that is failing
-			...(process.env.PIDUX_E2E_SMOKE ? {
-				PIDUX_SMOKE: '1',
-				PIDUX_SMOKE_URL: (process.env.PIDUX_E2E_SMOKE_URL ?? 'http://127.0.0.1:8899'),
-				PIDUX_SMOKE_TOKEN: process.env.PIDUX_E2E_SMOKE_TOKEN ?? 'testtoken123',
-				PIDUX_SMOKE_ROOT: process.env.PIDUX_E2E_SMOKE_ROOT ?? '/tmp',
-				PIDUX_SMOKE_OUT: '/tmp/pidux-e2e-smoke-in-window.txt',
-			} : {}),
-		} as any,
+		env,
 		timeout: 120_000,
 	});
 	const window = await app.firstWindow({ timeout: 120_000 });

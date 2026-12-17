@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * Mission Control request builders + palette folding.
  * Run: node --experimental-strip-types --test \
@@ -17,8 +21,9 @@ import {
 	buildModeToggleRequest,
 	buildPromptRequest,
 	buildSteerRequest,
+	MESSAGES_PAGE,
+	messageRowsToEntries,
 } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/requests.js";
-import { MESSAGES_PAGE, messageRowsToEntries } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/requests.js";
 import type { SlashCommand } from "../../../src/vs/workbench/contrib/pidux/browser/protocol.js";
 
 describe("mode toggle (protocol-v2 §4)", () => {

@@ -1,3 +1,7 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 // Node test shim. Everything under src/ imports with ESM ".js" specifiers —
 // that is the workbench convention, and the compiler rejects ".ts" — but the
 // files on disk are ".ts" and `node --experimental-strip-types --test` has no

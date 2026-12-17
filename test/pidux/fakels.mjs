@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
 /**
  * fakels — a stdio Language Server small enough to be a fixture.
  *
@@ -79,7 +83,7 @@ function handle(msg) {
 			// file that does not exist.
 			items.push({ label: `doc:${params.textDocument.uri}`, kind: 1 });
 			const words = new Set((doc?.text ?? "").match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []);
-			for (const w of words) items.push({ label: w, kind: 6 });
+			for (const w of words) { items.push({ label: w, kind: 6 }); }
 			reply(id, { isIncomplete: false, items });
 			return;
 		}
@@ -107,7 +111,7 @@ function handle(msg) {
 		default:
 			// A request the client expects an answer to; answering nothing would
 			// hang the caller's promise, which is a much worse failure than this.
-			if (id !== undefined) replyErr(id, `fakels: unhandled ${method}`);
+			if (id !== undefined) { replyErr(id, `fakels: unhandled ${method}`); }
 			return;
 	}
 }
@@ -116,11 +120,11 @@ process.stdin.on("data", (chunk) => {
 	buf = Buffer.concat([buf, chunk]);
 	for (;;) {
 		const sep = buf.indexOf("\r\n\r\n");
-		if (sep < 0) return;
+		if (sep < 0) { return; }
 		const header = buf.subarray(0, sep).toString("ascii");
 		const len = Number(/content-length:\s*(\d+)/i.exec(header)?.[1] ?? -1);
 		if (!Number.isFinite(len) || len < 0) { buf = Buffer.alloc(0); return; }
-		if (buf.length < sep + 4 + len) return;
+		if (buf.length < sep + 4 + len) { return; }
 		const body = buf.subarray(sep + 4, sep + 4 + len).toString("utf8");
 		buf = buf.subarray(sep + 4 + len);
 		try { handle(JSON.parse(body)); } catch { /* a frame we cannot parse is not worth dying over */ }
