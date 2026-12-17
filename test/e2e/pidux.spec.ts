@@ -1021,6 +1021,20 @@ test.fixme('the Chat view is back, and it is pidux rather than Copilot', async (
 		await expect(wb.window.locator('[aria-label*="Sign in" i]')).toHaveCount(0);
 		await expect(wb.window.locator('[aria-label*="Select Model" i]')).toHaveCount(0);
 		await expect(wb.window.getByText(/build with agent/i)).toHaveCount(0);
+
+		// The guard used to pass while "Chat with Copilot" was on screen, because
+		// it looked at the workbench chrome and not at the Chat pane. So: reveal the
+		// auxiliary bar, prove the pane really rendered (a blank pane would make the
+		// zeros below meaningless), then read what the pane actually says.
+		const auxToggle = wb.window.getByRole('button', { name: /secondary side bar|toggle auxiliary/i }).first();
+		if (await auxToggle.count()) {
+			await auxToggle.click();
+		}
+		await expect(wb.window.locator('.chat-input-container').first(), 'the Chat pane did not render, so this test proves nothing').toBeVisible({ timeout: 30_000 });
+		const paneText = (await wb.window.locator('.part.auxiliarybar').first().innerText()).replace(/\s+/g, ' ');
+		for (const forbidden of ['Copilot', 'Sign in', 'Migrations']) {
+			expect(paneText, `the Chat pane still offers "${forbidden}": ${paneText.slice(0, 200)}`).not.toContain(forbidden);
+		}
 	} finally {
 		await wb.close();
 	}

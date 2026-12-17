@@ -327,6 +327,10 @@ export class MissionControlPane extends PiduxPane {
 					// The selection is what the Chat view sends through: the participant asks
 					// IPiduxService for the aimed session, so this click is the whole wiring.
 					this.pidux.setSelectedSession(serverId, sessionId);
+					// pidux: picking a session aims the Chat view at it — the pane opens with the
+					// participant mentioned, so the next thing typed is a prompt for this session.
+					// (isPartialQuery: it is a starting point, not a sent message.)
+					void this.commandService.executeCommand('workbench.action.chat.open', { query: '@pidux ', isPartialQuery: true });
 					this.repaint();
 				};
 				el.addEventListener('click', choose);
