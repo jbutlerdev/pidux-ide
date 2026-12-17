@@ -366,6 +366,16 @@ export interface IChatWidgetRequestAcceptedEvent {
 	readonly result: ChatSendResult;
 }
 
+/**
+ * pidux: this product's agent is a pidux daemon session, so the pane where
+ * `pidux.agent` is the only participant must not offer upstream's Copilot
+ * onboarding ("Generate Agent Instructions to onboard AI onto your codebase").
+ * The probe and its branches stay in place so an upstream merge still brings its
+ * own answer back, and the reason for overriding it lives here where it can be
+ * read — not in a deleted block that quietly comes back on the next sync.
+ */
+const SHOW_AGENT_INSTRUCTIONS_ONBOARDING = false;
+
 export class ChatWidget extends Disposable implements IChatWidget {
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1999,7 +2009,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (this._instructionFilesExist === true) {
 			// Don't show generate instructions message if files exist
 			return new MarkdownString('');
-		} else if (this._instructionFilesExist === false) {
+		} else if (SHOW_AGENT_INSTRUCTIONS_ONBOARDING && this._instructionFilesExist === false) {
 			// Show generate instructions message if no files exist
 			return new MarkdownString(localize(
 				'chatWidget.instructions',
