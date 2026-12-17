@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  assistantRowsFromRows, historyLinesFrom, historyWindow,
+  assistantRowsFromRows, historyLinesFrom, historyWindow, imagesFromRequest, MAX_IMAGES,
   assistantTextFrom,
   modeForCommand,
   NO_TARGET_REPLY,
@@ -409,4 +409,54 @@ test('historyWindow: a long conversation is truncated, and says how much', () =>
 	const cut = historyWindow(many, 4);
 	assert.strictEqual(cut.omitted, 6);
 	assert.deepStrictEqual(cut.shown.map(l => l.text), ['m6', 'm7', 'm8', 'm9'], 'the recent messages are the ones worth showing');
+});
+
+test('imagesFromRequest: every shape vscode hands over, and nothing else', () => {
+	const cases: readonly { readonly name: string; readonly refs: readonly unknown[]; readonly want: readonly string[] }[] = [
+		{ name: 'data URI', refs: [{ value: 'data:image/png;base64,QUJD' }], want: ['image/png:QUJD'] },
+		{ name: 'mimeType + data', refs: [{ value: { mimeType: 'image/jpeg', data: 'x' } }], want: ['image/jpeg:x'] },
+		{ name: 'mime spelled mime', refs: [{ value: { mime: 'image/webp', data: 'y' } }], want: ['image/webp:y'] },
+		{ name: 'raw bytes', refs: [{ value: { mimeType: 'image/png', data: new Uint8Array([65, 66, 67]) } }], want: ['image/png:QUJD'] },
+		{ name: 'fields flat on the reference', refs: [{ mimeType: 'image/gif', data: 'g' }], want: ['image/gif:g'] },
+		{ name: 'not an image is skipped', refs: [{ value: { mimeType: 'text/plain', data: 'hello' } }], want: [] },
+		{ name: 'no mime is not an image', refs: [{ value: { data: 'nope' } }], want: [] },
+				{ name: 'oversized payload is dropped, not forwarded', refs: [{ value: { mimeType: 'image/png', data: 'A'.repeat(12 * 1024 * 1024) } }], want: [] },
+		{ name: 'oversized raw bytes are dropped before encoding', refs: [{ value: { mimeType: 'image/png', data: new Uint8Array(9 * 1024 * 1024) } }], want: [] },
+		{ name: 'a type the daemon refuses is dropped here, not failed there', refs: [{ value: { mimeType: 'image/tiff', data: 'x' } }], want: [] },
+		{ name: 'image/* that is not on the list is not enough', refs: [{ value: { mimeType: 'image/svg+xml', data: 'x' } }], want: [] },
+		{ name: 'junk tolerated', refs: [null, 3, 'x', {}], want: [] },
+	];
+	for (const c of cases) {
+		assert.deepStrictEqual(imagesFromRequest(c.refs).map(i => `${i.mimeType}:${i.data}`), c.want, c.name);
+	}
+});
+
+test('imagesFromRequest stops at the cap rather than at the sender\'s patience', () => {
+	const many = Array.from({ length: 12 }, () => ({ value: { mimeType: 'image/png', data: 'A' } }));
+		assert.strictEqual(imagesFromRequest(many).length, MAX_IMAGES);
+	// Never stricter than the server: dropping a picture the agent would have seen is
+	// a silent loss, so the client's ceiling has to be the daemon's.
+	assert.ok(MAX_IMAGES >= 8, 'the daemon takes 8 images; the client must not take fewer');
+});
+
+test('a turn carries its pictures to the session, not only its words', async () => {
+	// Parsing attachments and then dropping them on the way to the bridge is the
+	// failure this pins: the human would see their image accepted by the pane and
+	// the agent would answer a question about a picture it never received.
+	const seen: { readonly text: string; readonly images: readonly DaemonImage[] | undefined }[] = [];
+	const deps = {
+		target: () => ({ serverId: 'demo', sessionId: 's1' }),
+		prompt: (_t: unknown, text: string, images?: readonly DaemonImage[]) => {
+			seen.push({ text, images });
+			return Promise.resolve({ status: 202 });
+		},
+		setMode: () => Promise.resolve({ status: 200 }),
+		awaitReply: () => Promise.resolve(undefined),
+		readTranscriptRows: () => Promise.resolve([]),
+	} as unknown as ChatTurnDeps;
+	const stream = { markdown: () => undefined, progress: () => undefined } as unknown as ChatStream;
+	await runChatTurn(deps, 'what is in this picture?', undefined, stream, () => false,
+		[{ type: 'image', data: 'QUJD', mimeType: 'image/png' }]);
+	assert.strictEqual(seen.length, 1, 'the prompt went out exactly once');
+	assert.deepStrictEqual(seen[0].images?.map(i => `${i.type}:${i.mimeType}:${i.data}`), ['image:image/png:QUJD']);
 });

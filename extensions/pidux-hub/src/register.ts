@@ -29,7 +29,7 @@ import {
   providerResponseParts,
 } from './modelProvider.js';
 import {
-  assistantRowsFromRows, historyLinesFrom, historyWindow, HISTORY_COMMAND,
+  assistantRowsFromRows, historyLinesFrom, historyWindow, HISTORY_COMMAND, imagesFromRequest,
   assistantTextFrom,
   runChatTurn,
   waitForReply,
@@ -550,11 +550,13 @@ export function activate(context: vscode.ExtensionContext): void {
       await runChatTurn(
         {
           target: chatTarget,
-          prompt: (t, text) =>
+          prompt: (t, text, images) =>
             performFor(t.serverId, {
               method: 'POST',
               path: `/api/sessions/${encodeURIComponent(t.sessionId)}/prompt`,
-              body: { text },
+              // images ride the same field the Android app uses, so a picture means
+              // the same thing whichever client sent it.
+              body: images && images.length ? { text, images } : { text },
             }),
           // `/involved` and `/auto` instead of chat modes: vscode never tells a
           // participant which mode is selected (modes only filter the @ list), but
@@ -598,7 +600,7 @@ export function activate(context: vscode.ExtensionContext): void {
           markdown: (value) => stream.markdown(value),
         },
         () => token.isCancellationRequested,
-      );
+        imagesFromRequest(request.references));
     });
     chatParticipant.iconPath = new vscode.ThemeIcon('rocket');
   context.subscriptions.push(chatParticipant);

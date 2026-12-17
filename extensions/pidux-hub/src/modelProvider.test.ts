@@ -25,7 +25,7 @@ test('the offered model satisfies every required field of the API', () => {
 		assert.ok(typeof value === 'string' && value.trim().length > 0, `${field} must be non-empty`);
 	}
 	assert.ok(m.maxInputTokens > 0 && m.maxOutputTokens > 0, 'token limits must be positive');
-	assert.deepEqual(m.capabilities, { imageInput: false, toolCalling: true }, 'no image input, but tool calling — see the test below for why that one is load-bearing');
+		assert.deepEqual(m.capabilities, { imageInput: true, toolCalling: true }, 'both capabilities are load-bearing; see the two tests below');
 	assert.equal(m.id, PIDUX_MODEL_ID, 'the id is what the workbench remembers as the selection');
 	assert.equal(PIDUX_VENDOR, 'pidux');
 });
@@ -71,4 +71,12 @@ test('the pidux model advertises toolCalling, or Agent mode silently refuses eve
 	// the other for as long as it took to find. Nothing is generated in this window
 	// either way; the agent behind this entry does call tools, in the daemon.
 	assert.strictEqual(piduxModelInformation().capabilities.toolCalling, true);
+});
+
+test('the pidux model accepts images, because the session behind it does', () => {
+	// The daemon's prompt route takes an images[] array (validated, size-capped) and
+	// the Android app already sends pictures to it. Claiming imageInput: false here
+	// would make this window refuse an attachment the agent can actually handle, so
+	// the two clients would disagree about what a session can be shown.
+	assert.strictEqual(piduxModelInformation().capabilities.imageInput, true);
 });

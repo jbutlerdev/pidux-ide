@@ -344,6 +344,9 @@ export class MissionControlPane extends PiduxPane {
 					// means a conversation this product owns, so start one: newLocalChat.
 					void this.commandService.executeCommand('workbench.action.chat.newLocalChat').then(() =>
 						this.commandService.executeCommand('workbench.action.chat.open')
+						// Focus belongs where the human is about to type, and the widget we are
+						// about to submit through is only "the focused one" once it has been.
+						.then(() => this.commandService.executeCommand('workbench.action.chat.focusInput'))
 					).then(() => {
 						// …and show the conversation so far, submitted the way a keystroke is
 						// (see ChatWidget.submitTextAsUser) so the participant is resolved.
