@@ -48,7 +48,7 @@ import { ChatViewContainerId } from '../../chat/browser/chat.js';
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptorService, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { buildReviewModel } from './diffWorkbench/hunks.js';
-import { buildApplyRequest, buildRejectRequest } from './diffWorkbench/steer.js';
+import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
 import { composerHint, renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
@@ -69,6 +69,7 @@ export const PIDUX_ABORT_COMMAND = 'pidux.session.abort';
 export const PIDUX_SET_MODE_COMMAND = 'pidux.session.setMode';
 export const PIDUX_APPLY_COMMAND = 'pidux.change.apply';
 export const PIDUX_REJECT_COMMAND = 'pidux.change.reject';
+export const PIDUX_STEER_COMMAND = 'pidux.change.steer';
 export const PIDUX_NEW_SESSION_COMMAND = 'pidux.session.new';
 
 const piduxIcon = registerIcon('pidux-view-icon', Codicon.rocket, localize('piduxViewIcon', 'View icon of the pidux panels.'));
@@ -612,6 +613,19 @@ export class DiffReviewPane extends PiduxPane {
 			void this.commandService.executeCommand(PIDUX_APPLY_COMMAND, { serverId, sessionId, changeId: change.id, hunkIds: selectedIds }));
 		button(actions, 'pidux-reject', localize('piduxReject', 'Reject'), () =>
 			void this.commandService.executeCommand(PIDUX_REJECT_COMMAND, { serverId, sessionId, changeId: change.id }));
+		// "Request changes" is the third answer and the only one that keeps the
+		// agent in the loop: the daemon marks the row steered and puts the note on
+		// the session's prompt queue, so the agent can come back with a better
+		// proposal instead of the user fixing it themselves. No hunk selected means
+		// the whole change — and the builder refuses an empty selection rather than
+		// silently steering nothing, so spell out "all" here.
+		button(actions, 'pidux-steer', localize('piduxSteer', 'Request changes'), () =>
+			void this.commandService.executeCommand(PIDUX_STEER_COMMAND, {
+				serverId,
+				sessionId,
+				changeId: change.id,
+				hunkIds: selectedIds.length ? selectedIds : model.hunks.map(h => h.id),
+			}));
 		return card;
 	}
 }
@@ -905,6 +919,32 @@ class RejectChangeCommand extends Action2 {
 	}
 }
 
+class SteerChangeCommand extends Action2 {
+	constructor() {
+		super({ id: PIDUX_STEER_COMMAND, title: localize2('piduxSteerChange', 'pidux: Ask the agent to redo a proposed change') });
+	}
+
+	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string; hunkIds?: number[]; comment?: string }): Promise<void> {
+		if (!args?.serverId || !args.sessionId || !args.changeId) {
+			return;
+		}
+		// All accessor.get() calls precede the first await: vscode's accessor is
+		// only valid during the synchronous part of run().
+		const pidux = accessor.get(IPiduxService);
+		const quick = accessor.get(IQuickInputService);
+		const report = failureReporter(accessor);
+		const comment = args.comment ?? await quick.input({
+			prompt: localize('piduxSteerPrompt', 'What should the agent change about this proposal?'),
+			placeHolder: localize('piduxSteerPlaceHolder', 'Use UPPERCASE for the new line…'),
+		});
+		if (!comment || !comment.trim()) {
+			return; // dismissed or blank — an empty note would steer nothing
+		}
+		const res = await pidux.perform(args.serverId, buildSteerRequest(args.sessionId, args.changeId, args.hunkIds ?? [], comment));
+		report(`steer ${args.changeId}`, args.serverId, res?.status, res?.body);
+	}
+}
+
 registerAction2(NewSessionCommand);
 registerAction2(RefreshCommand);
 registerAction2(FocusPiduxCommand);
@@ -912,6 +952,7 @@ registerAction2(AbortSessionCommand);
 registerAction2(SetModeCommand);
 registerAction2(ApplyChangeCommand);
 registerAction2(RejectChangeCommand);
+registerAction2(SteerChangeCommand);
 
 // pidux actions live in the container header, not in each pane's title: a
 // `MenuId.ViewTitle` entry gated on `view == <id>` renders permanently hidden for
