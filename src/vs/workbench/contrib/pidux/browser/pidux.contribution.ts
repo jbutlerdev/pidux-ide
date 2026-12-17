@@ -46,6 +46,9 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptorService, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { buildReviewModel } from './diffWorkbench/hunks.js';
+import { diffLinesFor } from './diffWorkbench/diffWorkbenchView.js';
+import { PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
+import { diffInserted, diffRemoved } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
 import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
@@ -68,6 +71,13 @@ export const PIDUX_SET_MODE_COMMAND = 'pidux.session.setMode';
 export const PIDUX_APPLY_COMMAND = 'pidux.change.apply';
 export const PIDUX_REJECT_COMMAND = 'pidux.change.reject';
 export const PIDUX_STEER_COMMAND = 'pidux.change.steer';
+export const PIDUX_ASK_COMMAND = 'pidux.change.ask';
+
+/**
+ * A sidebar row is not a diff viewer. Past this many lines the pane says how
+ * many it left out and points at the file instead of pretending to be complete.
+ */
+const DIFF_LINES_CAP = 400;
 export const PIDUX_NEW_SESSION_COMMAND = 'pidux.session.new';
 
 const piduxIcon = registerIcon('pidux-view-icon', Codicon.rocket, localize('piduxViewIcon', 'View icon of the pidux panels.'));
@@ -404,13 +414,13 @@ export class DiffReviewPane extends PiduxPane {
 					if (change.status !== 'pending') {
 						continue;
 					}
-					container.appendChild(this.renderChange(serverId, session.id, change));
+					container.appendChild(this.renderChange(serverId, session.id, session.cwd, change));
 				}
 			}
 		}
 	}
 
-	private renderChange(serverId: string, sessionId: string, change: ProposedChange): HTMLElement {
+	private renderChange(serverId: string, sessionId: string, cwd: string, change: ProposedChange): HTMLElement {
 		// buildReviewModel, not buildReview: the latter also runs the apply
 		// preview, which needs the base buffer, and reading it here would put a
 		// remote file read on every repaint. The daemon refuses a stale apply
@@ -427,7 +437,23 @@ export class DiffReviewPane extends PiduxPane {
 			const line = append(card, $('div.pidux-hunk'));
 			line.setAttribute('data-hunk-id', String(hunk.id));
 			line.setAttribute('data-accepted', String(hunk.selected));
-			line.textContent = `${hunk.selected ? '✓' : '○'} ${hunk.label}`;
+			const head = append(line, $('div.pidux-hunk-head'));
+			head.textContent = `${hunk.selected ? '✓' : '○'} ${hunk.label}`;
+			// The label only says "something changes here". Accepting a change you
+			// cannot read is a coin flip, and the request-for-changes flow needs the
+			// lines on screen too — you comment on a diff, not on a hunk count. The
+			// daemon already computed them, so the frame carries them.
+			const raw = change.hunks[hunk.id] ?? change.hunks[model.hunks.indexOf(hunk)];
+			const shown = diffLinesFor(raw?.lines, DIFF_LINES_CAP);
+			for (const dl of shown.lines) {
+				const row = append(line, $('div.pidux-diff-line'));
+				row.classList.add(`pidux-diff-${dl.kind}`);
+				row.textContent = dl.text;
+			}
+			if (shown.hidden > 0) {
+				const more = append(line, $('div.pidux-diff-more'));
+				more.textContent = `… ${shown.hidden} more line${shown.hidden === 1 ? '' : 's'} — open ${change.path} to read it all`;
+			}
 			line.addEventListener('click', () => {
 				// Clicking a hunk makes it the selection if it was the only one, or
 				// toggles it into the set otherwise: accepting one hunk out of five is
@@ -442,6 +468,12 @@ export class DiffReviewPane extends PiduxPane {
 		}
 		const actions = append(card, $('div.pidux-actions'));
 		const selectedIds = model.hunks.filter(h => h.selected).map(h => h.id);
+		// Reading a change belongs in the editor: Monaco brings side-by-side,
+		// inline view, word wrap and scrolling, with the file the daemon serves on
+		// the left and the buffer it would write on the right. The sidebar row is
+		// the queue; this is the review.
+		button(actions, 'pidux-view-diff', localize('piduxViewDiff', 'View'), () =>
+			void this.commandService.executeCommand(PIDUX_OPEN_REVIEW_COMMAND, { serverId, cwd, change }));
 		button(actions, 'pidux-apply', localize('piduxApply', 'Accept'), () =>
 			void this.commandService.executeCommand(PIDUX_APPLY_COMMAND, { serverId, sessionId, changeId: change.id, hunkIds: selectedIds }));
 		button(actions, 'pidux-reject', localize('piduxReject', 'Reject'), () =>
@@ -458,6 +490,16 @@ export class DiffReviewPane extends PiduxPane {
 				sessionId,
 				changeId: change.id,
 				hunkIds: selectedIds.length ? selectedIds : model.hunks.map(h => h.id),
+			}));
+		// Asking is not requesting: a question leaves the proposal pending and the
+		// agent answers in the chat, which is where the back-and-forth belongs.
+		button(actions, 'pidux-ask', localize('piduxAsk', 'Ask about it'), () =>
+			void this.commandService.executeCommand(PIDUX_ASK_COMMAND, {
+				serverId,
+				sessionId,
+				path: change.path,
+				op: change.op,
+				hunkCount: model.hunks.length,
 			}));
 		return card;
 	}
@@ -828,6 +870,40 @@ registerAction2(ApplyChangeCommand);
 registerAction2(RejectChangeCommand);
 registerAction2(SteerChangeCommand);
 
+/**
+ * "Ask about it" — a question about a proposal, put on the session's prompt
+ * queue with enough context that the agent knows which change is meant. It
+ * changes nothing: no status moves, no file is touched, and the answer arrives
+ * in the Chat view like any other reply.
+ */
+class AskChangeCommand extends Action2 {
+	constructor() {
+		super({ id: PIDUX_ASK_COMMAND, title: localize2('piduxAskChange', 'pidux: Ask the agent about a proposed change') });
+	}
+
+	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; path?: string; op?: string; hunkCount?: number; question?: string }): Promise<void> {
+		if (!args?.serverId || !args.sessionId || !args.path) {
+			return;
+		}
+		const pidux = accessor.get(IPiduxService);
+		const quick = accessor.get(IQuickInputService);
+		const report = failureReporter(accessor);
+		const question = args.question ?? await quick.input({
+			prompt: localize('piduxAskPrompt', 'Ask the agent about this change'),
+			placeHolder: localize('piduxAskPlaceHolder', 'Why is the old branch needed here?'),
+		});
+		if (!question || !question.trim()) {
+			return; // dismissed or blank — a context line alone would only confuse the agent
+		}
+		const hunks = args.hunkCount ?? 0;
+		const framed = `About the proposed change to ${args.path} (${args.op ?? 'edit'}, ${hunks} hunk${hunks === 1 ? '' : 's'}):\n\n${question.trim()}`;
+		const res = await pidux.perform(args.serverId, buildPromptRequest(args.sessionId, framed));
+		report(`ask about ${args.path}`, args.serverId, res?.status, res?.body);
+	}
+}
+
+registerAction2(AskChangeCommand);
+
 // pidux actions live in the container header, not in each pane's title: a
 // `MenuId.ViewTitle` entry gated on `view == <id>` renders permanently hidden for
 // these stacked panes (three copies in the DOM, none visible), so it looked
@@ -972,6 +1048,13 @@ registerThemingParticipant((theme, collector) => {
 	const btnFg = theme.getColor(buttonForeground);
 	const focus = theme.getColor(focusBorder);
 	const rules = [
+		// A review you cannot read is a coin flip, so the diff lines get the
+		// editor's own add/remove colours rather than invented ones.
+		`.pidux-diff-line { font-family: var(--monaco-monospace-font); font-size: 12px; white-space: pre-wrap; word-break: break-all; padding: 0 4px; }`,
+		`.pidux-hunk-head { font-family: var(--monaco-monospace-font); font-size: 12px; opacity: .85; }`,
+		`.pidux-diff-add { background: ${theme.getColor(diffInserted)?.toString() ?? 'rgba(78,161,72,.25)'}; }`,
+		`.pidux-diff-del { opacity: .8; background: ${theme.getColor(diffRemoved)?.toString() ?? 'rgba(220,60,60,.22)'}; }`,
+		`.pidux-diff-more { font-size: 11px; opacity: .7; padding: 0 4px; }`,
 		`.pidux-view { font-size: 13px; line-height: 1.35; }`,
 		`.pidux-list { display: flex; flex-direction: column; }`,
 		`.pidux-row { padding: 7px 10px; border-left: 2px solid transparent; }`,
