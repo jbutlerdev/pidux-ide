@@ -78,3 +78,22 @@ export function approximateTokens(text: string | undefined): number {
 export function providerResponseParts(): readonly [] {
 	return [];
 }
+
+/**
+ * The answer to give when the widget asked *this provider* to speak and no
+ * pidux session is aimed.
+ *
+ * Silence here was a genuine defect, found by measurement: a prompt with no
+ * participant mention was accepted, handed to a provider that deliberately
+ * yields no tokens, and rendered an empty assistant bubble about two seconds
+ * later. Nothing reached the daemon and nothing said so — which reads to a human
+ * as "the agent is broken", the very confusion the "@pidux " prefill had been
+ * papering over. An unaimed turn has no agent to serve it, so it must fail
+ * visibly and point at the gesture that works.
+ */
+export function directTurnGuidance(hasAimedSession: boolean): string | undefined {
+	if (hasAimedSession) {
+		return undefined;
+	}
+	return 'pidux does not answer through this model — the daemon session does. Pick a session in the pidux panel, then ask again.';
+}
