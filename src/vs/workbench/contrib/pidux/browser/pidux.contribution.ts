@@ -1021,7 +1021,20 @@ class PiduxAIDefaults implements IWorkbenchContribution {
 		['chat.defaultModel', 'pidux-session'],
 	];
 
-	constructor(@IConfigurationService configurationService: IConfigurationService) {
+	constructor(
+		@IConfigurationService configurationService: IConfigurationService,
+		@IContextKeyService contextKeyService: IContextKeyService,
+	) {
+		// Upstream's editor watermark offers "Open Chat" while `chatSetupHidden`
+		// is explicitly false (editorGroupWatermark.ts checks `equals(..., false)`),
+		// and the Chat view's empty state hangs the "Generate Agent Instructions /
+		// Review Migrations" onboarding off the same setup state. Unregistering the
+		// setup contribution leaves the keys undefined rather than hidden, so the
+		// state is asserted here: the keys are true, and Copilot onboarding has no
+		// branch to render through. Safe because pidux.agent is registered as the
+		// default participant, so the view's own `when` clause has an honest branch.
+		contextKeyService.createKey<boolean>('chatSetupHidden', true).set(true);
+		contextKeyService.createKey<boolean>('chatSetupDisabledInWorkspace', true).set(true);
 		for (const key of PiduxAIDefaults.OFF) {
 			if (configurationService.getValue<boolean>(key) !== true) {
 				void configurationService.updateValue(key, true, ConfigurationTarget.MEMORY);
