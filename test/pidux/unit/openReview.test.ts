@@ -66,6 +66,24 @@ test('a base that moved under the proposal is reported, not papered over', () =>
 	assert.ok((got as unknown as { failure: string }).failure.length > 0, 'and the reason has to be readable');
 });
 
+test('a proposal whose base has vanished from disk says so, blaming the disk', () => {
+	// What actually happened on a real session: the file was deleted after the
+	// agent read it, and the preview failure was reported as a hunk that started
+	// "past the end of a 0-line base" — true of the arithmetic, useless as an
+	// explanation, and it pointed at the agent's diff instead of the missing file.
+	const gone = change({
+		id: 'c4', path: 'REVIEW_ME.txt', op: 'edit',
+		base_sha256: 'b6a817d8050641ed720d231ce3abd17e6f6e1333f9284a51491b948272161874',
+		hunks: [{ id: 0, old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, lines: ['-hello', '+proposed v2'] }],
+	});
+	const got = proposalDiffRequest('demo', '/srv/repo', gone, '', false);
+	assert.equal(got.ok, false);
+	const why = (got as unknown as { failure: string }).failure;
+	assert.ok(why.includes('REVIEW_ME.txt'), 'name the file: ' + why);
+	assert.ok(why.includes('not on the daemon'), 'blame the disk, not the hunk: ' + why);
+	assert.ok(!why.includes('0-line base'), 'do not repeat the arithmetic: ' + why);
+});
+
 test('the empty base is addressable and cannot collide with a proposal', () => {
 	const a = virtualBaseUriText('7');
 	const b = virtualBaseUriText('7/base');

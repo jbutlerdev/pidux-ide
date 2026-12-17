@@ -85,6 +85,20 @@ export interface ProposalDiffRequest {
 
 /** Pure: the arguments handed to the extension for one change. */
 export function proposalDiffRequest(serverId: string, cwd: string, change: ProposedChange, baseText: string, baseExists: boolean): ProposalDiffRequest | { readonly ok: false; readonly failure: string } {
+	// A missing base is only innocent for a file the agent is creating. If the
+	// agent read the file (it stamped a base_sha256) and the file is gone, the
+	// hunks have nothing to apply to — and saying "past the end of a 0-line
+	// base" blamed the hunk for something the disk did. The daemon would refuse
+	// this apply too, so refusing the preview tells the truth rather than
+	// deferring the same answer to a click on Accept.
+	if (!baseExists && change.op !== 'create' && change.base_sha256) {
+		return {
+			ok: false,
+			failure: `${change.path} is not on the daemon's disk any more, though the agent read it `
+				+ `(sha ${change.base_sha256.slice(0, 12)}…). Nothing can be applied to a file that has gone.`,
+		};
+	}
+
 	const review = buildReview({ change, baseText });
 	if (!review.result.ok) {
 		return { ok: false, failure: review.result.message };
