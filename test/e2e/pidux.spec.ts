@@ -1026,9 +1026,15 @@ test.fixme('the Chat view is back, and it is pidux rather than Copilot', async (
 	}
 });
 
-// Blocked on the same unknown as the test above: until the chat input can be
-// located and typed into, the round trip cannot be driven from the UI. The
-// participant's own logic is covered by 15 node tests
+// BLOCKED ON A SELECTOR, not on behaviour. The model gap that used to stop the
+// Chat view rendering an input at all is fixed (PiduxAIDefaults pins
+// chat.defaultModel), and the exthost no longer refuses the participant with
+// "Language model unavailable". What is still unknown is this build's chat input
+// DOM: `.chat-input-part` does not exist; chatInputPart.ts renders
+// `.chat-input-container` and the editor inside it, and the auxiliary bar has to
+// be revealed first. Fix the selector, do not delete the test — without it the
+// claim "typing in the Chat view reaches the daemon" is unproven.
+// The participant's own logic is covered by 20 node tests
 // (extensions/pidux-hub/src/chatParticipant.test.ts), including the refusal to
 // prompt when no session is selected, the `/involved` command, cancellation, and
 // the "agent never answered" path — but those are unit tests, not this window.
