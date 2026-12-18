@@ -682,6 +682,10 @@ export function getDefaultNewChatSessionType(
 	return getDefaultNewChatSessionTypeAndReasonFromServices(configurationService, chatSessionsService, storageService, workspace, agentHostEnabled, options, managedSandboxEnforced, managedPolicyRequiresAgentHost).sessionType;
 }
 
+// Upstream can default a new chat to the Copilot agent-host session type; see the
+// early return inside the resolver below.
+const PIDUX_CHAT_SESSIONS_ARE_LOCAL_ONLY: boolean = true;
+
 export function getDefaultNewChatSessionTypeAndReasonFromServices(
 	configurationService: IConfigurationService,
 	chatSessionsService: Pick<IChatSessionsService, 'getChatSessionContribution' | 'getAllChatSessionContributions'>,
@@ -692,6 +696,15 @@ export function getDefaultNewChatSessionTypeAndReasonFromServices(
 	managedSandboxEnforced = false,
 	managedPolicyRequiresAgentHost = false
 ): IResolvedNewChatSessionType {
+	// pidux has no coding-agent harness. A session of that type is answered by a Copilot
+	// agent that does not exist in this build, and everything sent into one vanishes without a
+	// word: the Chat pane took the keystrokes, drew the user's row, and never answered, because the
+	// turn went to a session provider instead of the registered participant. The only agent
+	// in this product is the daemon session, reached through a local chat session and the
+	// pidux participant, so that is the only type a new chat may get.
+	if (PIDUX_CHAT_SESSIONS_ARE_LOCAL_ONLY) {
+		return { sessionType: localChatSessionType, selectionReason: 'computedDefault' };
+	}
 	// A harness disabled by policy can only show saved chats read-only, so an explicit request for
 	// it falls through to the regular resolution instead of opening an unusable new chat. So does
 	// the retired extension-host Copilot CLI, which can no longer start a chat.

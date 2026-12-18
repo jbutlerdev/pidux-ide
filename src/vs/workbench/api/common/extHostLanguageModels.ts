@@ -120,6 +120,10 @@ class LanguageModelResponse {
 	}
 }
 
+// Upstream only accepts Copilot's vendor as the default chat model; see getDefaultLanguageModel.
+const PIDUX_PIDUX_MODEL_MAY_BE_THE_DEFAULT: boolean = true;
+const PIDUX_MODEL_VENDOR = 'pidux';
+
 export class ExtHostLanguageModels implements ExtHostLanguageModelsShape {
 
 	declare _serviceBrand: undefined;
@@ -420,7 +424,14 @@ export class ExtHostLanguageModels implements ExtHostLanguageModelsShape {
 		}
 
 		for (const [modelIdentifier, modelData] of this._localModels) {
-			if (modelData.metadata.isDefaultForLocation[ChatAgentLocation.Chat] && modelData.metadata.vendor === COPILOT_VENDOR_ID) {
+			// pidux: the daemon session behind the pidux participant is this product's only agent,
+			// and its model entry is flagged isDefault for the Chat location. Upstream recognises a
+			// default model only when its vendor is Copilot's, so on a fresh profile nothing
+			// resolved, $invokeAgent threw "Language model unavailable" and the participant was
+			// never called: the Chat pane took the question, drew the human's row, and answered
+			// nothing. This names our own vendor instead of dropping the rule.
+			const usableDefaultVendor = modelData.metadata.vendor === COPILOT_VENDOR_ID || (PIDUX_PIDUX_MODEL_MAY_BE_THE_DEFAULT && modelData.metadata.vendor === PIDUX_MODEL_VENDOR);
+			if (modelData.metadata.isDefaultForLocation[ChatAgentLocation.Chat] && usableDefaultVendor) {
 				defaultModelId = modelIdentifier;
 				break;
 			}
