@@ -147,8 +147,13 @@ jobs:
         run: |
           mkdir -p "$HOME/pidux-smoke-ci/config/pidux" "$HOME/pidux-test/repo/src" "$HOME/pidux-test/data"
           printf '{"fs_roots":["%s/pidux-test/repo"]}' "$HOME" > "$HOME/pidux-smoke-ci/config/pidux/config.json"
+          # PIDUX_PI_BIN is not decoration: the presence check needs a session row to publish
+          # into, and creating one launches a child. A runner has no pi, and without a child
+          # command the daemon answers 500 — the check then fails for a reason the workbench
+          # has nothing to do with. The job already builds the lab's fake agent for the e2e.
           XDG_CONFIG_HOME="$HOME/pidux-smoke-ci/config" PIDUX_ADDR=127.0.0.1:8899 PIDUX_TOKEN=testtoken123 \
           PIDUX_DB="$HOME/pidux-test/data/pidux.db" \
+          PIDUX_PI_BIN="$GITHUB_WORKSPACE/.pidux-bin/fakepi/fakepi" \
             "$GITHUB_WORKSPACE/.pidux-bin/piduxd" > "$HOME/pidux-test/daemon.log" 2>&1 &
           for _ in $(seq 1 40); do curl -sf http://127.0.0.1:8899/api/health >/dev/null && break; sleep 1; done
           xvfb-run -a bash test/pidux/smoke.sh
