@@ -398,6 +398,17 @@ async function launchWorkbench(list: Server[], workspaceFolders: Array<{ uri: st
 }
 
 /**
+ * Compare screen text without being fooled by how it was laid out. Monaco renders
+ * each visual line as its own element, so a long marker wraps — and a hyphen is a
+ * legal break, which turned "E2ECHAT-462884" into "E2ECHAT-\n462884" and made a
+ * perfect screen read as "the keystrokes never reached the input". Space is also
+ * U+00A0 here. Flattening all of it is the only comparison that survives both.
+ */
+function flat(s: string): string {
+	return s.replace(/[\s\u00a0]+/g, '');
+}
+
+/**
  * The text of the editor that is showing. Scoped to the editor part: this fork
  * ships AI panels whose input box is a monaco editor too, so a bare
  * .view-lines matches two and playwright's strict mode (correctly) refuses it.
@@ -413,15 +424,29 @@ function editorText(window: Page) {
  * same from the outside.)
  */
 async function openPiduxPanel(window: Page): Promise<void> {
+	const content = window.locator('.pidux-empty, .pidux-list:not(:empty)').first();
+	// Ask before clicking. The activity bar entry is a TOGGLE, so a caller that arrives
+	// with the pane already on screen — a layout restored after a window reload, or a
+	// second call inside one test — used to click it closed and then wait 30s against
+	// hidden DOM. This is the same trap revealChatPane documents for the Chat pane.
+	if (await content.isVisible().catch(() => false)) {
+		return;
+	}
 	const entry = window.locator('.part.activitybar a[aria-label*="pidux" i]').first();
 	await entry.waitFor({ state: 'visible', timeout: 30_000 });
-	await entry.click();
+	for (let attempt = 0; attempt < 4; attempt++) {
+		await entry.click();
+		if (await content.waitFor({ state: 'visible', timeout: 4_000 }).then(() => true, () => false)) {
+			return;
+		}
+	}
 	// Clicking the activity bar entry is not itself proof the pane reached the
 	// screen — every assertion in this file would also pass against DOM that is
 	// present but never shown. A pidux pane is on screen when it shows either its
 	// rows or its empty-state line (an empty `.pidux-list` has no height, so
 	// waiting for the list itself would fail the no-servers case).
-	await window.locator('.pidux-empty, .pidux-list:not(:empty)').first().waitFor({ state: 'visible', timeout: 30_000 });
+	// One budget for the real verdict, after the toggling above is done guessing.
+	await content.waitFor({ state: 'visible', timeout: 30_000 });
 }
 
 /**
@@ -1424,10 +1449,39 @@ test('the Chat pane talks to the agent: a typed question reaches the session, an
 		// No mention typed: routing the turn to the participant is the product's job,
 		// not the human's — see the send-time mention in ChatWidget._acceptInput.
 		const marker = `E2ECHAT-${String(Math.floor(Math.random() * 1e6))}`;
-		await wb.window.keyboard.type(`${marker}: reply with exactly pong`, { delay: 12 });
+		const words = `${marker}: reply with exactly pong`;
+		// Click, type, check — and do it again if the words did not land. A single click
+		// raced the pane's layout on a busy runner (the marker never reached the box, once
+		// in ~5 runs, with the keystrokes going nowhere because focus had not stuck yet).
+		// Retrying the click is what a human does; asserting once would make the suite
+		// depend on winning that race. The claim is unchanged: what the human types must
+		// be visible in the box.
+		const reached = async (): Promise<boolean> => flat(await box.innerText()).includes(flat(marker));
+		for (let attempt = 0; attempt < 3 && !(await reached()); attempt++) {
+			await input.click();
+			await wb.window.keyboard.type(words, { delay: 12 });
+			await wb.window.waitForTimeout(1500);
+		}
+		// Diagnostics before the verdict, because this assertion has been the flaky one and
+		// "the keystrokes never reached the input" without the focus state is guesswork.
+		if (!(await reached())) {
+			const diag = await wb.window.evaluate(() => {
+				const ae = document.activeElement;
+				const boxes = [...document.querySelectorAll('.chat-input-container')];
+				return {
+					active: ae ? `${ae.tagName}.${String(ae.className)}`.slice(0, 90) : 'none',
+					boxes: boxes.length,
+					boxesShown: boxes.filter(b => (b as HTMLElement).offsetParent !== null).length,
+					boxText: boxes[0]?.innerText.replace(/\u00a0/g, ' ').slice(0, 50) ?? 'none',
+					rows: document.querySelectorAll('.pidux-row-session').length,
+					selected: document.querySelectorAll('.pidux-row-session[data-selected="true"]').length,
+					auxViews: [...document.querySelectorAll('.part.auxiliarybar .composite.viewlet')].map(v => v.getAttribute('aria-label')).join('|'),
+				};
+			});
+			console.log('TYPING DIAG ' + JSON.stringify(diag));
+		}
 		await expect
-			.poll(async () => (await box.innerText()).replace(/\u00a0/g, ' ').includes(marker),
-				{ timeout: 20_000, message: 'the keystrokes never reached the input' }).toBe(true);
+			.poll(reached, { timeout: 20_000, message: 'the keystrokes never reached the input' }).toBe(true);
 		await wb.window.keyboard.press('Enter');
 
 		await expect.poll(async () => {
@@ -1443,7 +1497,7 @@ test('the Chat pane talks to the agent: a typed question reaches the session, an
 		mark('prompt reached the agent');
 		await expect(aux.locator('text=Language model unavailable')).toHaveCount(0);
 		await expect
-			.poll(async () => (await aux.innerText()).replace(/\u00a0/g, ' ').includes(marker),
+			.poll(async () => flat(await aux.innerText()).includes(flat(marker)),
 				{ timeout: 20_000 }).toBe(true);
 	} finally {
 		mark('closing');
