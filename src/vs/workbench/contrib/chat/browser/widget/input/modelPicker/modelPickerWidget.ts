@@ -5,6 +5,10 @@
 
 import './media/modelPicker.css';
 
+/** pidux: a product with no Copilot must not offer Copilot sign-in. Gated where the
+ *  prompt is attached, so an upstream merge surfaces the decision instead of restoring it. */
+const PIDUX_PRODUCT = true;
+
 import * as dom from '../../../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../../../base/browser/keyboardEvent.js';
 import { EventType as TouchEventType, Gesture } from '../../../../../../../base/browser/touch.js';
@@ -1055,7 +1059,11 @@ export class ModelPickerWidget extends Disposable {
 		const ariaLabel = restrictedMode
 			? localize('chat.modelPicker.ariaLabelRestricted', "Models, unavailable while in Restricted mode")
 			: setupRequired
-				? localize('chat.modelPicker.ariaLabelSetupRequired', "Models, sign in to use Copilot")
+				// pidux: upstream's string names Microsoft's product and offers a sign-in
+				// this build cannot honour (its Copilot extensions are gone and the
+				// session answers from the daemon). The control stays — it is how the
+				// picker keeps its compact geometry — but it advertises nothing.
+				? (PIDUX_PRODUCT ? localize('pidux.modelPicker.ariaLabel', "Models") : localize('chat.modelPicker.ariaLabelSetupRequired', "Models, sign in to use Copilot"))
 				: localize('chat.modelPicker.ariaLabel', "Models, {0}", modelLabel);
 		this._domNode.ariaLabel = ariaLabel;
 		this._nameButton.ariaLabel = ariaLabel;
