@@ -18,7 +18,6 @@
  * empty — which is the failure mode this feature has been built around.
  */
 import { $, append } from '../../../../base/browser/dom.js';
-import { IChatWidgetService } from '../../chat/browser/chat.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
@@ -293,7 +292,7 @@ export class MissionControlPane extends PiduxPane {
 		@IHoverService hoverService: IHoverService,
 		@IPiduxService pidux: IPiduxService,
 		@ICommandService private readonly commandService: ICommandService,
-		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
+
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService, pidux);
 	}
@@ -342,17 +341,13 @@ export class MissionControlPane extends PiduxPane {
 					// turn then died as "Language model unavailable" with the daemon never
 					// called, however the pane was configured. Talking to a pidux session
 					// means a conversation this product owns, so start one: newLocalChat.
-					void this.commandService.executeCommand('workbench.action.chat.newLocalChat').then(() =>
-						this.commandService.executeCommand('workbench.action.chat.open')
-						// Focus belongs where the human is about to type, and the widget we are
-						// about to submit through is only "the focused one" once it has been.
-						.then(() => this.commandService.executeCommand('workbench.action.chat.focusInput'))
-					).then(() => {
-						// …and show the conversation so far, submitted the way a keystroke is
-						// (see ChatWidget.submitTextAsUser) so the participant is resolved.
-						const w = this.chatWidgetService.lastFocusedWidget as unknown as { submitTextAsUser?: (text: string) => void } | undefined;
-						w?.submitTextAsUser?.('/history');
-					}, error => onUnexpectedError(error));
+void this.commandService.executeCommand('workbench.action.chat.newLocalChat')
+						.then(() => this.commandService.executeCommand('workbench.action.chat.open'))
+						// Focus belongs where the human is about to type. Nothing is
+						// submitted on their behalf: a click aims the session, and the
+						// first thing they type is the first row of the conversation.
+						.then(() => this.commandService.executeCommand('workbench.action.chat.focusInput'),
+							error => onUnexpectedError(error));
 					this.repaint();
 				};
 				el.addEventListener('click', choose);

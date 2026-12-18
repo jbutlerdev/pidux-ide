@@ -155,10 +155,6 @@
         ],
         "commands": [
           {
-            "name": "history",
-            "description": "Show the conversation so far"
-          },
-          {
             "name": "involved",
             "description": "Switch this session to involved mode: every edit is proposed and you approve it"
           },

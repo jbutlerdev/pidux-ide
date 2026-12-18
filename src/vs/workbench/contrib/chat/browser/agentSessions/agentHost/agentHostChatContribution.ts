@@ -4,6 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { PolicyUnavailableAgentHostContentProvider } from './agentHostPolicyUnavailableSession.js';
+
+/** pidux: gated where the prompt is attached, not where it is read. */
+const PIDUX_PRODUCT_HAS_NO_AGENT_HOST = true;
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
@@ -374,6 +377,16 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		const onDidChangeAvailability = agent.provider === COPILOT_CLI_AGENT_PROVIDER_ID ? undefined : this._onDidChangeVirtualWorkspaceContent;
 
 		// Chat session contribution.
+		// pidux: this product has no agent host — no Copilot account, no Copilot model,
+		// no setup flow. Contributing the agent-host session type anyway is what let a
+		// Chat pane become a harness session: the human types "hi" at the pidux agent
+		// and vscode sends it to a coding agent that answers with tool-call
+		// placeholders ({tool_call read}) through a BYOK path whose model deliberately
+		// yields no tokens. A conversation type that cannot answer is not a variation
+		// to keep, so it is never contributed. Upstream behaviour is untouched behind
+		// the flag; an upstream merge surfaces the decision instead of restoring it.
+		if (!PIDUX_PRODUCT_HAS_NO_AGENT_HOST) {
+
 		store.add(this._chatSessionsService.registerChatSessionContribution({
 			type: sessionType,
 			name: agentId,
@@ -409,6 +422,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 				}
 			},
 		}));
+		}
 
 		const syncProvider = this._activeClientService.getSyncProvider(sessionType);
 		const modelCatalogueStatus = observableFromEvent(this, this._agentHostService.rootState.onDidChange, () =>
