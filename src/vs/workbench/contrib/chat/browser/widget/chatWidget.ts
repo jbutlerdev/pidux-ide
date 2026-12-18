@@ -378,6 +378,10 @@ const SHOW_AGENT_INSTRUCTIONS_ONBOARDING = false;
 
 const PIDUX_PARTICIPANT_AGENT_ID = 'pidux.agent';
 
+// Upstream nags about Copilot customizations (agents, instructions, MCP servers) that
+// this product does not ship; see the customization-migration notice in createInput.
+const PIDUX_PRODUCT_HAS_NO_COPILOT_CUSTOMIZATIONS: boolean = true;
+
 export class ChatWidget extends Disposable implements IChatWidget {
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -3302,7 +3306,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 		// The migration notice and the tip belong to the empty state, which never applies while a request is edited.
 		if (!isInlineEdit) {
-			if (this.viewOptions.customizationMigrationNotice) {
+			// The migration notice exists to nag about Copilot customizations (agents,
+			// instructions, MCP servers) that this product neither ships nor reads; on a
+			// fresh profile it was the first thing the Chat pane had to say.
+			if (!PIDUX_PRODUCT_HAS_NO_COPILOT_CUSTOMIZATIONS && this.viewOptions.customizationMigrationNotice) {
 				const noticeStore = new DisposableStore();
 				this.customizationMigrationNotice.value = noticeStore;
 				const emptyState = observableFromEvent(noticeStore, Event.any(this.onDidChangeEmptyState, this.onDidChangeViewModel), () => this.isEmpty());
@@ -4457,7 +4464,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (this._lockedAgent?.agentHostProviderId) {
 			this.unlockFromCodingAgent();
 		}
+
 		if (this.isTranscriptProgressActive || this.isSubmissionBlockedByManagedSettingsRefresh()) {
+
 			return undefined;
 		}
 		if (!query && this.input.generating) {
@@ -4470,7 +4479,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 		}
 
+
 		while (!this._viewModel && !this._store.isDisposed) {
+
 			await Event.toPromise(this.onDidChangeViewModel, this._store);
 		}
 
@@ -4775,6 +4786,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			if (isUserQuery && !isEditing && !options.preserveInput) {
 				this.viewOptions.validateInput?.(inputValue);
 			}
+
 			result = await this.chatService.sendRequest(this.viewModel.sessionResource, requestInputs.input, {
 				...(draft ? { metadata: draft.requestMetadata } : {}),
 				onDidCreateResponse,

@@ -538,7 +538,12 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		// model groups (per-session provider selection) resolve their display names
 		// from the Copilot extension's pre-existing vendors, so registering them
 		// here would add nothing and risk clobbering those shared vendors on dispose.
-		const vendorDescriptor = { vendor, displayName: agent.displayName, configuration: undefined, managementCommand: undefined, when: undefined };
+
+		// pidux has no coding-agent harness, so it must not put that harness's models in front of
+		// the user. Registering them is what made the Chat input's model chip read "Copilot" on a
+		// fresh profile — offering a model that cannot answer, beside the one entry that does
+		// (the daemon session, served by pidux-hub's own provider).
+		if (!PIDUX_PRODUCT_HAS_NO_AGENT_HOST) {		const vendorDescriptor = { vendor, displayName: agent.displayName, configuration: undefined, managementCommand: undefined, when: undefined };
 		this._languageModelsService.deltaLanguageModelChatProviderDescriptors([vendorDescriptor], []);
 		store.add(toDisposable(() => this._languageModelsService.deltaLanguageModelChatProviderDescriptors([], [vendorDescriptor])));
 		const modelProvider = store.add(new AgentHostLanguageModelProvider(sessionType, vendor, this._languageModelsService, uri => this._agentHostService.resourceUris.fromAgentHost(uri)));
@@ -546,6 +551,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		store.add(toDisposable(() => this._modelProviders.delete(agent.provider)));
 		store.add(this._languageModelsService.registerLanguageModelProvider(vendor, modelProvider));
 		modelProvider.updateModels(agent.models);
+		}
 
 	}
 

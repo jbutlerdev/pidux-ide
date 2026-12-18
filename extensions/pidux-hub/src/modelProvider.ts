@@ -31,6 +31,10 @@ export interface PiduxModelInformation {
 	readonly version: string;
 	readonly maxInputTokens: number;
 	readonly maxOutputTokens: number;
+	// Only honoured when the extension is allowed the chatProvider proposal; without it a
+	// brand-new profile has no model to pick and every turn dies as "Language model
+	// unavailable" before the participant is reached.
+	readonly isDefault: true;
 	readonly tooltip: string;
 	readonly detail: string;
 	// Literal types on purpose: this entry must not claim an ability nothing backs.
@@ -52,6 +56,7 @@ export function piduxModelInformation(): PiduxModelInformation {
 		version: '1',
 		maxInputTokens: 200_000,
 		maxOutputTokens: 32_000,
+		isDefault: true,
 		tooltip: 'Answers come from the selected pidux session, not from a model in this window.',
 		detail: 'The daemon session is the agent. This entry exists so the chat can send it a turn.',
 		// imageInput is true because the session behind this entry takes pictures: the

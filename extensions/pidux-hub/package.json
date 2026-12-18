@@ -172,6 +172,7 @@
     ]
   },
   "enabledApiProposals": [
-    "defaultChatParticipant"
+    "defaultChatParticipant",
+    "chatProvider"
   ]
 }
