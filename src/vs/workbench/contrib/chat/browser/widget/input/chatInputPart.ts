@@ -4463,7 +4463,6 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 						this._modelSelectionDiagnostics.report('no-model-at-toolbar-build', {}, 'info');
 						this.setCurrentLanguageModelToDefault();
 					}
-
 					const itemDelegate: IModelPickerDelegate = this._createModelPickerDelegate();
 					const createPicker = () => this.instantiationService.createInstance(ModelPickerActionItem, action, itemDelegate, getInputPickerOptions(action.id));
 					inputOverflowPickerHandlers.set(action.id, anchor => showOverflowPicker(createPicker, anchor));

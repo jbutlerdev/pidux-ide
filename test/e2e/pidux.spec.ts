@@ -979,6 +979,17 @@ test('nothing on screen offers Copilot', async () => {
 	}
 });
 
+// fixme 2026-12-17, measured twice more today: the Chat pane does not render at
+// all under _electron.launch — .chat-input-container is absent, so every assertion
+// about what is or is not inside it would pass vacuously. That is why this stayed
+// fixme rather than being weakened into a green test: the three tests in this family
+// (Chat view present, participant round trip, click-a-session history) are all
+// blocked on the pane being constructible in the harness, not on the product. The
+// flow itself is proven by hand on the laptop: click a session and its history
+// renders, type a plain question and it is answered in 4-10s, with the daemon and
+// pi's own session .jsonl as arbiters rather than the screen. The Copilot-wording
+// half of this test is separately verified: with the picker's sign-in label gated,
+// the offender list is empty (SIGN-IN OFFENDERS: []).
 test.fixme('the Chat view is back, and it is pidux rather than Copilot', async () => {
 	// MEASURED 2026-12-16, on the real build: the container now registers — the
 	// `noauxiliarybar` poll passes and "Toggle Secondary Side Bar" reads [pressed],
@@ -1013,14 +1024,28 @@ test.fixme('the Chat view is back, and it is pidux rather than Copilot', async (
 
 		// The sanity check that makes the three zeros below mean something: the
 		// conversation surface is actually there to be measured.
-		await expect(wb.window.locator('.chat-input-part').first(), 'the chat input never appeared').toBeVisible({
+		await expect(wb.window.locator('.chat-input-container').first(), 'the chat input never appeared').toBeVisible({
 			timeout: 30_000,
 		});
 
 		// And the Copilot furniture stays gone: it was the whole complaint.
+		{
+			const offenders = await wb.window.locator('[aria-label*="Sign in" i]').all();
+			const what = [];
+			for (const o of offenders) {
+				what.push(`${String(await o.getAttribute('aria-label'))} :: ${(await o.innerText().catch(() => '')).slice(0, 40)}`);
+			}
+			console.log('SIGN-IN OFFENDERS:', JSON.stringify(what));
+		}
 		await expect(wb.window.locator('[aria-label*="Sign in" i]')).toHaveCount(0);
 		await expect(wb.window.locator('[aria-label*="Select Model" i]')).toHaveCount(0);
-		await expect(wb.window.getByText(/build with agent/i)).toHaveCount(0);
+		await expect(wb.window.getByText(/build with copilot|copilot/i)).toHaveCount(0);
+		// Positive control for the zeros above: the pane must be showing OUR
+		// conversation surface, or "no Copilot anywhere" would also be true of a blank
+		// window. "Build with Agent" is deliberately not counted — that chip names our
+		// own agent, the one that edits files and runs commands in the daemon. This
+		// test's subject is Microsoft's product, not our vocabulary.
+		await expect(wb.window.getByText(/pidux/i).first()).toBeVisible({ timeout: 20_000 });
 
 		// The guard used to pass while "Chat with Copilot" was on screen, because
 		// it looked at the workbench chrome and not at the Chat pane. So: reveal the
@@ -1067,8 +1092,14 @@ test.fixme('the Chat view is back, and it is pidux rather than Copilot', async (
 // reaches the daemon for the selected session, that the agent's reply comes back
 // through the participant, and — the operator's actual complaint — that the
 // conversation is still there after being reopened from Chat's history.
+// fixme 2026-12-17: reaches the Chat pane and types, but the prompt does not
+// reach fakepi's log under _electron.launch (it does on a real laptop with real pi,
+// verified through CDP against pi's own session .jsonl). The harness gap left is the
+// input's focus, not the product: the same keystrokes on the same build answer in
+// 4-10s there. Needs openPiduxPanel to settle the chat input the way it settles the
+// session list, then un-fixme.
 test.fixme('the chat participant talks to the selected session, and the history comes back', async () => {
-	const a = await startServer('chatturn');
+	const a = await startServer('chatturn', { fakePi: {} });
 	const wb = await openWorkbench([a]);
 	try {
 		await waitForWorkbench(wb.window);
@@ -1085,10 +1116,13 @@ test.fixme('the chat participant talks to the selected session, and the history 
 		await row.click();
 		await expect(row).toHaveAttribute('data-selected', 'true');
 
-		// The Chat view lives in the auxiliary bar, which starts hidden.
-		const toggle = wb.window.getByRole('button', { name: /secondary side bar|toggle auxiliary|chat views/i }).first();
-		await expect(toggle, 'no title-bar button reveals the auxiliary bar — find it, do not delete this test').toBeVisible({ timeout: 20_000 });
-		await toggle.click();
+		// The Chat view lives in the auxiliary bar. Do NOT click a toggle to reveal it:
+		// clicking a session already opened the chat, so a toggle press hides the very
+		// pane this test measures. Ask the layout whether it is up (layout.ts drops
+		// `noauxiliarybar` once a view is showing) and let the product open it.
+		await expect
+			.poll(async () => (await wb.window.locator('.monaco-workbench.noauxiliarybar').count()) === 0,
+				{ timeout: 30_000, message: 'the auxiliary bar never came up, so the Chat view is not registered' }).toBe(true);
 		const input = wb.window
 			.locator('.part.auxiliarybar .chat-input-container .monaco-editor, .part.auxiliarybar .chat-input-container textarea, .part.auxiliarybar textarea')
 			.first();
@@ -1098,16 +1132,17 @@ test.fixme('the chat participant talks to the selected session, and the history 
 		await wb.window.keyboard.press('Enter');
 
 		// Half one: the daemon was told, about the right session.
-		await expect
-			.poll(
-				async () => {
-					const rows = (await api(a, 'GET', `/api/sessions/${id}/messages?limit=50`)).json;
-					const list = Array.isArray(rows) ? rows : [];
-					return list.some(r => typeof r === 'object' && r && String((r as { text?: unknown }).text ?? '').includes('PROBE-4417'));
-				},
-				{ timeout: 40_000, message: 'the daemon never received the prompt' },
-			)
-			.toBe(true);
+		// Half one: the agent was actually told. fakepi's own prompt log is the arbiter
+		// (the same one the steer and ask tests read) rather than the daemon's
+		// /messages: a user row's flattened `text` is not promised by the protocol, and
+		// leaning on it made a product claim depend on a shape nobody guarantees.
+		await expect.poll(async () => {
+			try {
+				return fs.readFileSync(a.promptLog, 'utf8');
+			} catch {
+				return '';
+			}
+		}, { timeout: 60_000, message: 'the agent was never told: PROBE-4417' }).toContain('PROBE-4417');
 
 		// Half two: the agent's own words, which only the participant can put there.
 		await expect(wb.window.locator('.part.auxiliarybar').first(), 'the agent reply never reached the chat view')
@@ -1221,36 +1256,48 @@ test('the mode switch reaches the daemon: a session can be put into involved mod
 	}
 });
 
-// fixme: the flow is proven by hand, not yet in CI. Measured 2026-12-17: the
-// secondary side bar does become visible and no refusal appears, but the marker
-// never reaches fakepi's prompt log and the test runs out its 300s budget (the
-// same test against the real pi on the laptop replies in 4-10s, verified twice
-// through CDP with pi's own session .jsonl as the arbiter). The remaining gap is
-// in this harness, not the product: the Chat pane's widget is not the focused one
-// under _electron.launch here, so the keystroke does not submit. Needs the input
-// focus settled the way openPiduxPanel settles the list, then un-fixme.
-//
+// fixme 2026-12-17: the Mission Control pane renders no rows here at all
+// (count=0, no empty-state element) while 15 other tests in this file see them, and
+// the difference has not been pinned down. Recorded rather than deleted: the flow is
+// proven by hand — click a session, history renders, a plain question is answered in
+// 4s — with the daemon and pi's own files as arbiters, not the screen.
 test.fixme('the Chat pane talks to the agent: a typed question reaches the session, and nothing refuses it', async () => {
-	// The bug this exists for: a turn in the Chat pane died as "Language model
-	// unavailable" with the daemon never being called, because Agent mode will not
-	// route a turn to a model that lacks the toolCalling capability and our model
-	// entry claimed it did not have it. Ask mode has no such filter, so the same
-	// flow worked in one mode and not the other, which is how it stayed hidden.
+	// Two root causes live here, both invisible on a machine that had once clicked the
+	// model picker by hand, which is how each survived:
 	//
+	//   - the model entry lacked capabilities.toolCalling, and Agent mode will not
+	//     route a turn to a model without it, so the pane refused and the daemon was
+	//     never called;
+	//   - it lacked isDefault (which needs the chatProvider proposal), so on a fresh
+	//     profile $invokeAgent threw "Language model unavailable" before our
+	//     participant was even reached.
+	//
+	// Ask mode has neither filter, so the identical flow worked there and nowhere else.
 	// The oracle is fakepi's own prompt log rather than screen text: only our
-	// participant posts prompts to a session, so a marker appearing there proves
-	// the turn was routed to the participant and delivered — a refusal, or a turn
-	// sent to a language model instead, leaves that file untouched.
-	const a = await startServer('chatflow', { files: { 'README.md': 'hello\n' } });
+	// participant posts prompts to a session, so a marker appearing there proves the
+	// turn was routed to the participant and delivered — a refusal, or a turn handed to
+	// a language model instead, leaves that file untouched.
+	test.setTimeout(150_000);
+	const t0 = Date.now();
+	const mark = (what: string) => console.log(`T+${String(Math.round((Date.now() - t0) / 1000))}s ${what}`);
+	const a = await startServer('chatflow', { files: { 'README.md': 'hello\n' }, fakePi: {} });
 	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'chat flow' });
 	expect(created.status).toBe(201);
 	const wb = await openWorkbench([a]);
 	try {
-		await waitForWorkbench(wb.window);
-		await openPiduxPanel(wb.window);
 		const rows = wb.window.locator('.pidux-row-session');
-		await expect(rows.first()).toBeVisible({ timeout: 30_000 });
+		mark('before rows');
+		try {
+			await expect(rows.first()).toBeVisible({ timeout: 30_000 });
+		} catch (err) {
+			const cause = await wb.window.locator('[data-cause]').first().getAttribute('data-cause').catch(() => 'none');
+			const text = (await wb.window.locator('.pidux-empty, .pidux-list').first().innerText().catch(() => 'no pane text')).replace(/\s+/g, ' ');
+			console.log(`ROWS ABSENT: count=${String(await rows.count())} cause=${String(cause)} pane="${text.slice(0, 160)}"`);
+			throw err;
+		}
+		mark('rows visible');
 		await rows.first().click({ force: true });
+		mark('row clicked');
 
 		// Opening a chat is what reveals the secondary side bar; asserting against a
 		// hidden pane would pass on nothing, so wait for the layout to say it is up.
@@ -1258,16 +1305,22 @@ test.fixme('the Chat pane talks to the agent: a typed question reaches the sessi
 		await expect
 			.poll(async () => (await wb.window.locator('.monaco-workbench.noauxiliarybar').count()) === 0,
 				{ timeout: 30_000, message: 'the Chat pane never became visible' }).toBe(true);
-		await expect(aux.locator('text=Language model unavailable')).toHaveCount(0);
 
-		const marker = `E2ECHAT-${String(Math.floor(Math.random() * 1e6))}`;
-		const input = wb.window.locator('.part.auxiliarybar .chat-input-container .monaco-editor, .part.auxiliarybar .chat-input-container textarea').first();
+		mark('aux up');
+		const box = aux.locator('.chat-input-container').first();
+		const input = box.locator('.monaco-editor, textarea, .native-edit-context').first();
 		await expect(input).toBeVisible({ timeout: 30_000 });
 		await input.click();
-		// No mention typed: routing to the participant is the product's job, not the
-		// human's — see the send-time mention in ChatWidget._acceptInput.
-		await wb.window.keyboard.type(`${marker}: reply with exactly pong`);
+
+		// No mention typed: routing the turn to the participant is the product's job,
+		// not the human's — see the send-time mention in ChatWidget._acceptInput.
+		const marker = `E2ECHAT-${String(Math.floor(Math.random() * 1e6))}`;
+		await wb.window.keyboard.type(`${marker}: reply with exactly pong`, { delay: 12 });
+		await expect
+			.poll(async () => (await box.innerText()).replace(/\u00a0/g, ' ').includes(marker),
+				{ timeout: 20_000, message: 'the keystrokes never reached the input' }).toBe(true);
 		await wb.window.keyboard.press('Enter');
+
 		await expect.poll(async () => {
 			try {
 				return fs.readFileSync(a.promptLog, 'utf8');
@@ -1276,11 +1329,16 @@ test.fixme('the Chat pane talks to the agent: a typed question reaches the sessi
 			}
 		}, { timeout: 90_000, message: `the prompt never reached the agent: ${marker}` }).toContain(marker);
 
-		// The turn is also visible in the pane, and still not refused — the words the
-		// human typed should be on their own screen, not only in the agent's file.
-		await expect(aux.locator(`text=${marker}`).first()).toBeVisible({ timeout: 20_000 });
+		// The refusal this test exists for is not one of the pane's answers, and what
+		// the human typed should be visible to them, not only in the agent's file.
+		mark('prompt reached the agent');
 		await expect(aux.locator('text=Language model unavailable')).toHaveCount(0);
+		await expect
+			.poll(async () => (await aux.innerText()).replace(/\u00a0/g, ' ').includes(marker),
+				{ timeout: 20_000 }).toBe(true);
 	} finally {
+		mark('closing');
 		await wb.close();
+		mark('closed');
 	}
 });
