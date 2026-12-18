@@ -29,6 +29,10 @@ import { ILanguageModelToolsService } from '../../common/tools/languageModelTool
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { isChatExtensionItem } from './aiCustomizationItemSource.js';
 import { readLocalFormatHookEvents } from './localFormatHooks.js';
+/** pidux: no Copilot harness in this build, so the customization-migration hint
+ *  has nothing to talk about. See the note in getGenericMigrationHintMessage. */
+const PIDUX_PRODUCT = true;
+
 
 export class CustomizationMigrationService extends Disposable implements ICustomizationMigrationService {
 	declare readonly _serviceBrand: undefined;
@@ -296,12 +300,23 @@ export class CustomizationMigrationService extends Disposable implements ICustom
 	}
 
 	private getGenericMigrationHintMessage(count: number): string {
+		// pidux: customizations written for a Copilot harness have no subject in a
+		// build whose agent is a daemon session, so "N customizations need an update
+		// to keep working. Review Migrations" describes work this product cannot
+		// complete. Empty string = nothing to render, which is what the callers do
+		// with a hint they have none of.
+		if (PIDUX_PRODUCT) {
+			return '';
+		}
 		return count === 1
 			? localize('customizationMigrationHintCountSingular', "{0} customization needs an update to keep working.", count)
 			: localize('customizationMigrationHintCountPlural', "{0} customizations need an update to keep working.", count);
 	}
 
 	private getMigrationHintMessage(workspaceCount: number, userCount: number): string {
+		if (PIDUX_PRODUCT) { // pidux: see getGenericMigrationHintMessage
+			return '';
+		}
 		if (userCount === 0) {
 			return workspaceCount === 1
 				? localize('customizationMigrationHintWorkspaceCountSingular', "{0} workspace customization needs an update to keep working.", workspaceCount)

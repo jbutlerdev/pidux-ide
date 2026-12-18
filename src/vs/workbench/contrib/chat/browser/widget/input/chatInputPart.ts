@@ -207,6 +207,10 @@ import { bindSandboxPlaceholder } from './editor/chatInputSandboxContribution.js
 import { PlaceholderTextContribution } from '../../../../../../editor/contrib/placeholderText/browser/placeholderTextContribution.js';
 import { SESSIONS_CHAT_CONTENT_HORIZONTAL_PADDING } from '../chatOptions.js';
 import { isIChatSessionFileChange2 } from '../../../../../common/chatSessionFileChange.js';
+/** pidux: no upstream agent host in this build, so its input-toolbar pickers are
+ *  removed at the point of creation. See chatInputPart where it is used. */
+const PIDUX_HIDE_AGENT_HOST_PICKERS = true;
+
 
 const $ = dom.$;
 
@@ -4459,7 +4463,6 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 						this._modelSelectionDiagnostics.report('no-model-at-toolbar-build', {}, 'info');
 						this.setCurrentLanguageModelToDefault();
 					}
-
 					const itemDelegate: IModelPickerDelegate = this._createModelPickerDelegate();
 					const createPicker = () => this.instantiationService.createInstance(ModelPickerActionItem, action, itemDelegate, getInputPickerOptions(action.id));
 					inputOverflowPickerHandlers.set(action.id, anchor => showOverflowPicker(createPicker, anchor));
@@ -4803,6 +4806,16 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 						});
 						return widget;
 					} else if (agentHostPickerProperty && action instanceof MenuItemAction) {
+						// pidux: one agent in this product — the pidux daemon session — so the agent
+						// host's picker controls have nothing to choose between. They are what render
+						// "Chat with Copilot", its permission modes ("Interactive", "Manual
+						// permissions") and its approvals UI inside the Chat input, which reads as a
+						// Copilot product to anyone who opens it. Hidden with the file's own idiom for
+						// "this window does not show that control" rather than CSS, so they leave the
+						// accessibility tree too.
+						if (PIDUX_HIDE_AGENT_HOST_PICKERS) {
+							return new HiddenActionViewItem(action);
+						}
 						if (this.options.isSessionsWindow) {
 							return new HiddenActionViewItem(action);
 						}

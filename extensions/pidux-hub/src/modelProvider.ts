@@ -31,9 +31,16 @@ export interface PiduxModelInformation {
 	readonly version: string;
 	readonly maxInputTokens: number;
 	readonly maxOutputTokens: number;
+	// Only honoured when the extension is allowed the chatProvider proposal; without it a
+	// brand-new profile has no model to pick and every turn dies as "Language model
+	// unavailable" before the participant is reached.
+	readonly isDefault: true;
 	readonly tooltip: string;
 	readonly detail: string;
-	readonly capabilities: { readonly imageInput: false; readonly toolCalling: false };
+	// Literal types on purpose: this entry must not claim an ability nothing backs.
+	// toolCalling is true because the agent behind this entry does call tools — in the
+	// daemon — and Agent mode will not route a turn to a model that lacks the flag.
+	readonly capabilities: { readonly imageInput: true; readonly toolCalling: true };
 }
 
 /**
@@ -49,9 +56,23 @@ export function piduxModelInformation(): PiduxModelInformation {
 		version: '1',
 		maxInputTokens: 200_000,
 		maxOutputTokens: 32_000,
+		isDefault: true,
 		tooltip: 'Answers come from the selected pidux session, not from a model in this window.',
 		detail: 'The daemon session is the agent. This entry exists so the chat can send it a turn.',
-		capabilities: { imageInput: false, toolCalling: false },
+		// imageInput is true because the session behind this entry takes pictures: the
+	// daemon's prompt route accepts an images[] array (validated, size-capped) and
+	// the Android app already sends them. Claiming false here would refuse the
+	// attachment in this window for a capability the agent has.
+	//
+	// toolCalling must be true. Agent mode filters candidate models by this
+		// capability before it will send a turn at all: with false, getDefaultLanguageModel
+		// returns nothing for the pidux extension and every Agent-mode turn dies inside
+		// $invokeAgent as "Language model unavailable" without the daemon ever being
+		// called (Ask mode has no such filter, which is why the identical flow worked
+		// there and nowhere else). It is also the honest value: this entry stands for the
+		// daemon session, and that agent does call tools — it edits files, runs commands
+		// and proposes changes. No text is generated in this window either way.
+		capabilities: { imageInput: true, toolCalling: true },
 	};
 }
 
@@ -77,4 +98,23 @@ export function approximateTokens(text: string | undefined): number {
  */
 export function providerResponseParts(): readonly [] {
 	return [];
+}
+
+/**
+ * The answer to give when the widget asked *this provider* to speak and no
+ * pidux session is aimed.
+ *
+ * Silence here was a genuine defect, found by measurement: a prompt with no
+ * participant mention was accepted, handed to a provider that deliberately
+ * yields no tokens, and rendered an empty assistant bubble about two seconds
+ * later. Nothing reached the daemon and nothing said so — which reads to a human
+ * as "the agent is broken", the very confusion the "@pidux " prefill had been
+ * papering over. An unaimed turn has no agent to serve it, so it must fail
+ * visibly and point at the gesture that works.
+ */
+export function directTurnGuidance(hasAimedSession: boolean): string | undefined {
+	if (hasAimedSession) {
+		return undefined;
+	}
+	return 'pidux does not answer through this model — the daemon session does. Pick a session in the pidux panel, then ask again.';
 }
