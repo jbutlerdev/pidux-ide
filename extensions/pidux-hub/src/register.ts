@@ -29,8 +29,7 @@ import {
   providerResponseParts,
 } from './modelProvider.js';
 import {
-  assistantRowsFromRows, historyLinesFrom, historyWindow, HISTORY_COMMAND, imagesFromRequest,
-  assistantTextFrom,
+  assistantRowsFromRows, assistantRowFrom, historyLinesFrom, historyWindow, HISTORY_COMMAND, imagesFromRequest,
   runChatTurn,
   waitForReply,
   type ChatTarget,
@@ -579,9 +578,9 @@ export function activate(context: vscode.ExtensionContext): void {
                   if (serverId !== t.serverId) {
                     return;
                   }
-                  const text = assistantTextFrom(event, t.sessionId);
-                  if (text) {
-                    emit(text);
+                  const row = assistantRowFrom(event, t.sessionId);
+                  if (row) {
+                    emit(row);
                   }
                 }) ?? (() => undefined),
               readAssistantRows: () => readTranscriptRows(t),

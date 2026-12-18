@@ -154,25 +154,25 @@ test('assistantTextFrom only accepts the agent finishing this session', () => {
 });
 
 interface Waiter {
-  emit: (text: string) => void;
+  emit: (row: TranscriptRow) => void;
   unsubscribed: { value: boolean };
 }
 
-function waiter(texts: string[], opts: { cancelled?: () => boolean; socketText?: string } = {}) {
-  let cb: ((text: string) => void) | undefined;
+function waiter(texts: (string | TranscriptRow)[], opts: { cancelled?: () => boolean; socketText?: string; socketId?: string } = {}) {
+  let cb: ((row: TranscriptRow) => void) | undefined;
   const unsubscribed = { value: false };
   let clock = 0;
   let slept = 0;
   return {
     unsubscribed,
     waiter: {
-      onMessage: (fn: (text: string) => void) => {
+      onMessage: (fn: (row: TranscriptRow) => void) => {
         cb = fn;
         return () => {
           unsubscribed.value = true;
         };
       },
-      readAssistantRows: async () => texts.map((t, i) => ({ id: `t${String(i)}`, text: t })),
+      readAssistantRows: async () => texts.map((t, i) => (typeof t === 'string' ? { id: `t${String(i)}`, text: t } : t)),
       isCancelled: () => opts.cancelled?.() ?? false,
       now: () => clock,
       sleep: async (ms: number) => {
@@ -180,7 +180,7 @@ function waiter(texts: string[], opts: { cancelled?: () => boolean; socketText?:
         slept += 1;
         // The socket's answer arrives on the first tick, as it would in life.
         if (opts.socketText !== undefined && slept === 1) {
-          cb?.(opts.socketText);
+          cb?.({ id: opts.socketId ?? 'socket', text: opts.socketText });
         }
       },
       deadlineMs: 30_000,
@@ -459,4 +459,19 @@ test('a turn carries its pictures to the session, not only its words', async () 
 		[{ type: 'image', data: 'QUJD', mimeType: 'image/png' }]);
 	assert.strictEqual(seen.length, 1, 'the prompt went out exactly once');
 	assert.deepStrictEqual(seen[0].images?.map(i => `${i.type}:${i.mimeType}:${i.data}`), ['image:image/png:QUJD']);
+});
+
+test('waitForReply refuses a frame whose answer the conversation already has', async () => {
+  // The bug this pins, seen on screen: a question the agent answered "hi back" was
+  // rendered with the *previous* turn's "pong", because the socket path accepted any
+  // frame while the transcript path had a baseline rule. A frame already in the
+  // conversation is not an answer to this question.
+  const h = waiter([{ id: 'p1', text: 'pong' }], { socketText: 'pong', socketId: 'p1' });
+  assert.equal(await waitForReply(h.waiter), null, 'a stale frame must not end the wait');
+  assert.equal(h.unsubscribed.value, true, 'and the subscription still has to be cleaned up');
+});
+
+test('waitForReply still takes a frame that is genuinely new', async () => {
+  const h = waiter([{ id: 'p1', text: 'pong' }], { socketText: 'hi back', socketId: 'n1' });
+  assert.equal(await waitForReply(h.waiter), 'hi back');
 });

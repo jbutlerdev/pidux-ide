@@ -164,10 +164,30 @@ export async function runChatTurn(
  * drop a reply because of which one arrived.
  */
 export function assistantTextFrom(event: HubEvent | undefined, sessionId: string): string | null {
+  return assistantRowFrom(event, sessionId)?.text ?? null;
+}
+
+/**
+ * The same, with the identity the frame carries.
+ *
+ * A `message` frame is pi's own jsonl line, so its `id` is the id the daemon later
+ * files the row under — the same identity the transcript uses. Without it the socket
+ * path cannot tell a new answer from an old one, and that is exactly what it got
+ * wrong: the pane showed the *previous* turn's reply ("pong") for a question the
+ * agent had answered differently ("hi back"), because a frame that was already in
+ * the conversation was accepted as the answer.
+ */
+export function assistantRowFrom(event: HubEvent | undefined, sessionId: string): TranscriptRow | null {
   if (!event || event.type !== 'message' || event.session_id !== sessionId) {
     return null;
   }
-  return assistantTextOf(event.data as Record<string, unknown> | undefined) ?? null;
+  const data = event.data as Record<string, unknown> | undefined;
+  const text = assistantTextOf(data);
+  if (text === undefined) {
+    return null;
+  }
+  const id = [data?.id, data?.entry_id, data?.rowid].find(v => v !== undefined && v !== null);
+  return { id: id === undefined ? '' : String(id), text };
 }
 
 /**
@@ -242,7 +262,7 @@ export interface TranscriptRow {
 
 export interface ReplyWaiter {
   /** Receive `message` frames for this session; returns an unsubscribe. */
-  onMessage(emit: (text: string) => void): () => void;
+  onMessage(emit: (row: TranscriptRow) => void): () => void;
   /** Assistant rows the daemon already has, oldest last (its parsed transcript). */
   readAssistantRows(): Promise<TranscriptRow[]>;
   /**
@@ -273,7 +293,16 @@ export async function waitForReply(w: ReplyWaiter): Promise<string | null> {
   const pollMs = w.pollMs ?? TRANSCRIPT_POLL_MS;
   const baseline = new Set((w.baselineRows ?? (await w.readAssistantRows().catch(() => [] as TranscriptRow[]))).map(r => r.id));
   let seen: string | undefined;
-  const off = w.onMessage(text => { seen ??= text; });
+  const off = w.onMessage(row => {
+    // The same freshness rule as the transcript path below, and for the same reason:
+    // the frames and the rows both contain the *previous* turns. A frame whose id the
+    // conversation already has is not an answer to this question — accepting it made
+    // the pane print last turn's reply. Rows with no id at all are still believed, so
+    // an older daemon that omits it keeps working.
+    if (seen === undefined && row.text.trim().length > 0 && (row.id === '' || !baseline.has(row.id))) {
+      seen = row.text;
+    }
+  });
   try {
     const until = w.now() + deadlineMs;
     while (w.now() < until) {
