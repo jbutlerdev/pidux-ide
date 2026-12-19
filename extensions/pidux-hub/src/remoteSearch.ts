@@ -21,7 +21,7 @@ import type { FetchFn } from './types.js';
 import { buildPiduxUri, find as daemonFind, parsePiduxUri, search as daemonSearch, splitUnderRoot } from './remoteFsProvider.js';
 import type { PiduxRoots, ServerLookup } from './vscodeFsProvider.js';
 import {
-  fuzzyFilterPaths, limitHitFor, matchGlobs, matchRangeFor, findParams, searchParams,
+  fuzzyFilterPaths, limitHitFor, matchGlobs, matchRangeFor, previewRangeFor, findParams, searchParams,
 } from './remoteSearchCore.js';
 import type { HitLike } from './remoteSearchCore.js';
 
@@ -123,24 +123,37 @@ export function createTextSearchProvider(deps: SearchDeps): vscode.TextSearchPro
         deps.onError?.(`search for "${query.pattern}" failed`, err);
         return completionMessage(err, `search for "${query.pattern}" failed`);
       }
+      // Everything past the fetch is vscode's own contract: a malformed match
+      // throws inside progress.report, and a Search view that shows a bare
+      // "Cannot read properties of undefined" tells a user nothing and tells us
+      // less. The stack goes where they can see it.
       const requested = Math.max(0, options.maxResults ?? 20000);
       // The daemon has no exclude flag (rg's --glob is include-only in this
       // route), so the user's excludes are applied here, after the answer.
       const kept = result.filter((hit) => !matchGlobs(hit.path, options.excludes ?? []));
       const shown = kept.slice(0, requested);
+      try {
       for (const hit of shown) {
         if (token.isCancellationRequested) {
           break;
         }
         const range = matchRangeFor(hit, query);
+        const source = new vscode.Range(range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn);
+        const inPreview = previewRangeFor(hit, query);
+        const preview = new vscode.Range(inPreview.startLineNumber, inPreview.startColumn,
+          inPreview.endLineNumber, inPreview.endColumn);
         progress.report({
           uri: vscode.Uri.parse(buildPiduxUri(target.serverId, joinUnder(target.root, hit.path))),
-          ranges: new vscode.Range(range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn),
-          preview: {
-            text: hit.text,
-            matches: new vscode.Range(range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn),
-          },
+          ranges: source,
+          preview: { text: hit.text, matches: preview },
         });
+      }
+      }
+      catch (err) {
+        deps.onError?.(`search results for "${query.pattern}" could not be shown`, err);
+        const detail = err instanceof Error ? `${err.message} | ${err.stack?.split('\n').slice(1, 4).join(' << ')}` : String(err);
+        console.error(`pidux search results failed: ${err instanceof Error ? err.stack : err}`);
+        return completionMessage(new Error(detail), `search results for "${query.pattern}" could not be shown`);
       }
       return { limitHit: limitHitFor({ result: shown, limitReached }, requested) || kept.length > shown.length };
     },

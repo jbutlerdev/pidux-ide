@@ -1505,3 +1505,99 @@ test('the Chat pane talks to the agent: a typed question reaches the session, an
 		mark('closed');
 	}
 });
+
+// ─── Search across the daemon ────────────────────────────────────────────────
+//
+// The two features someone writing code here reaches for a hundred times a day,
+// over a tree that is not on this machine. Both are provider registrations, and
+// both fail the same silent way: the workbench looks for local disk behind
+// pidux://, finds none, and reports "no results" — which a user cannot tell apart
+// from an honest empty answer. So the positive case is proven by opening the hit
+// and reading the daemon's bytes, and the negative case runs the same query
+// through the same locator: a locator matching nothing is caught by the first, one
+// matching everything by the second.
+
+test('Find in Files searches the daemon, and the hit opens with the daemon\'s bytes', async () => {
+	const a = await startServer('findfiles', {
+		files: { 'search-me.txt': 'needle-for-e2e\n', 'src/quiet.ts': 'nothing to find here\n' },
+	});
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		// Control+Shift+F is what a user presses: it opens the Search view and puts
+		// the cursor in the find box, so no selector has to be guessed for the input.
+		await wb.window.keyboard.press('Control+Shift+F');
+		try {
+			await wb.window.locator('.search-view').first().waitFor({ state: 'visible', timeout: 20_000 });
+		}
+		catch {
+			// The first window of a cold profile can swallow the chord; a user presses
+			// it again, and so does this.
+			await wb.window.keyboard.press('Control+Shift+F');
+			await wb.window.locator('.search-view').first().waitFor({ state: 'visible', timeout: 60_000 });
+		}
+		// The find field is a textarea with an aria-label, not an <input> — the
+		// <input>s in here are the (collapsed) "files to include" boxes and the
+		// replace field, and clicking one of those types a file filter instead of
+		// a query. The accessible name is what a user is told to look for.
+		await wb.window.getByRole('textbox', { name: /Type Search Term/ }).click({ timeout: 30_000 });
+		await wb.window.keyboard.type('needle-for-e2e');
+		await wb.window.keyboard.press('Enter');
+
+		const rows = wb.window.locator('.search-view .monaco-list-row');
+		const rowText = async () => flat((await rows.allInnerTexts()).join('|'));
+		// flat(): a label wraps at a hyphen, and "search-me.txt" is not one string
+		// on screen.
+		await expect
+			.poll(rowText, { timeout: 60_000, message: 'no row for the file the daemon matched (an exception in the search pipeline looks exactly like this)' })
+			.toContain(flat('search-me.txt'));
+		await rows.first().waitFor({ state: 'visible', timeout: 20_000 });
+
+		// The same words asked of a tree that does not contain them.
+		await wb.window.keyboard.press('Control+a');
+		await wb.window.keyboard.type('absent-token-9b1c');
+		await wb.window.keyboard.press('Enter');
+		await expect
+			.poll(rowText, { timeout: 60_000, message: 'a search with no matches must show no rows' })
+			.toBe('');
+
+		await rows.first().waitFor({ state: 'hidden', timeout: 20_000 });
+		// Back to the hit, and open it: the content is the arbiter that the answer
+		// came from the daemon and not from a lucky local file.
+		await wb.window.keyboard.press('Control+a');
+		await wb.window.keyboard.type('needle-for-e2e');
+		await wb.window.keyboard.press('Enter');
+		await expect
+			.poll(rowText, { timeout: 60_000 }).toContain(flat('search-me.txt'));
+		// Click to select, Enter to open: the gesture that works whether the row is a
+		// file row or a match row, and without aiming at a twistie.
+		await rows.first().click({ timeout: 30_000 });
+		await wb.window.keyboard.press('Enter');
+		await expect(editorText(wb.window)).toContainText('needle-for-e2e', { timeout: 60_000 });
+	} finally {
+		await wb.close();
+	}
+});
+
+test('Quick Open finds a file typed out of order, and opens the daemon\'s copy', async () => {
+	const a = await startServer('quickopen', { files: { 'src/myController.ts': 'export const onlyOnTheDaemon = 1;\n' } });
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await wb.window.keyboard.press('Control+P');
+		await wb.window.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 20_000 });
+		// "myctrl" is not a substring of the path and rg has no fuzzy mode, so this
+		// only resolves if the file search really is ours.
+		await wb.window.keyboard.type('myctrl');
+		const rows = wb.window.locator('.quick-input-widget .monaco-list-row');
+		await expect
+			.poll(async () => flat((await rows.allInnerTexts()).join('|')),
+				{ timeout: 60_000, message: 'Quick Open never listed the remote file' })
+			.toContain(flat('myController.ts'));
+
+		await wb.window.keyboard.press('Enter');
+		await expect(editorText(wb.window)).toContainText('onlyOnTheDaemon', { timeout: 60_000 });
+	} finally {
+		await wb.close();
+	}
+});
