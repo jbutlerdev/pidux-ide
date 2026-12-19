@@ -59,7 +59,8 @@ import { groupByFile } from './presenceOverlay/actorMap.js';
 import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
-import { buildCreateSessionRequest, buildModeToggleRequest, buildPromptRequest, buildServerEntry, appendServerEntry } from './missionControl/requests.js';
+import { buildCreateSessionRequest, buildDialogResponseRequest, buildModeToggleRequest, buildPromptRequest, buildServerEntry, appendServerEntry } from './missionControl/requests.js';
+import type { UiAction } from './missionControl/uiSurface.js';
 import { IPiduxService } from './piduxService.js';
 import type { ExecutionMode, InvolvedStrategy, ProposedChange } from './protocol.js';
 
@@ -375,6 +376,75 @@ void this.commandService.executeCommand('workbench.action.chat.newLocalChat')
 			}
 			if (row.meta) {
 				text(el, 'pidux-meta', row.meta);
+			}
+			if (row.kind === 'dialog') {
+				// The answer goes to the daemon, which writes it into the blocked
+				// child's stdin and broadcasts ui_resolved so every window clears the
+				// row — including this one, whether or not another window got there
+				// first. A refused answer is said out loud: an agent left waiting
+				// with no visible question is the exact failure this row exists to
+				// prevent, so the row that failed to answer must not vanish silently.
+				const hash = row.id.indexOf('#');
+				const sessionIdPart = row.id.slice(serverId.length + 1, hash < 0 ? undefined : hash);
+				const dialogId = row.dialogId ?? '';
+				el.setAttribute('data-dialog-id', dialogId);
+				const send = (action: UiAction) => {
+					void this.pidux.perform(serverId, buildDialogResponseRequest(sessionIdPart, dialogId, action)).then(reply => {
+						if (reply.status < 200 || reply.status >= 300) {
+							onUnexpectedError(new Error(`pidux: the answer to “${row.label}” was refused (${reply.status}) — the agent is still waiting`));
+						}
+					}, err => onUnexpectedError(err));
+				};
+				const acts = append(el, $('div.pidux-actions'));
+				let field: HTMLInputElement | undefined;
+				if (row.wantsText) {
+					field = $('input.pidux-ui-input') as HTMLInputElement;
+					field.type = 'text';
+					field.placeholder = row.context['pidux.dialog.method'] === 'editor' ? 'the file contents to hand back…' : 'type an answer…';
+					field.setAttribute('aria-label', 'Your answer');
+					append(acts, field);
+				}
+				for (const b of row.buttons ?? []) {
+					button(acts, 'pidux-btn-ui', b.label, () => send(b.action));
+				}
+				if (field) {
+					const submit = button(acts, 'pidux-btn-ui', 'Send', () => send({ kind: 'value', value: field.value }));
+					submit.setAttribute('data-role', 'submit');
+					field.addEventListener('keydown', e => {
+						if (e.key === 'Enter') {
+							e.preventDefault();
+							e.stopPropagation();
+							send({ kind: 'value', value: field.value });
+						}
+					});
+				}
+			}
+			if (row.kind === 'component') {
+				// A component tree, flattened: the pane is a list, and a second layout
+				// engine inside it would be a second toolkit to keep in step with the
+				// app. Indentation is enough for a person to read what the agent wanted
+				// to show — which beats the alternative of not being able to read it.
+				for (const line of row.lines ?? []) {
+					const line_ = append(el, $('div.pidux-line'));
+					line_.classList.add(`pidux-line-${line.kind}`);
+					line_.style.paddingLeft = `${line.depth * 12}px`;
+					if (line.tone) {
+						line_.classList.add(`pidux-tone-${line.tone}`);
+					}
+					line_.textContent = line.kind === 'item' ? `${line.done ? '[x]' : '[ ]'} ${line.text}`
+						: line.kind === 'progress' ? `${line.text} ${line.value ?? 0}/${line.max ?? '?'}`
+							: line.text;
+					if (line.kind === 'button' && line.action) {
+						line_.classList.add('pidux-line-clickable');
+						const action = line.action;
+						line_.addEventListener('click', () => {
+							const hash = row.id.indexOf('#');
+							const sessionIdPart = row.id.slice(serverId.length + 1, hash < 0 ? undefined : hash);
+							void this.pidux.perform(serverId, buildDialogResponseRequest(sessionIdPart, row.dialogId ?? row.id, action))
+								.then(undefined, err => onUnexpectedError(err));
+						});
+					}
+				}
 			}
 			if (row.kind === 'session') {
 				const acts = append(el, $('div.pidux-actions'));
@@ -1280,6 +1350,16 @@ registerThemingParticipant((theme, collector) => {
 			? `.pidux-meta, .pidux-desc { color: ${muted}; font-size: 11px; }`
 			: `.pidux-meta, .pidux-desc { font-size: 11px; }`,
 		`.pidux-desc { margin-top: 2px; }`,
+		// A question the agent is blocked on is the loudest thing in the pane, on
+		// purpose: it is the only row where doing nothing means work is stopped.
+		border ? `.pidux-row-dialog { border-left: 3px solid ${border}; }` : `.pidux-row-dialog { border-left: 3px solid currentColor; }`,
+		`.pidux-row-dialog .pidux-label { white-space: normal; }`,
+		muted ? `.pidux-line { color: ${muted}; font-size: 11px; white-space: pre-wrap; }` : `.pidux-line { font-size: 11px; white-space: pre-wrap; }`,
+		`.pidux-line-heading, .pidux-tone-heading { font-weight: 600; }`,
+		`.pidux-line-clickable { cursor: pointer; text-decoration: underline; }`,
+		`.pidux-btn-ui { margin-right: 4px; }`,
+		focus ? `.pidux-ui-input { border: 1px solid ${focus}; }` : `.pidux-ui-input { border: 1px solid currentColor; }`,
+		`.pidux-ui-input { margin-right: 4px; min-width: 120px; }`,
 		// The status word is the reason to glance at a row, so it must not read as
 		// part of the name.
 		`.pidux-row[data-tone="ok"] .pidux-status, .pidux-row[data-tone="warn"] .pidux-status, .pidux-row[data-tone="error"] .pidux-status { opacity: 1; font-weight: 600; }`,

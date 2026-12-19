@@ -37,6 +37,7 @@
 
 import type { ServerLink } from './reducer.js';
 import type { HttpRequest } from '../protocol.js';
+import type { ComponentLine, UiButton } from './uiSurface.js';
 
 /** Minimum surface the contribution needs from the workbench. Everything the
  *  pure fold requires is passed in; nothing here touches `vscode`. */
@@ -53,9 +54,10 @@ export interface IMissionControlHost {
 	save(key: string, value: unknown): void;
 }
 
-/** One row of the strip: a server badge or a session row, already ordered. */
+/** One row of the strip: a server badge, a session row, or something the agent
+ *  asked this window to show. Already ordered, already worded. */
 export interface StripRow {
-	kind: 'server' | 'session';
+	kind: 'server' | 'session' | 'dialog' | 'notify' | 'component';
 	id: string;
 	label: string;
 	tone: 'ok' | 'warn' | 'error' | 'muted';
@@ -68,6 +70,15 @@ export interface StripRow {
 	title?: string;
 	/** context keys the menus read (see the header's IContextKeyService list). */
 	context: Record<string, string | boolean | number>;
+	/** `dialog` rows: the answers the agent will accept. Always ends in a Cancel —
+	 *  an agent waiting forever for a reply must always be defeatable. */
+	buttons?: readonly UiButton[];
+	/** `dialog` rows: pi's ctx.ui input/editor, so a text box is drawn. */
+	wantsText?: boolean;
+	/** `dialog` rows: the correlation token for POST …/ui. */
+	dialogId?: string;
+	/** `component` rows: the flattened tree, indentation already decided. */
+	lines?: readonly ComponentLine[];
 }
 
 /**
