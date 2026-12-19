@@ -492,6 +492,17 @@ test.afterEach(async () => {
 	while (servers.length) {
 		await servers.pop()?.close().catch(() => undefined);
 	}
+	// The above is the polite case. A window whose close() never returned leaves an
+	// Electron, its daemon and its fakepi child behind, and by the end of the file
+	// the box is no longer measuring the product, it is measuring its own swap —
+	// which is how the last test in the file became the one that times out.
+	// Everything this spec spawns carries the scratch root in its command line
+	// (--user-data-dir, PIDUX_DB, the fakepi path), so the pattern cannot reach a
+	// real editor. That scoping is the reason this is allowed to exist at all;
+	// `pkill -f code-oss` from a harness would be the same line written badly.
+	try {
+		execFileSync('pkill', ['-f', e2eBase], { stdio: 'ignore' });
+	} catch { /* nothing matched, which is the normal case */ }
 });
 
 test.afterAll(async () => {
