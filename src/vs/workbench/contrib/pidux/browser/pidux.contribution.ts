@@ -21,6 +21,8 @@ import { $, append } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { ITerminalService } from '../../terminal/browser/terminal.js';
+import { terminalNeedsLocalWarning } from './terminalHonesty.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
@@ -1088,7 +1090,46 @@ class PiduxStartup implements IWorkbenchContribution {
 	}
 }
 
+
+/**
+ * Tell a person their terminal is local, once per window.
+ *
+ * There is no transport to the daemon's shell yet, so a terminal opened in a
+ * `pidux://` window is a shell on this computer sitting next to files that are not.
+ * The failure this prevents is the expensive kind: `git status` reads clean in the
+ * window where the agent just said it changed three files, and the person concludes
+ * the agent lied. It is not disabled — a local shell is still useful for scp, for
+ * `piduxd`, for reading logs — it just does not get to impersonate the remote one.
+ */
+class HonestTerminalContribution extends Disposable implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.pidux.honestTerminal';
+
+	constructor(
+		@ITerminalService terminalService: ITerminalService,
+		@IWorkspaceContextService workspace: IWorkspaceContextService,
+		@INotificationService notifications: INotificationService,
+	) {
+		super();
+		let warned = false;
+		this._register(terminalService.onDidCreateInstance(() => {
+			if (warned) {
+				return; // once per window; a per-tab nag teaches people to dismiss it
+			}
+			const schemes = workspace.getWorkspace().folders.map(f => f.uri.scheme);
+			if (!terminalNeedsLocalWarning(schemes)) {
+				return;
+			}
+			warned = true;
+			notifications.notify({
+				severity: Severity.Info,
+				message: localize('piduxTerminalIsLocal', "This terminal runs on this computer, not on the pidux daemon. Nothing you run here touches the daemon's files."),
+			});
+		}));
+	}
+}
+
 registerWorkbenchContribution2(PiduxStartup.ID, PiduxStartup, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(HonestTerminalContribution.ID, HonestTerminalContribution, WorkbenchPhase.AfterRestored);
 
 /**
  * Keep the AI chrome out of a fork that deleted the AI.

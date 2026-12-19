@@ -71,3 +71,7 @@ watch, LSP, presence and involved-mode wire formats, and the daemon's Go
 tests (including a two-daemon integration harness) assert the same shapes
 these modules emit. Change a wire format there first; both sides move in one
 protocol change.
+
+For what a beta tester is handed, and the list of what they will miss,
+see [BETA.md](BETA.md) — it is written to be read by someone who did not
+build this.

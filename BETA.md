@@ -1,0 +1,90 @@
+# pidux-ide — beta notes
+
+pidux-ide is a Code-OSS fork that edits a **remote** checkout: the files, the language
+servers and the agent all live on another machine, behind a small daemon called `piduxd`.
+Your window is thin; the work happens there.
+
+This is a beta. It is usable for real work, and it has sharp edges, listed at the bottom
+rather than hidden.
+
+## You need two things
+
+1. **A daemon.** Someone runs `piduxd` on the machine that holds the code:
+
+   ```sh
+   PIDUX_TOKEN="$(openssl rand -hex 16)" piduxd
+   # listens on 0.0.0.0:8790 by default (PIDUX_ADDR to change it); it serves the
+   # directories listed in ~/.config/pidux/config.json → { "fs_roots": ["/home/you/src/myrepo"] }
+   ```
+
+   Keep the token. It is the only thing between a stranger and your repositories, so
+   treat it like a password and prefer `https://` (behind a reverse proxy or Cloudflare
+   Access) over exposing the port.
+
+2. **This app.** There is no installer yet — a beta tester builds it from the fork:
+
+   ```sh
+   git clone https://github.com/jbutlerdev/pidux-ide && cd pidux-ide
+   node --version                     # needs Node 22+
+   pnpm install --frozen-lockfile
+   npm run electron                   # downloads the matching Electron
+   npm run gulp compile-client
+   npm run gulp compile-extension:pidux-hub
+   ./scripts/code.sh
+   ```
+
+   The first window is an ordinary Code-OSS. The pidux parts appear once a daemon is
+   connected.
+
+## Connect a daemon
+
+`F1` → **pidux: Add a daemon…**, then the address (`https://build.local:8891`) and the
+token. That writes `pidux.servers` for you. If it says *not connected yet*, the address
+or the token is wrong — those are the only two things it can be — and the **Output → pidux**
+channel says which.
+
+You can have several daemons; each folder in a pidux window names the one it comes from.
+
+## The daily loop
+
+| Want | Do |
+|---|---|
+| See what is running | the **pidux** activity bar entry: one row per session, with its model, message count and how long since it spoke |
+| Start work | the `+` in the panel header, or `F1` → **pidux: New session** (it asks which repository, never invents a path) |
+| Talk to the agent | the **Chat** pane. Type a sentence; the pidux agent answers from that session. `/involved` and `/auto` switch how much it may change without asking |
+| Aim a new conversation at a session | click its row. The row click does not send anything |
+| Review what it changed | the **Changes** pane: Accept, Reject, Request changes, Ask about it, and **View** for the real diff in the editor |
+| Find code | `Ctrl+Shift+F` and `Ctrl+P` search the **daemon's** tree, not your disk |
+| Open a file | the Explorer, or `Ctrl+P` — the same remote files, edited in place with conflict detection (a file changed on the server while you were typing refuses to save until you reload) |
+
+Saving is safe by construction: every write carries the hash of the bytes you loaded, and
+`piduxd` rejects it if the file moved underneath you.
+
+## What is not there yet
+
+- **Terminals are local.** `Ctrl+`` opens a shell on *your* computer. The app says so once
+  per window, because a clean `git status` in a window where the agent just said it changed
+  three files is a bad afternoon. There is no shell transport to the daemon yet.
+- **No installer, no auto-update** for the IDE itself. Build from source as above.
+- **Extensions of yours run locally.** Language servers for pidux files are started by the
+  daemon; your other extensions run where you are.
+- **No backlog on reconnect.** Close the laptop for ten minutes and you miss what happened;
+  the panels re-hydrate from the daemon's own records, but a disconnected window does not
+  replay the frames it missed.
+- **Components, cron and `/goal` state** are stored but not drawn in the desktop panels. A
+  pi extension that asks a question through `session_ui` will be heard by the Android app and
+  silently ignored here.
+- **Cloudflare Access** protects the HTTP API; the live-update websocket needs the Access
+  cookie, so behind Access the panels can be stale.
+
+## When something breaks
+
+Say all of these, and there is enough to fix it:
+
+- the **session's name** as the panel shows it (and its id if you can get one), and what you expected instead;
+- the **Output → pidux** channel and the developer console (`Help → Toggle Developer Tools`);
+- the `piduxd` log lines around the moment — every request is logged with its path;
+- whether the daemon was reachable: `curl -H "authorization: Bearer <token>" <url>/api/sessions`.
+
+For a lost or corrupted file, keep the daemon's database (`~/.local/share/pidux/pidux.db`)
+— every write it made is recorded there.
