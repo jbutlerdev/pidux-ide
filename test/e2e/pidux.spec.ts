@@ -1170,6 +1170,10 @@ test('the Chat view is back, and it is pidux rather than Copilot', async () => {
 		// window. "Build with Agent" is deliberately not counted — that chip names our
 		// own agent, the one that edits files and runs commands in the daemon. This
 		// test's subject is Microsoft's product, not our vocabulary.
+		// Reveal it first: the auxiliary bar can come back closed on a restored
+		// layout, and then every element inside it exists while being hidden — which
+		// reads as "our surface is not showing" and is nothing of the sort.
+		await revealChatPane(wb.window);
 		await expect(wb.window.getByText(/pidux/i).first()).toBeVisible({ timeout: 20_000 });
 
 		// The guard used to pass while "Chat with Copilot" was on screen, because
