@@ -116,9 +116,13 @@ jobs:
       - name: install Electron's runtime libraries
         run: |
           sudo apt-get update
+          # ripgrep is not decoration: the daemon shells out to `rg` for /api/fs/search
+          # and /api/fs/find, so without it Find in Files and Quick Open return nothing
+          # and the workbench reports a clean "no results" — the two search e2e tests
+          # below fail exactly as loudly as a missing binary should.
           sudo apt-get install -y --no-install-recommends \
             xvfb libnss3 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
-            libxkbcommon-x11-0 libgbm1 libasound2t64 libgtk-3-0 libpango-1.0-0
+            libxkbcommon-x11-0 libgbm1 libasound2t64 libgtk-3-0 libpango-1.0-0 ripgrep
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm -C build install --frozen-lockfile --ignore-scripts
       # `npm run electron`, not `npm run gulp electron` — the Electron download

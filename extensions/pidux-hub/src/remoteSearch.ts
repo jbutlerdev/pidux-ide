@@ -22,8 +22,8 @@ import { buildPiduxUri, find as daemonFind, parsePiduxUri, search as daemonSearc
 import type { PiduxRoots, ServerLookup } from './vscodeFsProvider.js';
 import {
   fuzzyFilterPaths, limitHitFor, matchGlobs, matchRangeFor, previewRangeFor, findParams, searchParams,
+  type HitLike,
 } from './remoteSearchCore.js';
-import type { HitLike } from './remoteSearchCore.js';
 
 export interface SearchDeps {
   lookup: ServerLookup;
