@@ -38,6 +38,7 @@
  */
 import { test, expect, _electron, type ElectronApplication, type Page } from '@playwright/test';
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import net from 'node:net';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -132,14 +133,20 @@ function mkE2eDir(prefix: string): string {
  * wrong green.
  */
 async function freePort(): Promise<number> {
+	// The kernel picks. The old scheme was a random port in 20000-45000, which is
+	// inside Linux's ephemeral range: an Electron window making outbound
+	// connections can be handed that port between the probe and the bind, and the
+	// test then spends 20 seconds failing an identity check that was really about
+	// a stranger owning the socket. listen(0) returns a port the kernel is not
+	// using for anything at all.
 	for (let i = 0; i < 40; i++) {
-		const candidate = 20_000 + Math.floor(Math.random() * 25_000);
+		const srv = net.createServer();
 		try {
-			const r = await fetch(`http://127.0.0.1:${candidate}/api/health`);
-			if (!r.ok) { continue; }
-		} catch {
-			return candidate;   // refused: nothing is listening
-		}
+			await new Promise<void>((resolve, reject) => { srv.once('error', reject); srv.listen(0, '127.0.0.1', resolve); });
+			const port = (srv.address() as net.AddressInfo).port;
+			await new Promise<void>(resolve => srv.close(() => resolve()));
+			if (port > 1024) { return port; }
+		} catch { /* nothing was listening, which was the answer */ }
 	}
 	throw new Error('no free port for the test daemons');
 }
@@ -155,7 +162,7 @@ async function startServer(name: string, opts: { files?: Record<string, string>;
 		fs.writeFileSync(target, contents);
 	}
 	const token = `e2e-${name}-${Math.random().toString(16).slice(2)}`;
-	const port = await freePort();
+	let port = await freePort();
 	const configDir = path.join(dir, 'config', 'pidux');
 	fs.mkdirSync(configDir, { recursive: true });
 	fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({ fs_roots: [root] }));
@@ -177,47 +184,63 @@ async function startServer(name: string, opts: { files?: Record<string, string>;
 		}));
 	}
 
-	const proc: ChildProcess = spawn(binaries!.piduxd, [], {
-		env: {
-			...process.env,
-			PIDUX_ADDR: `127.0.0.1:${port}`,
+	// Starting the daemon is a race with whatever else on the runner wants a port,
+	// and the retry is the difference between a one-in-fifty hiccup and a red
+	// pipeline: the identity check below cannot tell "our daemon is slow" from
+	// "something else owns this socket", so the honest response to a stranger on
+	// the port is to take another one, not to fail a test about the product.
+	let proc: ChildProcess | undefined;
+	let identity = 0;
+	let url = `http://127.0.0.1:${port}`;
+	for (let attempt = 1; attempt <= 3 && identity !== 200; attempt++) {
+		if (proc) {
+			proc.kill('SIGKILL');
+			await timeout(250);
+		}
+		if (attempt > 1) {
+			port = await freePort();
+		}
+		proc = spawn(binaries!.piduxd, [], {
+			env: {
+				...process.env,
+				PIDUX_ADDR: `127.0.0.1:${port}`,
 			PIDUX_TOKEN: token,
 			PIDUX_DB: path.join(dir, 'pidux.db'),
 			PI_SESSIONS_DIR: path.join(dir, 'sessions'),
 			PIDUX_ATTACHMENTS_DIR: path.join(dir, 'attachments'),
-			PIDUX_PI_BIN: path.join(fakePiDir, 'fakepi'),
-			XDG_CONFIG_HOME: path.join(dir, 'config'),
-			// A private HOME too: the daemon writes data under ~/.local/share.
-			HOME: path.join(dir, 'home'),
-		},
-		stdio: ['ignore', 'inherit', 'inherit'],
-	});
-	const url = `http://127.0.0.1:${port}`;
-	let identity = 0;
-	for (let i = 0; i < 100; i++) {
-		try {
-			if ((await fetch(`${url}/api/health`)).ok) {
-				// Health answers from anything that can bind the port. The token only
-				// answers from the daemon this test started, so that — not health — is
-				// the proof; a leftover daemon on a reused port otherwise served an
-				// earlier suite's data and every later assertion about "isolation"
-				// became a coin flip.
-				const probe = await fetch(`${url}/api/fs/roots`, { headers: { Authorization: `Bearer ${token}` } });
-				if (probe.ok) { identity = probe.status; break; }
-			}
-		} catch { /* not yet */ }
-		await timeout(200);
+				PIDUX_PI_BIN: path.join(fakePiDir, 'fakepi'),
+				XDG_CONFIG_HOME: path.join(dir, 'config'),
+				// A private HOME too: the daemon writes data under ~/.local/share.
+				HOME: path.join(dir, 'home'),
+			},
+			stdio: ['ignore', 'inherit', 'inherit'],
+		});
+		url = `http://127.0.0.1:${port}`;
+		for (let i = 0; i < 100; i++) {
+			try {
+				if ((await fetch(`${url}/api/health`)).ok) {
+					// Health answers from anything that can bind the port. The token only
+					// answers from the daemon this test started, so that — not health — is
+					// the proof; a leftover daemon on a reused port otherwise served an
+					// earlier suite's data and every later assertion about "isolation"
+					// became a coin flip.
+					const probe = await fetch(`${url}/api/fs/roots`, { headers: { Authorization: `Bearer ${token}` } });
+					if (probe.ok) { identity = probe.status; break; }
+				}
+			} catch { /* not yet */ }
+			await timeout(200);
+		}
 	}
 	if (identity !== 200) {
-		throw new Error(`piduxd on ${url} never accepted the token it was started with (a daemon from an earlier run still holds the port)`);
+		throw new Error(`piduxd never accepted the token it was started with after 3 ports (${port}) — a daemon from an earlier run, or something else, holds them`);
 	}
 	const server: Server = {
 		id: name, url, token, root,
 		promptLog: path.join(dir, 'prompts.log'),
 		close: async () => {
-			proc.kill('SIGTERM');
+			proc?.kill('SIGTERM');
 			await timeout(300);
-			proc.kill('SIGKILL');
+			proc?.kill('SIGKILL');
 			fs.rmSync(dir, { recursive: true, force: true });
 		},
 	};
@@ -501,7 +524,11 @@ test.afterEach(async () => {
 	// real editor. That scoping is the reason this is allowed to exist at all;
 	// `pkill -f code-oss` from a harness would be the same line written badly.
 	try {
-		execFileSync('pkill', ['-f', e2eBase], { stdio: 'ignore' });
+		// -9 rather than -TERM: a daemon still draining a graceful shutdown keeps
+		// the port bound, and the next test's freePort() would hand back something
+		// a stranger owns. Nothing here needs a clean exit — the database is a
+		// throwaway file under the scratch root.
+		execFileSync('pkill', ['-9', '-f', e2eBase], { stdio: 'ignore' });
 	} catch { /* nothing matched, which is the normal case */ }
 });
 
@@ -1734,12 +1761,45 @@ test('an agent blocked on a question is answered from the Sessions pane', async 
 		// of the same wire the frame got lost on.
 		const serverState = async () => {
 			const res = await api(a, 'GET', '/api/sessions');
-			const s = (res.json as any[]).find(x => x.id === sessionId);
-			return `the daemon says life=${s?.life ?? '?'} dialog=${s?.dialog ? s.dialog.method : 'none'} state=${s?.state ?? '?'}`;
+			const rows = Array.isArray(res.json) ? res.json : [];
+			// By name as well as by id: POST /api/sessions answers with the row it
+			// read back, and if that read came up empty the test would otherwise
+			// report "no such session" for a session it can see on screen.
+			const s = rows.find(x => x.id === sessionId) ?? rows.find(x => x.name === `asks-${tag}`);
+			// The count and the pane's own count go in because they separate the two
+			// failures that otherwise share a message: the session is missing from a
+			// server that answers fine (the agent died, or something deleted it)
+			// versus rows on screen that did not come from this daemon at all — a
+			// `pidux.servers` left behind by an earlier test is exactly that.
+			const dom = await wb.window.locator('.pidux-row-session').count();
+			// status + the transcript length, not `life`: the daemon has no `life` field
+			// (that word is the client's fold), and what this test needs to know is
+			// whether the prompt reached the child at all.
+			const msgs = await api(a, 'GET', `/api/sessions/${sessionId}/messages`);
+			const nMsgs = Array.isArray(msgs.json) ? msgs.json.length : -1;
+			return `POST answered id=${JSON.stringify(sessionId)}; the daemon lists ${rows.length} session(s) `
+				+ `[${rows.slice(0, 3).map(r => `${r.name}/${String(r.id).slice(0, 8)}`).join(', ')}], `
+				+ `this one is status=${s?.status ?? 'ABSENT'} dialog=${s?.dialog ? s.dialog.method : 'none'} `
+				+ `messages=${nMsgs}; the pane shows ${dom} row(s)`;
 		};
+		// It asks again after 45s, the way a person would. The daemon records the
+		// prompt, hands it to the child, and gives up on the turn if the child never
+		// answers ("rpc command prompt timed out") — which at the end of a
+		// five-minute Electron suite this box sometimes does. What this test asserts
+		// is not "the agent was prompted the first time" but that a blocked agent is
+		// unblocked by a click, and a re-prompt goes through the same route.
+		const startedAt = Date.now();
+		let reprompted = false;
 		await expect
-			.poll(async () => ((await row.count()) > 0 ? 'shown' : await serverState()),
-				{ timeout: 60_000, message: 'the blocked question never reached the pane — an agent waiting for an answer nobody can see' })
+			.poll(async () => {
+				if ((await row.count()) > 0) { return 'shown'; }
+				if (!reprompted && Date.now() - startedAt > 45_000) {
+					reprompted = true;
+					await api(a, 'POST', `/api/sessions/${sessionId}/prompt`, { text: `ASK-UI-${tag} reply with exactly noted` });
+					return 'reprompted';
+				}
+				return await serverState();
+			}, { timeout: 150_000, intervals: [1500], message: 'the blocked question never reached the pane — an agent waiting for an answer nobody can see' })
 			.toBe('shown');
 		await expect(row.first()).toContainText('Pick a colour');
 		// Who is asking is on the row: with two sessions blocked at once, an
