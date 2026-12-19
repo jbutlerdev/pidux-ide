@@ -11,6 +11,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
 	buildAbortRequest,
+	schemeForBareAddress,
 	buildCommandPalette,
 	buildCommandRequest,
 	buildCreateSessionRequest,
@@ -359,4 +360,42 @@ it('a missing or corrupt pidux.servers still yields a usable list', () => {
 		assert.ok(Array.isArray(next) && next.length === 1, `raw ${JSON.stringify(raw)} must become a one-entry list`);
 		assert.equal(parseServers(next).length, 1);
 	}
+});
+
+// The palette takes a bare `host:port` and has to pick a scheme. The daemon's
+// default is plain HTTP, so the tester on the machine that runs piduxd types
+// 127.0.0.1:8791 — and a fixed https there produces a pane that says "could not
+// list sessions" while the real fault is a handshake nobody asked for.
+describe('schemeForBareAddress', () => {
+	it('sends loopback and private ranges to http, and everything else to https', () => {
+		const cases: Array<[string, 'http' | 'https']> = [
+			['127.0.0.1:8790', 'http'],
+			['localhost:8790', 'http'],
+			['[::1]:8790', 'http'],
+			['10.10.199.177:8891', 'http'],
+			['192.168.1.5:8790', 'http'],
+			['172.16.0.9:8790', 'http'],
+			['build.local:8891', 'http'],
+			['daemon.internal:8891', 'https'],
+			['pidux.example.com', 'https'],
+			['daemon.example.com:8790', 'https'],
+		];
+		for (const [address, want] of cases) {
+			assert.equal(schemeForBareAddress(address), want, `bare ${address}`);
+		}
+	});
+
+	it('leaves an address the human typed alone', () => {
+		// The scheme the person wrote is the scheme they meant, even when it
+		// contradicts what the host would have been guessed into.
+		const draft = buildServerEntry([], 'https://127.0.0.1:8891', 't');
+		assert.ok(draft.ok);
+		assert.equal(draft.server.baseUrl, 'https://127.0.0.1:8891');
+	});
+
+	it('guesses http for loopback through buildServerEntry, not just the helper', () => {
+		const draft = buildServerEntry([], '127.0.0.1:8891', 't');
+		assert.ok(draft.ok);
+		assert.equal(draft.server.baseUrl, 'http://127.0.0.1:8891');
+	});
 });

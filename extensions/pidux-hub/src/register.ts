@@ -397,7 +397,19 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       // `link` travels with the rows so the link state is level-triggered: the
       // window asks, so it cannot miss the one push that said "connected".
-      return { sessions, changes, status: reply.status, link: bridgeLink(serverId) };
+      //
+      // And so does the reason a hydrate failed. Dropping the body here meant the
+      // pane could only ever say "status no response" for a TLS handshake against a
+      // plain-HTTP daemon, a rotated token and an unknown server alike — three
+      // different faults wearing one message, none of them actionable.
+      const failed = reply.status < 200 || reply.status >= 300;
+      return {
+        sessions,
+        changes,
+        status: reply.status,
+        body: failed ? (reply.body ?? { error: 'the daemon did not answer' }) : undefined,
+        link: bridgeLink(serverId),
+      };
     }),
   );
 
