@@ -264,7 +264,7 @@ describe('fs REST helpers', () => {
     const fetch = mockFetch({
       '/api/fs/find': { status: 200, body: { paths: ['a.ts', 'b.ts'] } },
     });
-    const paths = await find(fetch as unknown as FetchFn, 'http://x', 'tok', '/root', '*.ts');
+    const paths = await find(fetch as unknown as FetchFn, 'http://x', 'tok', { root: '/root', query: '*.ts', max: '2000' });
     assert.deepEqual(paths, ['a.ts', 'b.ts']);
   });
 
@@ -276,7 +276,7 @@ describe('fs REST helpers', () => {
         body: { result: [{ path: 'a.ts', line: 1, column: 0, text: 'foo' }], limitReached: false },
       },
     });
-    const res = await search(fetch as unknown as FetchFn, 'http://x', 'tok', '/root', 'foo');
+    const res = await search(fetch as unknown as FetchFn, 'http://x', 'tok', { root: '/root', query: 'foo', regex: 'false', max: '25' });
     assert.equal(res.result.length, 1);
     assert.equal(res.result[0].path, 'a.ts');
   });

@@ -116,9 +116,13 @@ jobs:
       - name: install Electron's runtime libraries
         run: |
           sudo apt-get update
+          # ripgrep is not decoration: the daemon shells out to `rg` for /api/fs/search
+          # and /api/fs/find, so without it Find in Files and Quick Open return nothing
+          # and the workbench reports a clean "no results" — the two search e2e tests
+          # below fail exactly as loudly as a missing binary should.
           sudo apt-get install -y --no-install-recommends \
             xvfb libnss3 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
-            libxkbcommon-x11-0 libgbm1 libasound2t64 libgtk-3-0 libpango-1.0-0
+            libxkbcommon-x11-0 libgbm1 libasound2t64 libgtk-3-0 libpango-1.0-0 ripgrep
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm -C build install --frozen-lockfile --ignore-scripts
       # `npm run electron`, not `npm run gulp electron` — the Electron download
@@ -136,6 +140,29 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/.pidux-bin/fakepi"
           go build -o "$GITHUB_WORKSPACE/.pidux-bin/piduxd" ./cmd/piduxd
           go build -o "$GITHUB_WORKSPACE/.pidux-bin/fakepi/fakepi" ./internal/integration/testdata/fakepi
+      # The extension-host smoke, which had been running in no pipeline at all — and it is
+      # the harness that found the bugs every mock allowed (a provider that returned [] for a
+      # missing file, a rename that silently overwrote, a scheme with no activation event).
+      # It starts nothing itself, so the daemon it judges gets started here with its own
+      # config dir: fs_roots has no environment variable, by design (an admin opts in).
+      - name: extension-host smoke (real workbench + real daemon)
+        env:
+          PIDUX_SMOKE_FIM_PORT: 8896
+        run: |
+          mkdir -p "$HOME/pidux-smoke-ci/config/pidux" "$HOME/pidux-test/repo/src" "$HOME/pidux-test/data"
+          printf '{"fs_roots":["%s/pidux-test/repo"]}' "$HOME" > "$HOME/pidux-smoke-ci/config/pidux/config.json"
+          # PIDUX_PI_BIN is not decoration: the presence check needs a session row to publish
+          # into, and creating one launches a child. A runner has no pi, and without a child
+          # command the daemon answers 500 — the check then fails for a reason the workbench
+          # has nothing to do with. The job already builds the lab's fake agent for the e2e.
+          XDG_CONFIG_HOME="$HOME/pidux-smoke-ci/config" PIDUX_ADDR=127.0.0.1:8899 PIDUX_TOKEN=testtoken123 \
+          PIDUX_DB="$HOME/pidux-test/data/pidux.db" \
+          PIDUX_PI_BIN="$GITHUB_WORKSPACE/.pidux-bin/fakepi/fakepi" \
+            "$GITHUB_WORKSPACE/.pidux-bin/piduxd" > "$HOME/pidux-test/daemon.log" 2>&1 &
+          for _ in $(seq 1 40); do curl -sf http://127.0.0.1:8899/api/health >/dev/null && break; sleep 1; done
+          xvfb-run -a bash test/pidux/smoke.sh
+          echo "--- smoke daemon log (tail)"; tail -20 "$HOME/pidux-test/daemon.log" || true
+
       - name: playwright e2e
         env:
           PIDUXD_BIN: ${{ github.workspace }}/.pidux-bin/piduxd

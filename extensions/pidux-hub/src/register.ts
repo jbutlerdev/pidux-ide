@@ -20,6 +20,7 @@ import { HubManager, type Server } from './hubManager.js';
 import { registerProposalDiff } from './proposalDiff.js';
 import { bridgeRequestError, querySuffix } from './types.js';
 import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from './vscodeFsProvider.js';
+import { registerPiduxSearch } from './remoteSearch.js';
 import { PiduxLanguageFeatures, type LspServerSpec } from './vscodeLsp.js';
 import { PiduxInlineCompletionProvider, type FimSettings } from './vscodeFim.js';
 import {
@@ -29,8 +30,7 @@ import {
   providerResponseParts,
 } from './modelProvider.js';
 import {
-  assistantRowsFromRows,
-  assistantTextFrom,
+  assistantRowsFromRows, assistantRowFrom, historyLinesFrom, historyWindow, HISTORY_COMMAND, imagesFromRequest,
   runChatTurn,
   waitForReply,
   type ChatTarget,
@@ -135,6 +135,17 @@ export function activate(context: vscode.ExtensionContext): void {
       isCaseSensitive: true,
     }),
   );
+
+  // Find in Files and Quick Open over the daemon's tree. Left unregistered, the
+  // Search view answers "no results" for files that are plainly in the tree, and
+  // "no results" is indistinguishable from the truth — which is why the provider
+  // reports an unreachable daemon as a warning instead of an empty list.
+  context.subscriptions.push(...registerPiduxSearch({
+    lookup,
+    roots,
+    fetch: fetchImpl,
+    onError: (what, err) => log(`search: ${what}`, err),
+  }));
 
   // Built by a factory because pidux.lsp.servers is read live (see reload).
   const makeLanguageFeatures = () => new PiduxLanguageFeatures(
@@ -462,9 +473,15 @@ export function activate(context: vscode.ExtensionContext): void {
     provideLanguageModelChatResponse: async () => {
       // No tokens, on purpose — see ./modelProvider.ts: the daemon session is the
       // only thing in this product that answers. Must still be a Thenable<void>.
+      //
+      // An earlier version threw when no pidux session was aimed, intending to
+      // replace a silent blank with a message. Measured, it did the opposite: the
+      // workbench stopped trusting the provider and every turn — including aimed
+      // ones — came back "Language model unavailable". A provider that refuses is
+      // worse than one that yields nothing, because it takes the whole product
+      // down with it. Keep this method total; guide the user from the participant.
       providerResponseParts();
-    },
-    provideTokenCount: (_model, text) =>
+    },    provideTokenCount: (_model, text) =>
       Promise.resolve(approximateTokens(typeof text === 'string' ? text : JSON.stringify(text))),
   };
   context.subscriptions.push(vscode.lm.registerLanguageModelChatProvider(PIDUX_VENDOR, modelProvider));
@@ -509,14 +526,48 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const chatParticipant = chatApi?.createChatParticipant('pidux.agent', async (request, _context, stream, token) => {
+      if (request.command === HISTORY_COMMAND) {
+        // pidux: "show me the conversation so far". The daemon holds the only
+        // record of it — vscode chat sessions carry no pidux session id, and this
+        // build declares the proposed chatSessionsProvider API without ever wiring
+        // registerChatSessionProvider into the extension host, so an extension
+        // cannot hand the Chat view a session of its own. The participant is the
+        // supported way to put content in that pane, so the daemon's real rows are
+        // rendered verbatim rather than a placeholder standing in for them.
+        const target = await chatTarget();
+        if (!target) {
+          stream.markdown('Pick a session in the pidux panel first, then ask for its history.');
+          return;
+        }
+        const res = await performFor(target.serverId, {
+          method: 'GET',
+          path: `/api/sessions/${encodeURIComponent(target.sessionId)}/messages`,
+          query: { limit: 200 },
+        });
+        const all = historyLinesFrom(res.body);
+        if (!all.length) {
+          stream.markdown('Nothing recorded for this session yet.');
+          return;
+        }
+        const { shown, omitted } = historyWindow(all);
+        if (omitted > 0) {
+          stream.markdown(`_${String(omitted)} earlier messages not shown._`);
+        }
+        for (const line of shown) {
+          stream.markdown(line.who === 'you' ? `**you** ${line.text}` : `**agent** ${line.text}`);
+        }
+        return;
+      }
       await runChatTurn(
         {
           target: chatTarget,
-          prompt: (t, text) =>
+          prompt: (t, text, images) =>
             performFor(t.serverId, {
               method: 'POST',
               path: `/api/sessions/${encodeURIComponent(t.sessionId)}/prompt`,
-              body: { text },
+              // images ride the same field the Android app uses, so a picture means
+              // the same thing whichever client sent it.
+              body: images && images.length ? { text, images } : { text },
             }),
           // `/involved` and `/auto` instead of chat modes: vscode never tells a
           // participant which mode is selected (modes only filter the @ list), but
@@ -539,9 +590,9 @@ export function activate(context: vscode.ExtensionContext): void {
                   if (serverId !== t.serverId) {
                     return;
                   }
-                  const text = assistantTextFrom(event, t.sessionId);
-                  if (text) {
-                    emit(text);
+                  const row = assistantRowFrom(event, t.sessionId);
+                  if (row) {
+                    emit(row);
                   }
                 }) ?? (() => undefined),
               readAssistantRows: () => readTranscriptRows(t),
@@ -560,7 +611,7 @@ export function activate(context: vscode.ExtensionContext): void {
           markdown: (value) => stream.markdown(value),
         },
         () => token.isCancellationRequested,
-      );
+        imagesFromRequest(request.references));
     });
     chatParticipant.iconPath = new vscode.ThemeIcon('rocket');
   context.subscriptions.push(chatParticipant);

@@ -197,6 +197,9 @@ export function getModelConfigDescription(
 	return parts.length ? parts.join(', ') : undefined;
 }
 
+// Upstream's model-config schemas are Copilot's; see the filter inside the loop below.
+const PIDUX_MODEL_CONFIG_HIDES_COPILOT_BRANDING: boolean = true;
+
 export function getModelConfigDisplayValues(
 	model: ILanguageModelChatMetadataAndIdentifier | undefined,
 	configurationAccess: ModelConfigurationReader,
@@ -210,6 +213,12 @@ export function getModelConfigDisplayValues(
 			const title = property.schema.title ?? (group === MODEL_CONFIG_GROUP_EFFORT
 				? localize('chat.effort.header', "Effort Level")
 				: localize('chat.context.header', "Context"));
+			// The config schemas here are Copilot's, so a value label can read "Copilot" —
+			// a plan/branding readout that says nothing about the pidux session model and
+			// has no business sitting on the Chat input's model chip.
+			if (PIDUX_MODEL_CONFIG_HIDES_COPILOT_BRANDING && /copilot/i.test(label)) {
+				continue;
+			}
 			values.push({
 				group, label, description: property.schema.readOnly
 					? localize('chat.modelPicker.managedConfigValue', "{0}: {1}, managed by the agent host", title, label)

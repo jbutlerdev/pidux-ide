@@ -21,10 +21,13 @@ import { $, append } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { ITerminalService } from '../../terminal/browser/terminal.js';
+import { terminalNeedsLocalWarning } from './terminalHonesty.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
+import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -56,7 +59,7 @@ import { groupByFile } from './presenceOverlay/actorMap.js';
 import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
-import { buildCreateSessionRequest, buildModeToggleRequest, buildPromptRequest } from './missionControl/requests.js';
+import { buildCreateSessionRequest, buildModeToggleRequest, buildPromptRequest, buildServerEntry, appendServerEntry } from './missionControl/requests.js';
 import { IPiduxService } from './piduxService.js';
 import type { ExecutionMode, InvolvedStrategy, ProposedChange } from './protocol.js';
 
@@ -291,6 +294,7 @@ export class MissionControlPane extends PiduxPane {
 		@IHoverService hoverService: IHoverService,
 		@IPiduxService pidux: IPiduxService,
 		@ICommandService private readonly commandService: ICommandService,
+
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService, pidux);
 	}
@@ -327,6 +331,25 @@ export class MissionControlPane extends PiduxPane {
 					// The selection is what the Chat view sends through: the participant asks
 					// IPiduxService for the aimed session, so this click is the whole wiring.
 					this.pidux.setSelectedSession(serverId, sessionId);
+// pidux: picking a session aims the Chat view at it. The aim travels through
+// IPiduxService — the participant asks it which session is selected — so the
+// pane is opened and nothing is typed for the user. No mention is prefilled:
+// an unmentioned prompt now reaches pidux.agent because ChatAgentService
+// defaults to it (see chatAgents.ts), which is what the "@pidux " text was
+// quietly compensating for.
+// The Chat pane restores the last conversation it showed, and if that
+					// conversation was a harness session its model id is harness-qualified
+					// ("agent-host-copilotcli:…"), which our provider cannot resolve — every
+					// turn then died as "Language model unavailable" with the daemon never
+					// called, however the pane was configured. Talking to a pidux session
+					// means a conversation this product owns, so start one: newLocalChat.
+void this.commandService.executeCommand('workbench.action.chat.newLocalChat')
+						.then(() => this.commandService.executeCommand('workbench.action.chat.open'))
+						// Focus belongs where the human is about to type. Nothing is
+						// submitted on their behalf: a click aims the session, and the
+						// first thing they type is the first row of the conversation.
+						.then(() => this.commandService.executeCommand('workbench.action.chat.focusInput'),
+							error => onUnexpectedError(error));
 					this.repaint();
 				};
 				el.addEventListener('click', choose);
@@ -716,6 +739,79 @@ class NewSessionCommand extends Action2 {
 	}
 }
 
+const PIDUX_ADD_SERVER_COMMAND = 'pidux.server.add';
+
+/**
+ * Add a daemon without editing JSON.
+ *
+ * The first wall in this product was the settings file: a beta tester is given an
+ * address and a token, and told to hand-write `[{"id":…,"baseUrl":…,"token":…}]`
+ * into `pidux.servers`. A missing comma produces a workbench with no pidux in it
+ * and no message about why. Two prompts and a validation that names the problem is
+ * the difference between trying the product and giving up on it.
+ */
+class AddServerCommand extends Action2 {
+	constructor() {
+		super({
+			id: PIDUX_ADD_SERVER_COMMAND,
+			title: localize2('piduxAddServer', 'pidux: Add a daemon…'),
+			icon: Codicon.plug,
+			f1: true,
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		// Taken up front: the accessor dies at the first await.
+		const pidux = accessor.get(IPiduxService);
+		const configuration = accessor.get(IConfigurationService);
+		const quick = accessor.get(IQuickInputService);
+		const notifications = accessor.get(INotificationService);
+
+		const address = await quick.input({
+			placeHolder: 'https://daemon.internal:8891',
+			prompt: 'The address of the pidux daemon',
+		});
+		if (!address) {
+			return; // dismissed, not failed
+		}
+		const bearer = await quick.input({
+			placeHolder: 'the daemon token',
+			prompt: 'Its token (the PIDUX_TOKEN the daemon runs with)',
+			password: true,
+		});
+		if (!bearer) {
+			return;
+		}
+		const draft = buildServerEntry(pidux.getServers(), address, bearer);
+		if (!draft.ok) {
+			// The reason is the point: "invalid address" makes a person retype the
+			// same thing, while "leave the username out" ends the argument.
+			notifications.warn(`pidux: ${draft.why}`);
+			return;
+		}
+		// Written onto the RAW value, not onto what the service parsed — see
+		// appendServerEntry: the parsed list has no room for the Cloudflare Access
+		// identity, and a helper that eats it is worse than no helper.
+		const next = appendServerEntry(configuration.getValue<unknown>('pidux.servers'), draft.server);
+		await configuration.updateValue('pidux.servers', next, ConfigurationTarget.APPLICATION);
+		await pidux.hydrateAll();
+
+		const link = pidux.getState()?.getState()?.servers?.[draft.server.id]?.link;
+		const label = `${draft.server.name || draft.server.id} (${draft.server.baseUrl})`;
+		if (link === 'connected') {
+			notifications.info(`pidux: ${draft.note} — connected to ${label}.`);
+		}
+		else {
+			// Saying "added" when it did not connect is how a five-minute debug
+			// session starts. The address and the token are the only two things that
+			// can be wrong here, so say which to look at.
+			const problems = pidux.getProblems().filter(p => p.includes(draft.server.id));
+			notifications.warn(`pidux: ${draft.note}, but it is not connected yet (${label}). Check the address, and that the token is the daemon's PIDUX_TOKEN.${problems.length ? ` The daemon config says: ${problems[0]}` : ''}`);
+		}
+	}
+}
+
+
 class FocusPiduxCommand extends Action2 {
 	constructor() {
 		super({
@@ -749,6 +845,24 @@ class AbortSessionCommand extends Action2 {
 
 // The chat participant runs in the extension host, which has no view of what the
 // panels have selected. "Which session do my words go to?" is the workbench's
+// pidux: upstream registers this command to start GitHub Copilot sign-in, and this
+// product unregisters that contribution. Without a replacement, any prompt the
+// Chat pane routes down the Copilot path dies with
+// "command 'workbench.action.chat.triggerSetup' not found" — an internal detail
+// served to a human as if it were an answer. Say what is actually true instead:
+// this product has no Copilot account, and the pidux agent answers from the
+// daemon session. Returning false keeps upstream's own "sign-in did not happen"
+// behaviour, which is the correct outcome here.
+CommandsRegistry.registerCommand('workbench.action.chat.triggerSetup', accessor => {
+	const notificationService = accessor.get(INotificationService);
+	notificationService.notify({
+		severity: Severity.Warning,
+		source: 'pidux',
+		message: localize('pidux.noCopilotSignIn', "pidux has no Copilot sign-in. The pidux agent answers from the daemon session."),
+	});
+	return false;
+});
+
 // answer to give, and null is a better answer than guessing.
 CommandsRegistry.registerCommand('pidux.chat.target', (accessor: ServicesAccessor) => {
 	const selected = accessor.get(IPiduxService).getSelectedSession();
@@ -864,6 +978,7 @@ class SteerChangeCommand extends Action2 {
 }
 
 registerAction2(NewSessionCommand);
+registerAction2(AddServerCommand);
 registerAction2(RefreshCommand);
 registerAction2(FocusPiduxCommand);
 registerAction2(AbortSessionCommand);
@@ -977,7 +1092,46 @@ class PiduxStartup implements IWorkbenchContribution {
 	}
 }
 
+
+/**
+ * Tell a person their terminal is local, once per window.
+ *
+ * There is no transport to the daemon's shell yet, so a terminal opened in a
+ * `pidux://` window is a shell on this computer sitting next to files that are not.
+ * The failure this prevents is the expensive kind: `git status` reads clean in the
+ * window where the agent just said it changed three files, and the person concludes
+ * the agent lied. It is not disabled — a local shell is still useful for scp, for
+ * `piduxd`, for reading logs — it just does not get to impersonate the remote one.
+ */
+class HonestTerminalContribution extends Disposable implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.pidux.honestTerminal';
+
+	constructor(
+		@ITerminalService terminalService: ITerminalService,
+		@IWorkspaceContextService workspace: IWorkspaceContextService,
+		@INotificationService notifications: INotificationService,
+	) {
+		super();
+		let warned = false;
+		this._register(terminalService.onDidCreateInstance(() => {
+			if (warned) {
+				return; // once per window; a per-tab nag teaches people to dismiss it
+			}
+			const schemes = workspace.getWorkspace().folders.map(f => f.uri.scheme);
+			if (!terminalNeedsLocalWarning(schemes)) {
+				return;
+			}
+			warned = true;
+			notifications.notify({
+				severity: Severity.Info,
+				message: localize('piduxTerminalIsLocal', "This terminal runs on this computer, not on the pidux daemon. Nothing you run here touches the daemon's files."),
+			});
+		}));
+	}
+}
+
 registerWorkbenchContribution2(PiduxStartup.ID, PiduxStartup, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(HonestTerminalContribution.ID, HonestTerminalContribution, WorkbenchPhase.AfterRestored);
 
 /**
  * Keep the AI chrome out of a fork that deleted the AI.
@@ -997,7 +1151,24 @@ registerWorkbenchContribution2(PiduxStartup.ID, PiduxStartup, WorkbenchPhase.Aft
 class PiduxAIDefaults implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.pidux.aiDefaults';
 
-	private static readonly OFF: readonly string[] = ['chat.disableAIFeatures', 'workbench.disableAICustomizations'];
+	// `chat.disableAIFeatures` is NOT in this list, and that is load-bearing: the
+	// setting does not merely hide Copilot's chrome, it takes the Chat view away
+	// with it — and the Chat view is the only way to talk to a pidux session, so
+	// forcing it on looked like "chat is broken" (auxiliary bar: "Drag a view
+	// here to display") while every pidux component was healthy. Upstream AI
+	// furniture is removed by unregistering its contributions, which
+	// scripts/pidux-no-microsoft-junk.sh guards, not by this switch.
+	private static readonly OFF: readonly string[] = ['workbench.disableAICustomizations'];
+
+	// Do NOT reach for `chat.disableAIFeatures` or the `chatSetupHidden` context
+	// key to hide upstream AI furniture. The first deletes the Chat view — the
+	// only way to talk to a pidux session — and the second hides it too, which is
+	// how "chat is broken" was reported twice while every pidux component was
+	// healthy. Both pieces of furniture are removed at source instead: the editor
+	// watermark's "Open Chat" entry (editorGroupWatermark.ts) and the Chat view's
+	// "Generate Agent Instructions" onboarding (chatWidget.ts
+	// SHOW_AGENT_INSTRUCTIONS_ONBOARDING), plus the unregistered contributions
+	// guarded by scripts/pidux-no-microsoft-junk.sh.
 
 	private static readonly VALUES: ReadonlyArray<[string, string]> = [
 		// The chat widget's empty state takes its title from the *selected mode*,
@@ -1011,7 +1182,11 @@ class PiduxAIDefaults implements IWorkbenchContribution {
 		// dies as "Language model unavailable", which looks exactly like a broken
 		// agent. This product has one model, the daemon session, so it is selected
 		// rather than left for the user to discover in the Models picker.
-		['chat.defaultModel', 'pidux-session'],
+		// The model identifier is vendor/qualified: the pidux LM provider registers
+// vendor 'pidux' with model id 'pidux-session', and the workbench matches
+// 'pidux/pidux-session'. The bare id looked right and silently produced
+// "Language model unavailable" — a refusal indistinguishable from a broken agent.
+		['chat.defaultModel', 'pidux-session'], // the model's own id; the qualified "vendor/id" form matches nothing and every turn then dies as "Language model unavailable", which is indistinguishable from a dead agent
 	];
 
 	constructor(@IConfigurationService configurationService: IConfigurationService) {

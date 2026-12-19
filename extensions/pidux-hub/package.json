@@ -148,7 +148,6 @@
         "fullName": "pidux agent",
         "description": "Talk to a pidux daemon session",
         "isDefault": true,
-        "isSticky": true,
         "modes": [
           "ask",
           "agent"
@@ -173,6 +172,9 @@
     ]
   },
   "enabledApiProposals": [
-    "defaultChatParticipant"
+    "defaultChatParticipant",
+    "chatProvider",
+    "fileSearchProvider",
+    "textSearchProvider"
   ]
 }

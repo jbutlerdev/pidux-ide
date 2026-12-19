@@ -20,11 +20,14 @@ import {
 	buildMessagesRequest,
 	buildModeToggleRequest,
 	buildPromptRequest,
+	appendServerEntry,
+	buildServerEntry,
 	buildSteerRequest,
 	MESSAGES_PAGE,
 	messageRowsToEntries,
 } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/requests.js";
 import type { SlashCommand } from "../../../src/vs/workbench/contrib/pidux/browser/protocol.js";
+import { parseServers } from "../../../src/vs/workbench/contrib/pidux/browser/piduxState.js";
 
 describe("mode toggle (protocol-v2 §4)", () => {
 	it("always sends both axes", () => {
@@ -260,4 +263,100 @@ describe("messageRowsToEntries", () => {
 		assert.equal(messageRowsToEntries({ messages: [{ entry_id: "m", text: "y" }] })[0]?.id, "m");
 		assert.equal(messageRowsToEntries({ rows: [{ entry_id: "r", text: "y" }] })[0]?.id, "r");
 	});
+});
+
+// ─── Adding a daemon (the settings file is the first wall) ───────────────────
+
+it('a typed address becomes an entry parseServers accepts', () => {
+	const draft = buildServerEntry([], 'https://daemon.internal:8891', '  secret-token  ');
+	assert.equal(draft.ok, true);
+	if (!draft.ok) { return; }
+	assert.equal(draft.server.baseUrl, 'https://daemon.internal:8891');
+	assert.equal(draft.server.token, 'secret-token', 'the token is trimmed but not otherwise touched');
+	assert.equal(draft.server.id, 'daemon-internal-8891');
+	assert.equal(draft.server.name, 'daemon.internal', 'the host is the label a person recognises');
+	// The whole point: what we just built is what the service reads back.
+	assert.deepEqual(parseServers([draft.server]).map(s => s.id), ['daemon-internal-8891']);
+});
+
+it('every refusal names what to do about it', () => {
+	const cases: Array<{ url: string; token: string; because: string }> = [
+		{ url: '', token: 't', because: 'no address' },
+		{ url: 'https://host:8891', token: '   ', because: 'no token' },
+		{ url: 'ftp://host:8891', token: 't', because: 'a protocol the daemon does not speak' },
+		{ url: 'https://user:pw@host:8891', token: 't', because: 'credentials in the url' },
+		{ url: 'https://host:8891/?token=abc', token: 't', because: 'a query — a pasted share link' },
+		{ url: 'https://host:8891/#frag', token: 't', because: 'a fragment' },
+		{ url: 'not a url at all', token: 't', because: 'nonsense' },
+	];
+	for (const c of cases) {
+		const got = buildServerEntry([], c.url, c.token);
+		assert.equal(got.ok, false, `expected a refusal for ${c.because}`);
+		if (!got.ok) {
+			assert.ok(got.why.length > 10, `${c.because}: a refusal has to be readable`);
+		}
+	}
+});
+
+it('the same daemon twice is refused, and a name collision is resolved', () => {
+	const first = buildServerEntry([], 'https://host:8891', 't');
+	assert.equal(first.ok, true);
+	if (!first.ok) { return; }
+	const existing = [first.server];
+
+	const dupe = buildServerEntry(existing, 'https://host:8891/', 't2');
+	assert.equal(dupe.ok, false, 'a trailing slash does not hide a duplicate');
+	if (!dupe.ok) {
+		assert.ok(dupe.why.includes('already configured'), `said: ${dupe.why}`);
+	}
+
+	// Same host, different port: a different daemon, and an id that cannot collide.
+	const second = buildServerEntry(existing, 'https://host:8892', 't2');
+	assert.equal(second.ok, true);
+	if (second.ok) {
+		assert.equal(second.server.id, 'host-8892');
+	}
+
+	// An id that is taken gets a suffix rather than being silently dropped by
+	// parseServers, which ignores a second entry with the same id.
+	const clash = buildServerEntry([{ id: 'lan', baseUrl: 'https://elsewhere', token: 'x' }, ...existing], 'https://lan', 't3');
+	assert.equal(clash.ok, true);
+	if (clash.ok) {
+		assert.equal(clash.server.id, 'lan-2');
+	}
+});
+
+it('adding a daemon appends to what is there instead of rebuilding it', () => {
+	const draft = buildServerEntry([], 'https://two:8790', 't2');
+	assert.equal(draft.ok, true);
+	if (!draft.ok) { return; }
+
+	// The parsed list has no room for a Cloudflare Access service identity, and
+	// the extension host reads those two fields straight out of the configuration
+	// and sends them as headers. Rebuilding from parseServers' output therefore
+	// stops the first daemon authenticating — the helper must not do that.
+	const raw = [
+		{ id: 'one', baseUrl: 'https://one:8790', token: 't1', cfAccessClientId: 'a@b', cfAccessClientSecret: 'shh' },
+		{ id: 'broken', baseUrl: 'not-a-url' }, // the user's typo: their intent, not ours to erase
+		'gibberish',
+	];
+	const next = appendServerEntry(raw, draft.server);
+	assert.equal(next.length, 4, 'append, never rewrite');
+	assert.deepEqual(next[0], raw[0], 'an existing entry keeps every field it had');
+	assert.deepEqual(next[1], raw[1], 'an entry the service rejected stays in the file');
+	assert.equal((next[3] as Record<string, unknown>).baseUrl, 'https://two:8790');
+
+	// The shape we append is the shape the service must accept, or the command
+	// reports success over a row that will never connect.
+	assert.deepEqual(parseServers(next.slice(1)).map(s => s.id), ['two-8790']);
+});
+
+it('a missing or corrupt pidux.servers still yields a usable list', () => {
+	const draft = buildServerEntry([], 'https://only:8790', 't');
+	if (!draft.ok) { assert.fail('draft should be fine'); }
+	for (const raw of [undefined, null, 'nonsense', {}, 42]) {
+		const next = appendServerEntry(raw, draft.server);
+		assert.ok(Array.isArray(next) && next.length === 1, `raw ${JSON.stringify(raw)} must become a one-entry list`);
+		assert.equal(parseServers(next).length, 1);
+	}
 });

@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  assistantRowsFromRows,
+  assistantRowsFromRows, historyLinesFrom, historyWindow, imagesFromRequest, MAX_IMAGES,
   assistantTextFrom,
   modeForCommand,
   NO_TARGET_REPLY,
@@ -154,25 +154,25 @@ test('assistantTextFrom only accepts the agent finishing this session', () => {
 });
 
 interface Waiter {
-  emit: (text: string) => void;
+  emit: (row: TranscriptRow) => void;
   unsubscribed: { value: boolean };
 }
 
-function waiter(texts: string[], opts: { cancelled?: () => boolean; socketText?: string } = {}) {
-  let cb: ((text: string) => void) | undefined;
+function waiter(texts: (string | TranscriptRow)[], opts: { cancelled?: () => boolean; socketText?: string; socketId?: string } = {}) {
+  let cb: ((row: TranscriptRow) => void) | undefined;
   const unsubscribed = { value: false };
   let clock = 0;
   let slept = 0;
   return {
     unsubscribed,
     waiter: {
-      onMessage: (fn: (text: string) => void) => {
+      onMessage: (fn: (row: TranscriptRow) => void) => {
         cb = fn;
         return () => {
           unsubscribed.value = true;
         };
       },
-      readAssistantRows: async () => texts.map((t, i) => ({ id: `t${String(i)}`, text: t })),
+      readAssistantRows: async () => texts.map((t, i) => (typeof t === 'string' ? { id: `t${String(i)}`, text: t } : t)),
       isCancelled: () => opts.cancelled?.() ?? false,
       now: () => clock,
       sleep: async (ms: number) => {
@@ -180,7 +180,7 @@ function waiter(texts: string[], opts: { cancelled?: () => boolean; socketText?:
         slept += 1;
         // The socket's answer arrives on the first tick, as it would in life.
         if (opts.socketText !== undefined && slept === 1) {
-          cb?.(opts.socketText);
+          cb?.({ id: opts.socketId ?? 'socket', text: opts.socketText });
         }
       },
       deadlineMs: 30_000,
@@ -373,4 +373,105 @@ test('rows without an id from the daemon still get a stable one', () => {
 	assert.deepEqual(rows.map(r => r.id), ['#0', '#1']);
 	const byRowid = assistantRowsFromRows([{ rowid: 99, role: 'assistant', text: 'one' }]);
 	assert.equal(byRowid[0]?.id, '99', 'the daemon’s own row id wins');
+});
+
+// The daemon stores pi's record with the role on entry.message.role and the words
+// in content[] parts, thinking and text side by side. A parser that looks for the
+// role on the row itself drops the whole conversation — the bug that made the chat
+// pane look empty while the agent had answered.
+test('historyLinesFrom: both roles, thinking left out, shapes tolerated', () => {
+	const cases: readonly { readonly name: string; readonly body: unknown; readonly want: readonly string[] }[] = [
+		{
+			name: 'pi records, thinking included',
+			body: [{ message: { role: 'user', content: [{ type: 'text', text: 'hello there' }] } },
+			{ message: { role: 'assistant', content: [{ type: 'thinking', text: 'private scratch' }, { type: 'text', text: 'pong' }] } }],
+			want: ['you:hello there', 'agent:pong'],
+		},
+		{ name: 'flattened rows', body: [{ role: 'user', text: 'a question' }, { role: 'assistant', text: 'an answer' }], want: ['you:a question', 'agent:an answer'] },
+		{ name: 'system rows are not conversation', body: [{ role: 'system', text: 'preamble' }], want: [] },
+		{ name: 'thinking only contributes nothing', body: [{ role: 'assistant', content: [{ type: 'thinking', text: 'only thinking' }] }], want: [] },
+		{ name: 'wrapped body', body: { messages: [{ role: 'assistant', text: 'wrapped' }] }, want: ['agent:wrapped'] },
+		{
+			name: 'entry arrives JSON-encoded, as the daemon stores it',
+			body: [{ entry_id: 7, entry: JSON.stringify({ message: { role: 'assistant', content: [{ type: 'thinking', text: 'scratch' }, { type: 'text', text: 'pong' }] } }) }],
+			want: ['agent:pong'],
+		},
+		{ name: 'junk tolerated', body: [null, 3, 'x', {}], want: [] },
+	];
+	for (const c of cases) {
+		assert.deepStrictEqual(historyLinesFrom(c.body).map(l => `${l.who}:${l.text}`), c.want, c.name);
+	}
+});
+
+test('historyWindow: a long conversation is truncated, and says how much', () => {
+	const many = Array.from({ length: 10 }, (_, i) => ({ who: 'agent' as const, text: `m${String(i)}` }));
+	assert.strictEqual(historyWindow(many, 60).omitted, 0);
+	const cut = historyWindow(many, 4);
+	assert.strictEqual(cut.omitted, 6);
+	assert.deepStrictEqual(cut.shown.map(l => l.text), ['m6', 'm7', 'm8', 'm9'], 'the recent messages are the ones worth showing');
+});
+
+test('imagesFromRequest: every shape vscode hands over, and nothing else', () => {
+	const cases: readonly { readonly name: string; readonly refs: readonly unknown[]; readonly want: readonly string[] }[] = [
+		{ name: 'data URI', refs: [{ value: 'data:image/png;base64,QUJD' }], want: ['image/png:QUJD'] },
+		{ name: 'mimeType + data', refs: [{ value: { mimeType: 'image/jpeg', data: 'x' } }], want: ['image/jpeg:x'] },
+		{ name: 'mime spelled mime', refs: [{ value: { mime: 'image/webp', data: 'y' } }], want: ['image/webp:y'] },
+		{ name: 'raw bytes', refs: [{ value: { mimeType: 'image/png', data: new Uint8Array([65, 66, 67]) } }], want: ['image/png:QUJD'] },
+		{ name: 'fields flat on the reference', refs: [{ mimeType: 'image/gif', data: 'g' }], want: ['image/gif:g'] },
+		{ name: 'not an image is skipped', refs: [{ value: { mimeType: 'text/plain', data: 'hello' } }], want: [] },
+		{ name: 'no mime is not an image', refs: [{ value: { data: 'nope' } }], want: [] },
+				{ name: 'oversized payload is dropped, not forwarded', refs: [{ value: { mimeType: 'image/png', data: 'A'.repeat(12 * 1024 * 1024) } }], want: [] },
+		{ name: 'oversized raw bytes are dropped before encoding', refs: [{ value: { mimeType: 'image/png', data: new Uint8Array(9 * 1024 * 1024) } }], want: [] },
+		{ name: 'a type the daemon refuses is dropped here, not failed there', refs: [{ value: { mimeType: 'image/tiff', data: 'x' } }], want: [] },
+		{ name: 'image/* that is not on the list is not enough', refs: [{ value: { mimeType: 'image/svg+xml', data: 'x' } }], want: [] },
+		{ name: 'junk tolerated', refs: [null, 3, 'x', {}], want: [] },
+	];
+	for (const c of cases) {
+		assert.deepStrictEqual(imagesFromRequest(c.refs).map(i => `${i.mimeType}:${i.data}`), c.want, c.name);
+	}
+});
+
+test('imagesFromRequest stops at the cap rather than at the sender\'s patience', () => {
+	const many = Array.from({ length: 12 }, () => ({ value: { mimeType: 'image/png', data: 'A' } }));
+		assert.strictEqual(imagesFromRequest(many).length, MAX_IMAGES);
+	// Never stricter than the server: dropping a picture the agent would have seen is
+	// a silent loss, so the client's ceiling has to be the daemon's.
+	assert.ok(MAX_IMAGES >= 8, 'the daemon takes 8 images; the client must not take fewer');
+});
+
+test('a turn carries its pictures to the session, not only its words', async () => {
+	// Parsing attachments and then dropping them on the way to the bridge is the
+	// failure this pins: the human would see their image accepted by the pane and
+	// the agent would answer a question about a picture it never received.
+	const seen: { readonly text: string; readonly images: readonly DaemonImage[] | undefined }[] = [];
+	const deps = {
+		target: () => ({ serverId: 'demo', sessionId: 's1' }),
+		prompt: (_t: unknown, text: string, images?: readonly DaemonImage[]) => {
+			seen.push({ text, images });
+			return Promise.resolve({ status: 202 });
+		},
+		setMode: () => Promise.resolve({ status: 200 }),
+		awaitReply: () => Promise.resolve(undefined),
+		readTranscriptRows: () => Promise.resolve([]),
+	} as unknown as ChatTurnDeps;
+	const stream = { markdown: () => undefined, progress: () => undefined } as unknown as ChatStream;
+	await runChatTurn(deps, 'what is in this picture?', undefined, stream, () => false,
+		[{ type: 'image', data: 'QUJD', mimeType: 'image/png' }]);
+	assert.strictEqual(seen.length, 1, 'the prompt went out exactly once');
+	assert.deepStrictEqual(seen[0].images?.map(i => `${i.type}:${i.mimeType}:${i.data}`), ['image:image/png:QUJD']);
+});
+
+test('waitForReply refuses a frame whose answer the conversation already has', async () => {
+  // The bug this pins, seen on screen: a question the agent answered "hi back" was
+  // rendered with the *previous* turn's "pong", because the socket path accepted any
+  // frame while the transcript path had a baseline rule. A frame already in the
+  // conversation is not an answer to this question.
+  const h = waiter([{ id: 'p1', text: 'pong' }], { socketText: 'pong', socketId: 'p1' });
+  assert.equal(await waitForReply(h.waiter), null, 'a stale frame must not end the wait');
+  assert.equal(h.unsubscribed.value, true, 'and the subscription still has to be cleaned up');
+});
+
+test('waitForReply still takes a frame that is genuinely new', async () => {
+  const h = waiter([{ id: 'p1', text: 'pong' }], { socketText: 'hi back', socketId: 'n1' });
+  assert.equal(await waitForReply(h.waiter), 'hi back');
 });

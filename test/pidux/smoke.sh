@@ -97,7 +97,6 @@ cat > "$SMOKE/data/User/settings.json" <<EOJ
   "security.workspace.trust.enabled": false,
   "extensions.autoUpdate": false,
   "extensions.autoCheckUpdates": false,
-  "chat.disableAIFeatures": true,
   "window.commandCenter": false
 }
 EOJ
@@ -109,9 +108,14 @@ export PIDUX_SMOKE=1 PIDUX_SMOKE_OUT="$SMOKE/results.txt"
 # settings.json while the checks themselves kept hitting localhost.
 export PIDUX_SMOKE_URL="$DAEMON" PIDUX_SMOKE_TOKEN="$TOKEN" PIDUX_SMOKE_ROOT="$ROOT_ABS" PIDUX_SMOKE_FIM_PORT="$FIM_PORT"
 cd "$HERE" || exit 1
+# pidux-hub is loaded as a USER extension here (as in the e2e harness), and vscode refuses a
+# proposed API to a user extension unless it is named on the command line. Without the flag
+# below the extension never activates, and smoke used to report "NO RESULTS FILE" — which is
+# why it is asserted rather than assumed: the check at the end fails if results.txt is empty.
 ( timeout "${SMOKE_TIMEOUT:-180}" ./scripts/code.sh \
     --no-sandbox --disable-gpu --disable-workspace-trust \
     --user-data-dir="$SMOKE/data" --extensions-dir="$SMOKE/ext" \
+    --enable-proposed-api=pidux.pidux-hub \
     "$SMOKE/workspace" > "$SMOKE/stdout.log" 2>&1 ) &
 
 for _ in $(seq 1 "${SMOKE_WAIT:-80}"); do [ -s "$SMOKE/results.txt" ] && break; sleep 2; done
