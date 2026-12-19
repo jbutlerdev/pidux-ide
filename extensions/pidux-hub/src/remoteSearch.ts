@@ -197,21 +197,30 @@ export function registerPiduxSearch(deps: SearchDeps): vscode.Disposable[] {
     registerTextSearchProvider?: (scheme: string, provider: vscode.TextSearchProvider) => vscode.Disposable;
     registerFileSearchProvider?: (scheme: string, provider: vscode.FileSearchProvider) => vscode.Disposable;
   };
-  for (const [name, register, provider] of [
-    ['text', workspace.registerTextSearchProvider, createTextSearchProvider(deps)],
-    ['file', workspace.registerFileSearchProvider, createFileSearchProvider(deps)],
-  ] as const) {
-    try {
-      if (register) {
-        disposables.push(register.call(vscode.workspace, 'pidux', provider));
-      }
-      else {
-        deps.onError?.(`pidux ${name} search is unavailable (the host did not honour the search provider API)`);
-      }
+  // Written out twice rather than looped: the two providers take different
+  // argument types, and a loop that type-checks at all is a loop that stopped
+  // checking.
+  try {
+    if (workspace.registerTextSearchProvider) {
+      disposables.push(workspace.registerTextSearchProvider('pidux', createTextSearchProvider(deps)));
     }
-    catch (err) {
-      deps.onError?.(`pidux ${name} search could not be registered`, err);
+    else {
+      deps.onError?.('pidux text search is unavailable (the host did not honour the search provider API)');
     }
+  }
+  catch (err) {
+    deps.onError?.('pidux text search could not be registered', err);
+  }
+  try {
+    if (workspace.registerFileSearchProvider) {
+      disposables.push(workspace.registerFileSearchProvider('pidux', createFileSearchProvider(deps)));
+    }
+    else {
+      deps.onError?.('pidux Quick Open is unavailable (the host did not honour the search provider API)');
+    }
+  }
+  catch (err) {
+    deps.onError?.('pidux file search could not be registered', err);
   }
   return disposables;
 }
