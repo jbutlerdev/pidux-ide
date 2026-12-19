@@ -1727,10 +1727,20 @@ test('an agent blocked on a question is answered from the Sessions pane', async 
 			.toBeGreaterThan(0);
 
 		const row = wb.window.locator(`.pidux-row-dialog[data-dialog-id="dlg-${tag}"]`);
+		// What the daemon says about the session, so a timeout reads as a diagnosis
+		// rather than a shrug: an agent that exited before it ever asked is a
+		// different failure from one sitting blocked with nobody able to see it — and
+		// only the server can tell them apart, because the pane is on the other side
+		// of the same wire the frame got lost on.
+		const serverState = async () => {
+			const res = await api(a, 'GET', '/api/sessions');
+			const s = (res.json as any[]).find(x => x.id === sessionId);
+			return `the daemon says life=${s?.life ?? '?'} dialog=${s?.dialog ? s.dialog.method : 'none'} state=${s?.state ?? '?'}`;
+		};
 		await expect
-			.poll(async () => (await row.count()) > 0,
+			.poll(async () => ((await row.count()) > 0 ? 'shown' : await serverState()),
 				{ timeout: 60_000, message: 'the blocked question never reached the pane — an agent waiting for an answer nobody can see' })
-			.toBe(true);
+			.toBe('shown');
 		await expect(row.first()).toContainText('Pick a colour');
 		// Who is asking is on the row: with two sessions blocked at once, an
 		// unattributed question is a coin flip.
