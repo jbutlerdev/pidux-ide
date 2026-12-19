@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  fuzzyFilterPaths, limitHitFor, matchGlobs, matchRangeFor, findParams, rgPatternFor, searchParams,
+  fuzzyFilterPaths, limitHitFor, matchGlobs, matchRangeFor, previewRangeFor, findParams, rgPatternFor, searchParams,
 } from './remoteSearchCore.js';
 
 type Query = Parameters<typeof rgPatternFor>[0];
@@ -173,4 +173,21 @@ test('excludes drop the paths a user excluded', () => {
   assert.equal(matchGlobs('x/test.ts', ['**/*.test.ts']), false, '"test.ts" is not "*.test.ts"');
   assert.equal(matchGlobs('anything', []), false, 'no excludes means nothing is excluded');
   assert.equal(matchGlobs('anything', ['**/([unclosed/**']), false, 'a broken glob must not throw');
+});
+
+test('the preview range counts from zero, the source range from one', () => {
+  // vscode's own search model does previewLines[previewRange.startLineNumber] and
+  // adds one to the columns it is given (searchTreeModel/match.ts). Handing it the
+  // 1-based API convention asks for a line the preview does not have — which is not
+  // a missing highlight but a search that dies with
+  // "Cannot read properties of undefined (reading substring)".
+  const q = { pattern: 'hello' };
+  assert.deepEqual(matchRangeFor(hit({}), q), {
+    startLineNumber: 7, startColumn: 5, endLineNumber: 7, endColumn: 10,
+  });
+  assert.deepEqual(previewRangeFor(hit({}), q), {
+    startLineNumber: 0, startColumn: 4, endLineNumber: 0, endColumn: 9,
+  });
+  // A match on a later line still previews from index 0: previewText is that one line.
+  assert.equal(previewRangeFor(hit({ line: 200, text: 'say hello now', column: 4 }), { pattern: 'hello' }).startLineNumber, 0);
 });

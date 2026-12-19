@@ -181,6 +181,26 @@ export function matchRangeFor(hit: HitLike, query: SearchQueryLike): MatchRange 
 }
 
 /**
+ * The same place, in the coordinates the preview is asked for.
+ *
+ * vscode's search model reads `previewLines[previewRange.startLineNumber]` and
+ * adds one to the columns it is handed (searchTreeModel/match.ts), so a preview
+ * range written in the 1-based API convention asks for a line the preview does not
+ * have. That does not show a missing highlight — it kills the whole search with
+ * "Cannot read properties of undefined (reading 'substring')". One line of preview
+ * text, so one line of preview range, counted from zero.
+ */
+export function previewRangeFor(hit: HitLike, query: SearchQueryLike): MatchRange {
+  const source = matchRangeFor(hit, query);
+  return {
+    startLineNumber: 0,
+    startColumn: Math.max(0, source.startColumn - 1),
+    endLineNumber: 0,
+    endColumn: Math.max(0, source.endColumn - 1),
+  };
+}
+
+/**
  * Whether results were dropped — by us or by rg. A Search view that says "no
  * more" when there is more is a search that quietly lies.
  */
