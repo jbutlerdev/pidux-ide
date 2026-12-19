@@ -1701,7 +1701,11 @@ test('a person with nothing configured connects a daemon from the palette', asyn
 		await timeout(800);
 		await wb.window.keyboard.press('Enter');
 		await timeout(1200);
-		await wb.window.keyboard.type(a.url);
+		// The bare host:port, not a.url. Nobody types a scheme, and a test that
+		// types `http://127.0.0.1:39820` never exercises the scheme the command has
+		// to choose for everyone else — which is how `127.0.0.1:8891` was being
+		// written as https:// and answered with a pane that could not say why.
+		await wb.window.keyboard.type(a.url.replace(/^https?:\/\//, ''));
 		await wb.window.keyboard.press('Enter');
 		await timeout(1200);
 		await wb.window.keyboard.type(a.token);
