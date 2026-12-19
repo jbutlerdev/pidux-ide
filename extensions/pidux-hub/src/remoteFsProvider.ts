@@ -307,6 +307,30 @@ export async function readFile(
   return await handleResponse(res) as import('./types.ts').FileBody;
 }
 
+/**
+ * `rg --json` behind the daemon. `params` comes from remoteSearchCore's
+ * searchParams — building it here would put the flag arithmetic where no test
+ * can reach it.
+ */
+export async function search(
+  fetch: FetchFn, baseUrl: string, token: string, params: Record<string, string>,
+): Promise<import('./types.ts').SearchRes> {
+  const url = makeUrl(baseUrl, '/api/fs/search', params);
+  const res = await fetch(url, { headers: authHeaders(token) });
+  const body = await handleResponse(res) as Partial<import('./types.ts').SearchRes>;
+  return { result: body.result ?? [], limitReached: body.limitReached === true };
+}
+
+/** File names under a root. With no `query` param this lists the tree. */
+export async function find(
+  fetch: FetchFn, baseUrl: string, token: string, params: Record<string, string>,
+): Promise<string[]> {
+  const url = makeUrl(baseUrl, '/api/fs/find', params);
+  const res = await fetch(url, { headers: authHeaders(token) });
+  const body = await handleResponse(res) as Partial<import('./types.ts').FindRes>;
+  return body.paths ?? [];
+}
+
 export async function writeFile(
   fetch: FetchFn, baseUrl: string, token: string,
   req: import('./types.ts').WriteReq,
@@ -388,44 +412,6 @@ export async function mkdir(
     body: JSON.stringify({ root, path }),
   });
   await handleResponse(res);
-}
-
-export async function find(
-  fetch: FetchFn, baseUrl: string, token: string,
-  root: string, query: string, max?: number,
-): Promise<string[]> {
-  const params: Record<string, string> = { root, query };
-  if (max !== undefined) {
-  	params.max = String(max);
-  }
-  const url = makeUrl(baseUrl, '/api/fs/find', params);
-  const res = await fetch(url, { headers: authHeaders(token) });
-  const body = await handleResponse(res) as { paths?: string[] };
-  return body.paths ?? [];
-}
-
-export async function search(
-  fetch: FetchFn, baseUrl: string, token: string,
-  root: string, query: string, opts?: {
-    regex?: boolean; case?: boolean; include?: string; max?: number;
-  },
-): Promise<import('./types.ts').SearchRes> {
-  const params: Record<string, string> = { root, query };
-  if (opts?.regex) {
-  	params.regex = 'true';
-  }
-  if (opts?.case) {
-  	params.case = 'true';
-  }
-  if (opts?.include) {
-  	params.include = opts.include;
-  }
-  if (opts?.max !== undefined) {
-  	params.max = String(opts.max);
-  }
-  const url = makeUrl(baseUrl, '/api/fs/search', params);
-  const res = await fetch(url, { headers: authHeaders(token) });
-  return await handleResponse(res) as import('./types.ts').SearchRes;
 }
 
 /**

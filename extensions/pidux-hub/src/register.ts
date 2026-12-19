@@ -20,6 +20,7 @@ import { HubManager, type Server } from './hubManager.js';
 import { registerProposalDiff } from './proposalDiff.js';
 import { bridgeRequestError, querySuffix } from './types.js';
 import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from './vscodeFsProvider.js';
+import { registerPiduxSearch } from './remoteSearch.js';
 import { PiduxLanguageFeatures, type LspServerSpec } from './vscodeLsp.js';
 import { PiduxInlineCompletionProvider, type FimSettings } from './vscodeFim.js';
 import {
@@ -134,6 +135,17 @@ export function activate(context: vscode.ExtensionContext): void {
       isCaseSensitive: true,
     }),
   );
+
+  // Find in Files and Quick Open over the daemon's tree. Left unregistered, the
+  // Search view answers "no results" for files that are plainly in the tree, and
+  // "no results" is indistinguishable from the truth — which is why the provider
+  // reports an unreachable daemon as a warning instead of an empty list.
+  context.subscriptions.push(...registerPiduxSearch({
+    lookup,
+    roots,
+    fetch: fetchImpl,
+    onError: (what, err) => log(`search: ${what}`, err),
+  }));
 
   // Built by a factory because pidux.lsp.servers is read live (see reload).
   const makeLanguageFeatures = () => new PiduxLanguageFeatures(

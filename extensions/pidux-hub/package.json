@@ -173,6 +173,8 @@
   },
   "enabledApiProposals": [
     "defaultChatParticipant",
-    "chatProvider"
+    "chatProvider",
+    "fileSearchProvider",
+    "textSearchProvider"
   ]
 }
