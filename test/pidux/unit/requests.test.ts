@@ -20,6 +20,7 @@ import {
 	buildMessagesRequest,
 	buildModeToggleRequest,
 	buildPromptRequest,
+	appendServerEntry,
 	buildServerEntry,
 	buildSteerRequest,
 	MESSAGES_PAGE,
@@ -322,5 +323,40 @@ it('the same daemon twice is refused, and a name collision is resolved', () => {
 	assert.equal(clash.ok, true);
 	if (clash.ok) {
 		assert.equal(clash.server.id, 'lan-2');
+	}
+});
+
+it('adding a daemon appends to what is there instead of rebuilding it', () => {
+	const draft = buildServerEntry([], 'https://two:8790', 't2');
+	assert.equal(draft.ok, true);
+	if (!draft.ok) { return; }
+
+	// The parsed list has no room for a Cloudflare Access service identity, and
+	// the extension host reads those two fields straight out of the configuration
+	// and sends them as headers. Rebuilding from parseServers' output therefore
+	// stops the first daemon authenticating — the helper must not do that.
+	const raw = [
+		{ id: 'one', baseUrl: 'https://one:8790', token: 't1', cfAccessClientId: 'a@b', cfAccessClientSecret: 'shh' },
+		{ id: 'broken', baseUrl: 'not-a-url' }, // the user's typo: their intent, not ours to erase
+		'gibberish',
+	];
+	const next = appendServerEntry(raw, draft.server);
+	assert.equal(next.length, 4, 'append, never rewrite');
+	assert.deepEqual(next[0], raw[0], 'an existing entry keeps every field it had');
+	assert.deepEqual(next[1], raw[1], 'an entry the service rejected stays in the file');
+	assert.equal((next[3] as Record<string, unknown>).baseUrl, 'https://two:8790');
+
+	// The shape we append is the shape the service must accept, or the command
+	// reports success over a row that will never connect.
+	assert.deepEqual(parseServers(next.slice(1)).map(s => s.id), ['two-8790']);
+});
+
+it('a missing or corrupt pidux.servers still yields a usable list', () => {
+	const draft = buildServerEntry([], 'https://only:8790', 't');
+	if (!draft.ok) { assert.fail('draft should be fine'); }
+	for (const raw of [undefined, null, 'nonsense', {}, 42]) {
+		const next = appendServerEntry(raw, draft.server);
+		assert.ok(Array.isArray(next) && next.length === 1, `raw ${JSON.stringify(raw)} must become a one-entry list`);
+		assert.equal(parseServers(next).length, 1);
 	}
 });
