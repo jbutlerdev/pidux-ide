@@ -79,6 +79,12 @@ export interface StripRow {
 	dialogId?: string;
 	/** `component` rows: the flattened tree, indentation already decided. */
 	lines?: readonly ComponentLine[];
+	/** `component` rows: what a button press names in POST …/component_action. */
+	componentId?: string;
+	/** `component` rows: the session the card belongs to, kept rather than parsed
+	 *  back out of `id` — a component whose title contains `#` used to lose its
+	 *  session that way, and the press went to the wrong session entirely. */
+	sessionId?: string;
 }
 
 /**

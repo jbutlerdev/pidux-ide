@@ -156,6 +156,12 @@ const BRIDGE_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
   // /prompt can read what it said. The panels need it because hub frames only
   // carry what happened while the window was open.
   { method: 'GET', path: /^\/api\/sessions\/[^/]+\/messages$/ },
+  // Declarative UI: the panels must be able to redraw an agent's cards from the
+  // daemon (the hub replays nothing) and to answer a button on one. Refusing
+  // these is what left a component a picture — and the click fell through to the
+  // dialog route, where the daemon could never match the id.
+  { method: 'GET', path: /^\/api\/sessions\/[^/]+\/components$/ },
+  { method: 'POST', path: /^\/api\/sessions\/[^/]+\/component_action$/ },
   { method: 'GET', path: /^\/api\/fs\/roots$/ },
   {
     method: 'POST',

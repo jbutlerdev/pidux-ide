@@ -342,7 +342,7 @@ export class PiduxService extends Disposable implements IPiduxService {
 		}
 		for (const srv of state.getServers()) {
 			try {
-				const reply = await this.commandService.executeCommand<{ sessions?: unknown; changes?: unknown; status?: unknown; body?: unknown; link?: unknown }>(BRIDGE_HYDRATE_COMMAND, { serverId: srv.id });
+				const reply = await this.commandService.executeCommand<{ sessions?: unknown; components?: unknown; changes?: unknown; status?: unknown; body?: unknown; link?: unknown }>(BRIDGE_HYDRATE_COMMAND, { serverId: srv.id });
 				const rows = Array.isArray(reply?.sessions) ? reply.sessions as SessionRow[] : undefined;
 				if (!rows) {
 					this.hydrateFailed.add(srv.id);
@@ -377,6 +377,31 @@ export class PiduxService extends Disposable implements IPiduxService {
 					: undefined;
 				if (link) {
 					state.link(srv.id, link, { latencyMs: null, error: null });
+				}
+				// The component list is authoritative about absences as well as
+				// presences: a card the agent removed while this window was closed has
+				// to come off, or the pane keeps advertising a choice that no longer
+				// exists — the same lie the review pane tells when it forgets a change.
+				if (Array.isArray(reply?.components)) {
+					const seen = new Map<string, Set<string>>();
+					for (const card of reply!.components as Array<{ session_id?: string; id?: string }>) {
+						if (!card?.session_id || !card.id) {
+							continue;
+						}
+						if (!seen.has(card.session_id)) {
+							seen.set(card.session_id, new Set());
+						}
+						seen.get(card.session_id)!.add(card.id);
+						state.ingest(srv.id, { type: 'component', session_id: card.session_id, data: card } satisfies Partial<HubEvent> as never);
+					}
+					for (const [sessionId, ids] of seen) {
+						const held = state.getState()?.sessions?.[`${srv.id}/${sessionId}`]?.components ?? {};
+						for (const heldId of Object.keys(held)) {
+							if (!ids.has(heldId)) {
+								state.ingest(srv.id, { type: 'component_remove', session_id: sessionId, data: { id: heldId } } satisfies Partial<HubEvent> as never);
+							}
+						}
+					}
 				}
 				if (Array.isArray(reply?.changes)) {
 					for (const change of reply!.changes as Array<{ session_id?: string; id?: string }>) {

@@ -145,6 +145,10 @@ export interface SessionUiData {
 	text?: string;
 	urgency?: string;
 	options?: string[];
+	/** What an `input`/`editor` dialog pre-fills the text box with. Android reads
+	 *  it; the desktop dropped it, so the same agent question offered a suggested
+	 *  answer on the phone and an empty box on the laptop. */
+	prefill?: string;
 	prompt?: string;
 	placeholder?: string;
 	multi?: boolean;

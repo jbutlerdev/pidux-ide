@@ -385,6 +385,13 @@ export function activate(context: vscode.ExtensionContext): void {
       // happened would show no pending review at all — and "there is nothing to
       // review" is the most expensive wrong thing a review panel can say.
       const changes: unknown[] = [];
+      // Components come with them for the same reason. The hub has no backlog, so
+      // a window opened after an agent published a card — or reopened after the
+      // hub evicted it — would show no card at all, and a declarative UI that only
+      // exists if you happened to be watching is not a UI. The list route is what
+      // lets a pane redraw itself, which is the rule protocol-v2 sets for every
+      // list for exactly this reason.
+      const components: Array<Record<string, unknown>> = [];
       for (const row of sessions) {
         if (typeof row?.id !== 'string') {
           continue;
@@ -393,6 +400,13 @@ export function activate(context: vscode.ExtensionContext): void {
         const list = Array.isArray(listed.body) ? listed.body : (listed.body as { changes?: unknown[] })?.changes ?? [];
         for (const change of list) {
           changes.push(change);
+        }
+        const cards = await performFor(serverId, { method: 'GET', path: `/api/sessions/${encodeURIComponent(row.id)}/components` });
+        const published = Array.isArray(cards.body) ? cards.body : (cards.body as { components?: unknown[] })?.components ?? [];
+        for (const card of published) {
+          if (card && typeof card === 'object') {
+            components.push({ ...(card as Record<string, unknown>), session_id: row.id });
+          }
         }
       }
       // `link` travels with the rows so the link state is level-triggered: the
@@ -406,6 +420,7 @@ export function activate(context: vscode.ExtensionContext): void {
       return {
         sessions,
         changes,
+        components,
         status: reply.status,
         body: failed ? (reply.body ?? { error: 'the daemon did not answer' }) : undefined,
         link: bridgeLink(serverId),

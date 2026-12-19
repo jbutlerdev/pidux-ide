@@ -446,3 +446,29 @@ describe("a link that came back has to be re-filled", () => {
 		}
 	});
 });
+
+// Android seeds an input/editor dialog from `data.prefill` and takes a confirm's
+// body from `data.message`; those are the field names pi writes. Reading only
+// prompt/text left the desktop's text box empty where the phone offered the
+// agent's suggested answer, and its confirm with nothing to read.
+describe("fold — the dialog fields the agent actually sends", () => {
+	const ask = (data: Record<string, unknown>) => {
+		const frame = ev("session_ui", "s1", { id: "d1", method: "input", ...data });
+		return getSession(reduce(seeded(), frame, ctx()), S, "s1")?.dialog;
+	};
+
+	it("keeps the prefill an agent offered", () => {
+		const d = ask({ prompt: "Branch name?", prefill: "feat/ponytail" });
+		assert.equal(d?.prompt, "Branch name?");
+		assert.equal(d?.prefill, "feat/ponytail", "the suggested answer is the agent's, not ours to drop");
+	});
+
+	it("reads a confirm written as { message }", () => {
+		const d = ask({ method: "confirm", message: "Push to main?" });
+		assert.equal(d?.prompt, "Push to main?", "a confirm with no question in it is worse than no confirm");
+	});
+
+	it("does not invent a prefill when there is none", () => {
+		assert.equal(ask({ prompt: "Branch name?" })?.prefill, undefined);
+	});
+});

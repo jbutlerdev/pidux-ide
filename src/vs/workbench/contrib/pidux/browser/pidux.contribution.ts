@@ -59,7 +59,7 @@ import { groupByFile } from './presenceOverlay/actorMap.js';
 import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
-import { buildCreateSessionRequest, buildDialogResponseRequest, buildModeToggleRequest, buildPromptRequest, buildServerEntry, appendServerEntry } from './missionControl/requests.js';
+import { buildComponentActionRequest, buildCreateSessionRequest, buildDialogResponseRequest, buildModeToggleRequest, buildPromptRequest, buildServerEntry, appendServerEntry } from './missionControl/requests.js';
 import type { UiAction } from './missionControl/uiSurface.js';
 import { IPiduxService } from './piduxService.js';
 import type { ExecutionMode, InvolvedStrategy, ProposedChange } from './protocol.js';
@@ -438,9 +438,23 @@ void this.commandService.executeCommand('workbench.action.chat.newLocalChat')
 						line_.classList.add('pidux-line-clickable');
 						const action = line.action;
 						line_.addEventListener('click', () => {
-							const hash = row.id.indexOf('#');
-							const sessionIdPart = row.id.slice(serverId.length + 1, hash < 0 ? undefined : hash);
-							void this.pidux.perform(serverId, buildDialogResponseRequest(sessionIdPart, row.dialogId ?? row.id, action))
+							// A button on an agent's own card is a component_action, not a
+							// dialog answer. These were conflated — a card's button POSTed to
+							// …/ui with the component id — so the daemon found no pending
+							// dialog, the button visibly pressed, and the agent heard nothing.
+							// `sessionId` comes from the row rather than being sliced out of
+							// `id`, which a title containing '#' used to break.
+							const request = (row.componentId && row.sessionId)
+								? buildComponentActionRequest(
+									row.sessionId,
+									row.componentId,
+									line.actionName ?? (action.kind === 'cancel' ? 'cancel' : 'select'),
+									action.kind === 'value' ? action.value : undefined)
+								: buildDialogResponseRequest(
+									row.sessionId ?? row.id.slice(serverId.length + 1, row.id.indexOf('#') < 0 ? undefined : row.id.indexOf('#')),
+									row.dialogId ?? row.id,
+									action);
+							void this.pidux.perform(serverId, request)
 								.then(undefined, err => onUnexpectedError(err));
 						});
 					}
