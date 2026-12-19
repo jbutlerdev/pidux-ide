@@ -17,6 +17,7 @@ import {
 	initialState,
 	isStaleDialogResponse,
 	needsRehydrateOnLink,
+	type ServerLink,
 	orderServers,
 	orderSessions,
 	pendingChanges,
@@ -28,7 +29,6 @@ import {
 	upsertServer,
 } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/reducer.js";
 import type { HubEvent, MessageEntry, ProposedChange, SessionRow } from "../../../src/vs/workbench/contrib/pidux/browser/protocol.js";
-import type { ServerLink } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/reducer.js";
 
 const S = "srv";
 const T0 = 1_000_000;
