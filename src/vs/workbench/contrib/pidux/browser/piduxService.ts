@@ -33,6 +33,7 @@ import { InstantiationType, registerSingleton } from '../../../../platform/insta
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { PiduxState, parseServers, type ServerRef } from './piduxState.js';
+import { needsRehydrateOnLink } from './missionControl/reducer.js';
 import type { HttpRequest, HubEvent, SessionRow } from './protocol.js';
 
 /** extension → workbench: one hub frame that belongs to `serverId`. */
@@ -308,6 +309,17 @@ export class PiduxService extends Disposable implements IPiduxService {
 				latencyMs: typeof args.latencyMs === 'number' ? args.latencyMs : null,
 				error: typeof args.error === 'string' ? args.error : null,
 			});
+			// A socket that came back has to be re-filled, not resumed — see
+			// needsRehydrateOnLink for why a reconnect is not a continuation. The
+			// panels cannot ask for this themselves: from in here a dropped frame
+			// looks exactly like a quiet afternoon.
+			// The store is the one place link state lives; asking it what the server's
+			// link *was* (before this update lands) is what makes a reconnect a news
+			// event rather than a string that happens to say "connected".
+			const was = service.getState()?.getState().servers[args.serverId]?.link;
+			if (needsRehydrateOnLink(was, link)) {
+				void service.hydrateAll();
+			}
 			return true;
 		}));
 	}

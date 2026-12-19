@@ -16,6 +16,7 @@ import {
 	getSession,
 	initialState,
 	isStaleDialogResponse,
+	needsRehydrateOnLink,
 	orderServers,
 	orderSessions,
 	pendingChanges,
@@ -418,5 +419,29 @@ describe("subagent cards", () => {
 		st = reduce(st, pev("presence_update", "s1", { actor: { id: "agent:old", name: "old", kind: "agent" }, file: "a.ts", cursor: { line: 1, character: 0 } }), ctx(T0));
 		st = reduce(st, pev("presence_update", "s1", { actor: { id: "agent:new", name: "new", kind: "agent" }, file: "b.ts", cursor: { line: 1, character: 0 } }), ctx(T0 + 100));
 		assert.deepEqual(foldSubagents(st, S).map(c => c.name), ["new", "old"]);
+	});
+});
+
+describe("a link that came back has to be re-filled", () => {
+	it("re-hydrates on the way INTO connected, not while sitting in it", () => {
+		const cases: [string | undefined, string, boolean][] = [
+			// First connect: startup hydrates too, and hydrate is single-flight, so
+			// saying yes here costs nothing and covers the window whose startup
+			// hydrate ran before the extension knew about the server.
+			[undefined, "connected", true],
+			["reconnecting", "connected", true],
+			["down", "connected", true],
+			// The hub re-asserts "connected" on heartbeats and after every hydrate;
+			// yes here would poll the daemon for a state that has not changed.
+			["connected", "connected", false],
+			// Losing the link is not a reason to ask the daemon anything: it is the
+			// reason the answer would be stale.
+			["connected", "reconnecting", false],
+			["reconnecting", "down", false],
+			[undefined, "down", false],
+		];
+		for (const [was, now, want] of cases) {
+			assert.equal(needsRehydrateOnLink(was as any, now as any), want, `${String(was)} -> ${now}`);
+		}
 	});
 });

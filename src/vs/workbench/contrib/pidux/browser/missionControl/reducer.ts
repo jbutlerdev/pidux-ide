@@ -40,6 +40,23 @@ import { emptyPresence, evictStale, reducePresence, type ActorState, type Presen
 export type ServerId = string;
 export type SessionKey = string;
 export type ServerLink = 'connected' | 'reconnecting' | 'down';
+
+/**
+ * Whether a link transition means the window has to ask the daemon for its records
+ * again.
+ *
+ * A reconnect is not a continuation of the socket it replaces. The hub no longer
+ * drops frames on the floor — it disconnects a client it cannot write to, so the
+ * loss is loud rather than silent — but anything in flight when the socket died is
+ * still gone, and the pane cannot tell "nothing happened while you were away" from
+ * "you were not there when it happened". The daemon's rows are the only complete
+ * picture, so arriving at `connected` from anywhere else re-hydrates. Staying
+ * connected does not: that would poll the daemon every time the hub re-asserts a
+ * state that has not changed.
+ */
+export function needsRehydrateOnLink(prev: ServerLink | undefined, next: ServerLink): boolean {
+	return next === 'connected' && prev !== 'connected';
+}
 export type SessionLife =
 	| 'idle'
 	| 'running'
