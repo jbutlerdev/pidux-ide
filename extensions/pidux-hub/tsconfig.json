@@ -9,7 +9,12 @@
 	},
 	"include": [
 		"src/**/*",
-		"../../src/vscode-dts/vscode.d.ts"
+		"../../src/vscode-dts/vscode.d.ts",
+		// Find in Files and Quick Open come from proposed APIs, and vscode's build
+		// only shows an extension the d.ts files its manifest enables — listing one
+		// here without the manifest entry (or the other way round) fails hygiene.
+		"../../src/vscode-dts/vscode.proposed.fileSearchProvider.d.ts",
+		"../../src/vscode-dts/vscode.proposed.textSearchProvider.d.ts"
 	],
 	"exclude": [
 		// The *.test.ts files are the contract suite for the pure half of this
