@@ -21,7 +21,25 @@ rather than hidden.
    treat it like a password and prefer `https://` (behind a reverse proxy or Cloudflare
    Access) over exposing the port.
 
-2. **This app.** There is no installer yet — a beta tester builds it from the fork:
+2. **This app.** One tarball, Linux x64, no installer and no Node needed:
+
+   ```sh
+   curl -L -o pidux-ide.tar.gz "$(curl -s \
+     https://api.github.com/repos/jbutlerdev/pidux-ide/releases/tags/main \
+     | grep -o 'https://[^\"]*linux-x64.tar.gz' | head -1)"
+   tar xzf pidux-ide.tar.gz
+   ./pidux-ide-linux-x64/code-oss
+   ```
+
+   That is the **rolling build**: whatever the pipeline last passed, and
+   `pidux-ide-version.txt` in the directory names the commit it came from. It needs
+   the ordinary Electron system libraries (`libgtk-3-0`, `libnss3`, `libasound2t64`,
+   `libgbm1`) and nothing else. There is no updater yet — a new build is a new
+   tarball — and the first window is an ordinary Code-OSS: the pidux parts appear
+   once a daemon is connected.
+
+   <details>
+   <summary>Or build it yourself (the same thing the CI does, eleven commands)</summary>
 
    ```sh
    git clone https://github.com/jbutlerdev/pidux-ide && cd pidux-ide
@@ -30,11 +48,10 @@ rather than hidden.
    npm run electron                   # downloads the matching Electron
    npm run gulp compile-client
    npm run gulp compile-extension:pidux-hub
-   ./scripts/code.sh
+   ./scripts/code.sh                  # or: bash scripts/pidux-package-linux.sh
    ```
 
-   The first window is an ordinary Code-OSS. The pidux parts appear once a daemon is
-   connected.
+   </details>
 
 ## Connect a daemon
 
