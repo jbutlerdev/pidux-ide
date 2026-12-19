@@ -161,7 +161,7 @@ test('the anchor a folder search gets is a literal path, not a glob', () => {
   assert.deepEqual(anchorIncludes('a,b', ['x']), ['a\\,b/x']);
 });
 
-test("the user's excludes are read against the folder, not the root", () => {
+test('the user\'s excludes are read against the folder, not the root', () => {
   // The daemon answers in root-relative paths; "files to exclude" is written
   // relative to the folder being searched. Comparing them without converting
   // makes folder `sub` + exclude `sub/**` drop every hit — an empty Search view
