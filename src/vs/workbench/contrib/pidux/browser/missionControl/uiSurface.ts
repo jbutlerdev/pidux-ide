@@ -1,0 +1,218 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/**
+ * What the declarative-UI surface looks like, decided away from the DOM.
+ *
+ * The daemon already relays a hosted agent's `ctx.ui` dialogs, its notifications
+ * and its components; the Android app already draws all three; the reducer here
+ * already folds all three into the store. What was missing is the drawing, which
+ * meant a pi extension asking a question was heard on a phone and silently
+ * ignored on the desktop — an agent blocked waiting for an answer nobody can see
+ * is worse than one that errors.
+ *
+ * This module decides what to show and in what order, so the ordering rule that
+ * matters — a blocked agent outranks everything — is a test case rather than an
+ * accident of DOM order.
+ */
+
+import type { Component, ComponentNode } from '../protocol.js';
+import type { PendingDialog, SessionNotification } from './reducer.js';
+
+export interface UiSessionRef {
+	serverId: string;
+	sessionId: string;
+	/** The session's own label, so the row says who is asking. */
+	sessionName: string;
+}
+
+export type UiAction =
+	| { readonly kind: 'value'; readonly value: string }
+	| { readonly kind: 'confirm'; readonly confirmed: boolean }
+	| { readonly kind: 'cancel' };
+
+export interface UiButton {
+	readonly label: string;
+	readonly action: UiAction;
+	/** True for the button that dismisses without answering. */
+	readonly dismiss: boolean;
+}
+
+export interface DialogRow {
+	readonly who: UiSessionRef;
+	readonly dialog: PendingDialog;
+	readonly buttons: readonly UiButton[];
+	/** True when a free-text answer is expected, so the pane draws an input. */
+	readonly wantsText: boolean;
+}
+
+export interface NotificationRow {
+	readonly who: UiSessionRef;
+	readonly note: SessionNotification;
+}
+
+export interface ComponentLine {
+	readonly kind: 'text' | 'item' | 'pair' | 'progress' | 'button';
+	readonly text: string;
+	readonly depth: number;
+	readonly tone?: string;
+	readonly done?: boolean;
+	readonly value?: number;
+	readonly max?: number;
+	readonly action?: UiAction;
+}
+
+export interface ComponentRow {
+	readonly who: UiSessionRef;
+	readonly title: string;
+	readonly lines: readonly ComponentLine[];
+}
+
+/**
+ * What a dialog can be answered with.
+ *
+ * `select` arrives as an `options` list, `confirm` as a yes/no question and
+ * `input`/`editor` as free text with a placeholder — the three shapes pi's
+ * `ctx.ui` offers, and the reason the pane needs three widgets rather than one
+ * generic button. An unknown method still gets a Cancel: an agent that will not
+ * stop waiting for a reply must always be defeatable, which is the whole point
+ * of rendering dialogs before anything else.
+ */
+export function dialogButtons(dialog: PendingDialog): readonly UiButton[] {
+	const buttons: UiButton[] = [];
+	const options = dialog.options ?? [];
+	if (options.length) {
+		for (const option of options) {
+			if (typeof option === 'string' && option) {
+				buttons.push({ label: option, action: { kind: 'value', value: option }, dismiss: false });
+			}
+		}
+	}
+	const method = (dialog.method ?? '').toLowerCase();
+	if (!options.length && (method.includes('confirm') || method.includes('approve') || method.includes('permission'))) {
+		buttons.push({ label: 'Yes', action: { kind: 'confirm', confirmed: true }, dismiss: false });
+		buttons.push({ label: 'No', action: { kind: 'confirm', confirmed: false }, dismiss: false });
+	}
+	buttons.push({ label: 'Cancel', action: { kind: 'cancel' }, dismiss: true });
+	return buttons;
+}
+
+/** Whether the pane should offer a text box for this dialog. */
+export function dialogWantsText(dialog: PendingDialog): boolean {
+	if ((dialog.options ?? []).length) {
+		return false;
+	}
+	const method = (dialog.method ?? '').toLowerCase();
+	if (method.includes('confirm') || method.includes('approve') || method.includes('permission')) {
+		return false;
+	}
+	return true;
+}
+
+/**
+ * Rows in the order a human should meet them.
+ *
+ * Blocked agents first — a session waiting on a dialog is doing nothing else, and
+ * the wait is invisible unless someone says so — then notifications (newest
+ * first, urgency is pi's own hint), then components, which are decoration that
+ * can wait its turn.
+ */
+export function pendingDialogs(sessions: readonly { who: UiSessionRef; dialog: PendingDialog | null }[]): readonly DialogRow[] {
+	const rows: DialogRow[] = [];
+	for (const s of sessions) {
+		if (!s.dialog) {
+			continue;
+		}
+		rows.push({
+			who: s.who,
+			dialog: s.dialog,
+			buttons: dialogButtons(s.dialog),
+			wantsText: dialogWantsText(s.dialog),
+		});
+	}
+	// The agent that has been waiting longest is the one holding up work.
+	return rows.sort((a, b) => a.dialog.requestedAt - b.dialog.requestedAt);
+}
+
+export function pendingNotifications(sessions: readonly { who: UiSessionRef; notifications: readonly SessionNotification[] }[]): readonly NotificationRow[] {
+	const rows: NotificationRow[] = [];
+	for (const s of sessions) {
+		for (const note of s.notifications) {
+			rows.push({ who: s.who, note });
+		}
+	}
+	const rank = (urgency: string) => (urgency === 'important' || urgency === 'high' ? 0 : urgency === 'low' ? 2 : 1);
+	return rows.sort((a, b) => rank(a.note.urgency) - rank(b.note.urgency) || b.note.at - a.note.at);
+}
+
+/**
+ * A component tree, flattened to lines a list pane can show.
+ *
+ * This is deliberately not a widget renderer: the pane is a list of rows, and a
+ * second layout engine inside it would be a second UI toolkit to keep in step
+ * with the Android one. Indentation carries the nesting, which is enough for a
+ * person to read what the agent wanted to show — and a component nobody can read
+ * at all is what this replaces.
+ */
+export function flattenComponent(node: ComponentNode | undefined, depth = 0): readonly ComponentLine[] {
+	if (!node || typeof node !== 'object') {
+		return [];
+	}
+	const out: ComponentLine[] = [];
+	const type = (node.type ?? '').toLowerCase();
+	const label = typeof node.label === 'string' ? node.label : typeof node.title === 'string' ? node.title : undefined;
+	const text = typeof node.text === 'string' ? node.text : label ?? '';
+
+	if (type === 'progress' || (typeof node.value === 'number' && typeof node.max === 'number')) {
+		out.push({ kind: 'progress', text, depth, tone: node.tone, value: node.value, max: node.max });
+	} else if (text) {
+		// A node with a title and no text is a heading; one with text is prose.
+		out.push({ kind: 'text', text, depth, tone: node.tone ?? (typeof node.title === 'string' ? 'heading' : undefined) });
+	}
+
+	for (const item of node.items ?? []) {
+		const label = typeof item?.label === 'string' ? item.label.trim() : '';
+		if (!label) {
+			continue; // a null or blank entry from a malformed component is not a row
+		}
+		out.push({ kind: 'item', text: label, depth: depth + 1, done: !!item?.done, tone: item?.note ? 'muted' : undefined });
+	}
+	for (const [key, value] of node.rows ?? []) {
+		out.push({ kind: 'pair', text: `${key}: ${value ?? ''}`, depth: depth + 1 });
+	}
+	for (const button of node.buttons ?? []) {
+		const value = typeof button?.value === 'string' ? button.value : button?.label ?? '';
+		out.push({
+			kind: 'button',
+			text: button?.label ?? value,
+			depth: depth + 1,
+			tone: button?.tone,
+			action: button?.action === 'cancel' ? { kind: 'cancel' } : { kind: 'value', value },
+		});
+	}
+	for (const child of node.children ?? []) {
+		out.push(...flattenComponent(child, depth + 1));
+	}
+	for (const tab of node.tabs ?? []) {
+		if (tab?.label) {
+			out.push({ kind: 'text', text: tab.label, depth: depth + 1, tone: 'heading' });
+		}
+		for (const child of tab?.children ?? []) {
+			out.push(...flattenComponent(child, depth + 2));
+		}
+	}
+	return out;
+}
+
+/** Components of one session, as rows. Empty title falls back to the id. */
+export function componentRows(who: UiSessionRef, components: Record<string, Component>): readonly ComponentRow[] {
+	return Object.values(components ?? {}).map(c => ({
+		who,
+		// Trimmed: a component whose title is whitespace would render an
+		// unlabelled block, which reads as broken rather than as untitled.
+		title: (c?.title ?? '').trim() || c?.id || 'component',
+		lines: flattenComponent(c?.tree),
+	}));
+}

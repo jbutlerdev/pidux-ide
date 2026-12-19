@@ -1683,3 +1683,78 @@ test('a person with nothing configured connects a daemon from the palette', asyn
 		await wb.close();
 	}
 });
+
+test('an agent blocked on a question is answered from the Sessions pane', async () => {
+	// fakePi must be configured, not merely present: without the script file
+	// fakepi never learns its sessionsDir, so it writes no transcript and the
+	// proof below has nothing to read.
+	const a = await startServer('uidialog', { files: { 'a.txt': 'x\n' }, fakePi: { replyText: 'noted' } });
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+
+		// fakepi prints an `extension_ui_request` and blocks until the daemon
+		// forwards an answer into its stdin — the same shape pi's extension host
+		// produces when a tool calls ctx.ui.select. The tag names the dialog so two
+		// runs cannot answer each other's question.
+		const tag = `e2e${Date.now()}`;
+		const created = await api(a, 'POST', '/api/sessions', {
+			cwd: a.root,
+			name: `asks-${tag}`,
+			prompt: `ASK-${'UI'}-${tag} which colour`,
+		});
+		expect(created.status, `the daemon refused the session: ${JSON.stringify(created.json)}`).toBeLessThan(300);
+		const sessionId: string = created.json.id;
+
+		// The session row first. If the pane cannot even show the session, waiting
+		// for the question tells you nothing about which half is broken — and in a
+		// warm suite the two failures look identical.
+		await expect
+			.poll(async () => wb.window.locator('.pidux-row-session').count(),
+				{ timeout: 60_000, message: `the pane never listed session ${sessionId} at all` })
+			.toBeGreaterThan(0);
+
+		const row = wb.window.locator(`.pidux-row-dialog[data-dialog-id="dlg-${tag}"]`);
+		await expect
+			.poll(async () => (await row.count()) > 0,
+				{ timeout: 60_000, message: 'the blocked question never reached the pane — an agent waiting for an answer nobody can see' })
+			.toBe(true);
+		await expect(row.first()).toContainText('Pick a colour');
+		// Who is asking is on the row: with two sessions blocked at once, an
+		// unattributed question is a coin flip.
+		await expect(row.first()).toContainText(`asks-${tag}`);
+
+		await row.getByRole('button', { name: 'blue', exact: true }).click({ timeout: 20_000 });
+
+		// Did the daemon take the answer? Ask the server, not the DOM: if its own
+		// row still says a dialog is pending, the POST never landed and the fault
+		// is on this side of the wire.
+		const dialogStillPending = async () => {
+			const res = await api(a, 'GET', '/api/sessions');
+			const s = (res.json as any[]).find(x => x.id === sessionId);
+			return `${s?.dialog === null || s?.dialog === undefined ? 'cleared' : JSON.stringify(s?.dialog)}`;
+		};
+		await expect.poll(dialogStillPending, { timeout: 30_000, message: 'the daemon still holds the question — the client never answered it' }).toBe('cleared');
+
+		// The pane's own proof: the daemon broadcasts `ui_resolved` when anyone
+		// answers, so the row has to go.
+		await expect(row, 'the question stayed on screen after it was answered').toHaveCount(0, { timeout: 30_000 });
+
+		// The daemon's proof, and the only one that matters: the agent's reply
+		// carries the value it was handed. That text exists only if the click
+		// travelled POST …/ui → the child's stdin → back into the transcript.
+		const messages = async () => {
+			const res = await api(a, 'GET', `/api/sessions/${sessionId}/messages`);
+			return JSON.stringify(res.json);
+		};
+		let seen = '';
+		await expect
+			.poll(async () => { seen = await messages(); return seen; },
+				{ timeout: 40_000, message: 'the answer never reached the agent — the round trip is broken somewhere' })
+			.toContain('answer=');
+		expect(seen.includes('answer=blue'), `the agent reported: ${seen.slice(0, 400)}`).toBe(true);
+	} finally {
+		await wb.close();
+	}
+});

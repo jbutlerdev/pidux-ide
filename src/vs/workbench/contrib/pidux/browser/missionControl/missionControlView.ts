@@ -12,6 +12,7 @@
  */
 import { type MissionState, foldSubagents, orderServers, orderSessions, pendingChanges, serverBadge } from './reducer.js';
 import type { StripRow } from './missionControlContribution.js';
+import { componentRows, dialogButtons, dialogWantsText, pendingDialogs, type UiSessionRef } from './uiSurface.js';
 
 const LIFE_TONE: Record<string, StripRow['tone']> = {
 	running: 'ok',
@@ -71,6 +72,11 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** `now` is injected so the same row can be asserted at a fixed instant in tests. */
 export function renderMissionStrip(state: MissionState, now: number): StripRow[] {
 	const rows: StripRow[] = [];
+	// Sessions blocked on a question are lifted to the top of the whole pane,
+	// oldest wait first. A session that cannot continue until someone answers is
+	// the only thing in here that is doing nothing while looking like it is doing
+	// something, and Android already puts it first.
+	const waiting: { who: UiSessionRef; dialog: import('./reducer.js').PendingDialog | null }[] = [];
 	for (const serverId of orderServers(state)) {
 		const badge = serverBadge(state, serverId)!;
 		rows.push({
@@ -117,6 +123,8 @@ export function renderMissionStrip(state: MissionState, now: number): StripRow[]
 			if (when) {
 				meta.push(when);
 			}
+			const who: UiSessionRef = { serverId, sessionId: s.id, sessionName: label };
+			waiting.push({ who, dialog: s.dialog });
 			rows.push({
 				kind: 'session',
 				id: `${serverId}/${s.id}`,
@@ -139,7 +147,49 @@ export function renderMissionStrip(state: MissionState, now: number): StripRow[]
 					'pidux.session.canSteer': s.life === 'running' || s.life === 'compacting',
 				},
 			});
+			// What the agent asked us to show, under the thing that asked. The
+			// reducer has folded all of this for a long time; the desktop was the
+			// surface that never drew any of it.
+			for (const n of s.notifications) {
+				rows.push({
+					kind: 'notify',
+					id: `${serverId}/${s.id}#notify-${n.id}`,
+					label: n.text,
+					tone: n.urgency === 'important' || n.urgency === 'high' ? 'warn' : 'muted',
+					description: label,
+					context: { 'pidux.notify.urgency': n.urgency },
+				});
+			}
+			for (const row of componentRows(who, s.components)) {
+				rows.push({
+					kind: 'component',
+					id: `${serverId}/${s.id}#cmp-${row.title}`,
+					label: row.title,
+					tone: 'muted',
+					description: label,
+					lines: row.lines,
+					context: { 'pidux.component.lines': row.lines.length },
+				});
+			}
 		}
 	}
-	return rows;
+
+	const blocked: StripRow[] = [];
+	for (const d of pendingDialogs(waiting)) {
+		const asked = ago(new Date(d.dialog.requestedAt).toISOString(), now);
+		blocked.push({
+			kind: 'dialog',
+			id: `${d.who.serverId}/${d.who.sessionId}#dlg-${d.dialog.id}`,
+			label: d.dialog.prompt || d.dialog.title || d.dialog.method,
+			tone: 'warn',
+			status: 'waiting for you',
+			description: `${d.who.sessionName} · asked ${asked ?? 'just now'}`,
+			dialogId: d.dialog.id,
+			buttons: dialogButtons(d.dialog),
+			wantsText: dialogWantsText(d.dialog),
+			title: `${d.dialog.title ?? d.dialog.method}\n${d.who.serverId} / ${d.who.sessionId}`,
+			context: { 'pidux.dialog.method': d.dialog.method, 'pidux.dialog.hasOptions': (d.dialog.options ?? []).length > 0 },
+		});
+	}
+	return blocked.concat(rows);
 }
