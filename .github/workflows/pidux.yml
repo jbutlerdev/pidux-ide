@@ -92,6 +92,9 @@ jobs:
   e2e:
     name: panels e2e (Electron + real daemons)
     runs-on: ubuntu-24.04
+    # Publishing the rolling tarball below writes a release asset.
+    permissions:
+      contents: write
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -168,3 +171,30 @@ jobs:
           PIDUXD_BIN: ${{ github.workspace }}/.pidux-bin/piduxd
           PIDUX_FAKE_PI_BIN: ${{ github.workspace }}/.pidux-bin/fakepi/fakepi
         run: xvfb-run -a npx playwright test test/e2e/pidux.spec.ts
+
+      # The thing a beta tester actually downloads, built in the job that just
+      # proved this exact tree boots and drives a real daemon — not in a second
+      # job that rebuilds it and could publish bytes no test ever launched.
+      # Only on pushes: a PR has nothing to publish and no business writing
+      # ~1 GB to a release.
+      - name: production bundle
+        if: github.event_name == 'push'
+        # out-vscode/, which is where the bundled stylesheet comes from — a
+        # package made from out/ boots to a white window (see the script header).
+        run: npm run gulp vscode-linux-x64
+      - name: package the linux tarball
+        if: github.event_name == 'push'
+        run: bash scripts/pidux-package-linux.sh "$GITHUB_WORKSPACE/dist"
+
+      - name: publish it on the rolling prerelease
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          # The floating `main` tag: one prerelease that always carries the
+          # newest build, so a tester's link never rots.
+          tag_name: main
+          prerelease: true
+          name: pidux-ide (rolling build)
+          body_path: dist/pidux-ide-version.txt
+          files: dist/pidux-ide-*-linux-x64.tar.gz
+          fail_on_unexisting_tag: false
