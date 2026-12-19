@@ -122,3 +122,36 @@ test('a component with no title is still attributable', () => {
 	const rows = componentRows(who, components);
 	assert.deepEqual(rows.map(r => r.title).sort(), ['c1', 'c2'], 'an empty title falls back to the id, not to blank');
 });
+
+// The click needs the component's own id: the daemon keys components by
+// (session, id) and `component_action` names it. Deriving the name from the
+// title — which is what the row used to carry — means a renamed component is
+// answered under the wrong key and the agent never hears the press.
+test('a text node styled by the agent keeps that emphasis', () => {
+	const who = { serverId: 'srv', sessionId: 's1', sessionName: 'w' };
+	const rows = componentRows(who, {
+		c: {
+			id: 'c', title: 'T', updated_at: 'x',
+			tree: { type: 'card', children: [{ type: 'text', text: 'Build failed', style: 'title' }, { type: 'text', text: 'see log', style: 'muted' }] },
+		},
+	});
+	const texts = rows[0].lines.filter(l => l.kind === 'text');
+	assert.equal(texts[0].tone, 'heading', 'style:title is the agent saying this is a heading');
+	assert.equal(texts[1].tone, 'muted');
+});
+
+test('a component row carries the id the action route needs', () => {
+	const who = { serverId: 'srv', sessionId: 's1', sessionName: 'worker' };
+	const rows = componentRows(who, {
+		'deploy-card': { id: 'deploy-card', title: 'Deploy', tree: { type: 'card', buttons: [{ label: 'Ship it', action: 'approve', value: 'yes' }] }, updated_at: 'x' },
+	});
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0].id, 'deploy-card');
+	assert.equal(rows[0].title, 'Deploy');
+	const pressed = rows[0].lines.filter(l => l.kind === 'button');
+	assert.equal(pressed.length, 1, 'a button-row still draws as a line, but it has to be the pressable kind');
+	assert.deepEqual(pressed[0].action, { kind: 'value', value: 'yes' });
+	// The name the agent gave the button is what component_action carries; a
+	// flatten that keeps only the label sends a press nobody recognises.
+	assert.equal(pressed[0].actionName, 'approve');
+});

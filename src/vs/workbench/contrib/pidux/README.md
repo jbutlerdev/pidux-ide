@@ -4,7 +4,8 @@ The workbench side of protocol v2 (see `docs/protocol-v2.md` at the repo root �
 that file is the contract, this directory is one side of it).
 
 Three panels ship: **Mission Control** (servers, sessions, subagent cards, steer
-and abort), **Changes to review** (involved-mode hunks, per-hunk accept/reject)
+and abort — plus what an agent asks of you: a dialog to answer, a notification,
+or a card of its own whose buttons reach it), **Changes to review** (involved-mode hunks, per-hunk accept/reject)
 and **Presence** (who is in which file). They are registered from
 `browser/pidux.contribution.ts`, which `workbench.common.main.ts` imports —
 container, three `ViewPane`s, the commands behind their buttons.

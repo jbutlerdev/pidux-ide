@@ -712,6 +712,58 @@ test('the diff-review pane shows a proposed change and accepting it writes the f
 	}
 });
 
+// Declarative components over the list route + the action route. The card is
+// published BEFORE the window opens, so nothing could have arrived over the
+// socket: if it shows, `GET …/components` (the bridge whitelist entry the panels
+// did not have) drew it. The click then has to reach `POST …/component_action` —
+// only that route dismisses a component. The click used to fall through to the
+// dialog answer route with a component id, which pressed the button visibly and
+// told the daemon nothing at all.
+test('an agent\'s own card survives a reopen and its button reaches the daemon', async () => {
+	const a = await startServer('components');
+	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'card publisher' });
+	const sessionId = created.json.id as string;
+	const publish = async (id: string, title: string) => api(a, 'POST', `/api/sessions/${sessionId}/component`, {
+		id,
+		title,
+		tree: {
+			type: 'card',
+			children: [{ type: 'text', text: `the words of ${id}`, style: 'title' }],
+			buttons: [{ label: 'Dismiss', action: 'dismiss', value: id }],
+		},
+	});
+	expect((await publish('deploy-card', 'Ship the release')).status).toBe(200);
+
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		const card = wb.window.locator('.pidux-row-component', { hasText: 'Ship the release' });
+		await card.waitFor({ state: 'visible', timeout: 90_000 });
+		await expect(card).toContainText('the words of deploy-card', 'the tree has to flatten into readable lines, not just a title');
+
+		const dismiss = card.locator('.pidux-line-button', { hasText: 'Dismiss' });
+		await dismiss.scrollIntoViewIfNeeded();
+		await dismiss.click();
+
+		// The daemon is the oracle: dismissing is the one thing only the component
+		// route does, so an empty listing is proof the press went to the right URL.
+		await expect.poll(async () => {
+			const r = await api(a, 'GET', `/api/sessions/${sessionId}/components`);
+			const list = Array.isArray(r.json) ? r.json : r.json?.components ?? [];
+			return list.some((c: { id?: string }) => c?.id === 'deploy-card');
+		}, { timeout: 60_000, message: 'the button press never reached POST …/component_action' }).toBe(false);
+		await expect(card).toHaveCount(0, 'the pane kept advertising a card the daemon had already dismissed');
+
+		// …and the row can still be drawn, so the assertion above was not watching a
+		// pane that stopped rendering altogether.
+		expect((await publish('second-card', 'A second card')).status).toBe(200);
+		await expect(wb.window.locator('.pidux-row-component', { hasText: 'A second card' })).toBeVisible({ timeout: 90_000 });
+	} finally {
+		await wb.close();
+	}
+});
+
 test('a rejected change never touches the file', async () => {
 	const a = await startServer('reject');
 	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'reject run' });

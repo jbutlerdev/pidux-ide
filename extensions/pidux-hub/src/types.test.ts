@@ -17,6 +17,13 @@ describe('bridge request whitelist', () => {
 	const allowed = [
 		['GET', '/api/sessions'],
 		['GET', '/api/sessions/s%201/changes'],
+		// A window opened after a component was published, or after a reconnect, can
+		// only see the card if the panels can ask for it: the hub keeps no backlog, so
+		// the list route is the one thing that can redraw the pane.
+		['GET', '/api/sessions/s%201/components'],
+		// Declarative button-rows are the agent's own UI; the click has to reach the
+		// publisher or the card is a picture.
+		['POST', '/api/sessions/s1/component_action'],
 		['GET', '/api/fs/roots'],
 		['POST', '/api/sessions/s1/abort'],
 		['POST', '/api/sessions/s1/prompt'],
@@ -44,6 +51,11 @@ describe('bridge request whitelist', () => {
 		['GET', '/etc/passwd', /refusing to fetch/, 'absolute path outside the API'],
 		['GET', 'https://evil.example/api/sessions', /refusing to fetch/, 'absolute URL that would leak the token'],
 		['GET', '/api/sessions/../secrets', /not a route/, 'traversal inside /api/'],
+		// Acting on a component is allowed; *authoring* one is not. A panel that could
+		// publish could put the agent's own card in front of the user with the agent
+		// never having asked.
+		['POST', '/api/sessions/s1/components', /not a route/, 'publishing a component from the panel'],
+		['DELETE', '/api/sessions/s1/components', /not a route/, 'removing a component from the panel'],
 		['POST', '/api/fs/write', /not a route/, `the filesystem is the provider's, not the panels'`],
 		['DELETE', '/api/sessions', /not a route/, 'wrong verb for a permitted path'],
 		['POST', '/api/sessions/s1/mode', /not a route/, 'the mode route is PUT, and a POST must not reach it either'],

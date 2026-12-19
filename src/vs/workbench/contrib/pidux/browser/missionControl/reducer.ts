@@ -97,6 +97,8 @@ export interface PendingDialog {
 	method: string;
 	title?: string;
 	prompt?: string;
+	/** The agent's suggested answer for an input/editor dialog — kept, not guessed. */
+	prefill?: string;
 	options?: string[];
 	placeholder?: string;
 	multi?: boolean;
@@ -481,7 +483,10 @@ export function reduce(state: MissionState, ev: HubEvent, ctx: ReduceContext): M
 				id: data.id,
 				method: data.method,
 				title: data.title,
-				prompt: data.prompt ?? data.text,
+				// `message` because that is what pi writes for a confirm; a confirm
+				// rendered without its question is worse than one that never appeared.
+				prompt: data.prompt ?? data.text ?? data.message,
+				prefill: data.prefill,
 				options: data.options,
 				placeholder: data.placeholder,
 				multi: data.multi,

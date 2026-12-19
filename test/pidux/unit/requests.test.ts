@@ -11,6 +11,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
 	buildAbortRequest,
+	buildComponentActionRequest,
+	buildComponentsRequest,
 	schemeForBareAddress,
 	buildCommandPalette,
 	buildCommandRequest,
@@ -397,5 +399,36 @@ describe('schemeForBareAddress', () => {
 		const draft = buildServerEntry([], '127.0.0.1:8891', 't');
 		assert.ok(draft.ok);
 		assert.equal(draft.server.baseUrl, 'http://127.0.0.1:8891');
+	});
+});
+
+// Declarative components: the pane shows a card the agent published, and a
+// button-row on that card has to reach the agent. The bridge previously refused
+// both routes, and the click fell back to the DIALOG answer route with a
+// component id in it — which the daemon never matched to anything, so the button
+// looked pressed and nothing happened anywhere.
+describe('component requests', () => {
+	it("asks the daemon for one session's components", () => {
+		const req = buildComponentsRequest('s 1');
+		assert.equal(req.method, 'GET');
+		assert.equal(req.path, '/api/sessions/s%201/components');
+	});
+
+	it("sends a button press as the daemon's component_action route wants it", () => {
+		const req = buildComponentActionRequest('s1', 'deploy-card', 'approve', 'yes');
+		assert.equal(req.method, 'POST');
+		assert.equal(req.path, '/api/sessions/s1/component_action');
+		assert.deepEqual(req.body, { id: 'deploy-card', action: 'approve', value: 'yes' });
+	});
+
+	it('omits a value the button never had, rather than inventing one', () => {
+		const req = buildComponentActionRequest('s1', 'card', 'dismiss');
+		assert.deepEqual(req.body, { id: 'card', action: 'dismiss' });
+	});
+
+	it('refuses to name no component, and no action', () => {
+		assert.throws(() => buildComponentActionRequest('s1', '', 'approve'), /component/);
+		assert.throws(() => buildComponentActionRequest('s1', 'card', '  '), /action/);
+		assert.throws(() => buildComponentsRequest('  '), /session/);
 	});
 });

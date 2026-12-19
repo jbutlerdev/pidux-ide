@@ -312,6 +312,46 @@ export function buildDialogResponseRequest(sessionId: string, dialogId: string, 
 	return { method: 'POST', path: `/api/sessions/${enc(sessionId, 'session id')}/ui`, body };
 }
 
+/**
+ * `GET /api/sessions/{id}/components` — the declarative cards an agent published.
+ *
+ * The hub keeps no backlog and replays nothing, so a window opened after the
+ * publish — or reopened after an eviction — sees no cards at all unless a list
+ * route can redraw them. That rule is in protocol-v2 precisely so a pane is never
+ * stuck on whatever frames happened to arrive while it was looking.
+ */
+export function buildComponentsRequest(sessionId: string): HttpRequest {
+	return { method: 'GET', path: `/api/sessions/${enc(assertNonEmpty(sessionId, 'session id'), 'session id')}/components` };
+}
+
+/**
+ * `POST /api/sessions/{id}/component_action` — a button on an agent's own card.
+ *
+ * This is the route that was missing from the bridge whitelist, and the click
+ * handler coped by POSTing to the dialog answer route with a component id in it:
+ * the daemon never matched it to a pending dialog, so the button visibly pressed
+ * and nothing anywhere heard about it. `action` is the agent's own verb, sent
+ * verbatim (the daemon handles "dismiss" itself and relays everything else to
+ * whoever published the card).
+ */
+export function buildComponentActionRequest(
+	sessionId: string,
+	componentId: string,
+	action: string,
+	value?: string,
+): HttpRequest {
+	const id = assertNonEmpty(componentId, 'component id');
+	const verb = (action ?? '').trim();
+	if (!verb) {
+		throw new Error('a component action needs the agent\'s verb for the button');
+	}
+	const body: Record<string, unknown> = { id, action: verb };
+	if (value !== undefined) {
+		body.value = value;
+	}
+	return { method: 'POST', path: `/api/sessions/${enc(assertNonEmpty(sessionId, 'session id'), 'session id')}/component_action`, body };
+}
+
 // ─── Adding a daemon ─────────────────────────────────────────────────────────
 
 export interface NewServerDraft {

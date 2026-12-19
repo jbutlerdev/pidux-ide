@@ -163,11 +163,13 @@ export function renderMissionStrip(state: MissionState, now: number): StripRow[]
 			for (const row of componentRows(who, s.components)) {
 				rows.push({
 					kind: 'component',
-					id: `${serverId}/${s.id}#cmp-${row.title}`,
+					id: `${serverId}/${s.id}#cmp-${row.id}`,
 					label: row.title,
 					tone: 'muted',
 					description: label,
 					lines: row.lines,
+					componentId: row.id,
+					sessionId: s.id,
 					context: { 'pidux.component.lines': row.lines.length },
 				});
 			}
@@ -179,6 +181,9 @@ export function renderMissionStrip(state: MissionState, now: number): StripRow[]
 		const asked = ago(new Date(d.dialog.requestedAt).toISOString(), now);
 		blocked.push({
 			kind: 'dialog',
+			// The answer route needs the session; keeping it on the row beats slicing
+			// it back out of the row id (which a title containing '#' used to break).
+			sessionId: d.who.sessionId,
 			id: `${d.who.serverId}/${d.who.sessionId}#dlg-${d.dialog.id}`,
 			label: d.dialog.prompt || d.dialog.title || d.dialog.method,
 			tone: 'warn',

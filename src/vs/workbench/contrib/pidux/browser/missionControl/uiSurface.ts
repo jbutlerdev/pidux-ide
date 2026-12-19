@@ -62,10 +62,15 @@ export interface ComponentLine {
 	readonly value?: number;
 	readonly max?: number;
 	readonly action?: UiAction;
+	/** `button` lines: the agent's verb for this button, sent verbatim. */
+	readonly actionName?: string;
 }
+
 
 export interface ComponentRow {
 	readonly who: UiSessionRef;
+	/** The component's own id — what POST …/component_action has to name. */
+	readonly id: string;
 	readonly title: string;
 	readonly lines: readonly ComponentLine[];
 }
@@ -168,8 +173,17 @@ export function flattenComponent(node: ComponentNode | undefined, depth = 0): re
 	if (type === 'progress' || (typeof node.value === 'number' && typeof node.max === 'number')) {
 		out.push({ kind: 'progress', text, depth, tone: node.tone, value: node.value, max: node.max });
 	} else if (text) {
-		// A node with a title and no text is a heading; one with text is prose.
-		out.push({ kind: 'text', text, depth, tone: node.tone ?? (typeof node.title === 'string' ? 'heading' : undefined) });
+		// `style` is the field the agent actually writes ("title" / "muted" /
+		// "mono") and what the Android renderer reads; `tone` is what our own
+		// daemon-rendered cards use. A flatten that reads only one of them prints
+		// the agent's heading in body type on one platform and not the other.
+		const styled = node.style === 'title' ? 'heading' : node.style === 'muted' ? 'muted' : undefined;
+		out.push({
+			kind: 'text',
+			text,
+			depth,
+			tone: node.tone ?? styled ?? (typeof node.title === 'string' ? 'heading' : undefined),
+		});
 	}
 
 	for (const item of node.items ?? []) {
@@ -190,6 +204,10 @@ export function flattenComponent(node: ComponentNode | undefined, depth = 0): re
 			depth: depth + 1,
 			tone: button?.tone,
 			action: button?.action === 'cancel' ? { kind: 'cancel' } : { kind: 'value', value },
+			// The agent's own verb for this button ('approve', 'dismiss', a
+			// command name). Dropping it here is what made a pressed button mean
+			// nothing: there was no name left to send.
+			actionName: typeof button?.action === 'string' ? button.action : undefined,
 		});
 	}
 	for (const child of node.children ?? []) {
@@ -208,11 +226,15 @@ export function flattenComponent(node: ComponentNode | undefined, depth = 0): re
 
 /** Components of one session, as rows. Empty title falls back to the id. */
 export function componentRows(who: UiSessionRef, components: Record<string, Component>): readonly ComponentRow[] {
-	return Object.values(components ?? {}).map(c => ({
+	return Object.entries(components ?? {}).map(([key, c]) => ({
 		who,
+		// The store key is the component's identity on the wire: component_action
+		// names it, so the row that draws the card has to keep it. Deriving a name
+		// from the title means a renamed component is answered under the wrong key.
+		id: c?.id || key,
 		// Trimmed: a component whose title is whitespace would render an
 		// unlabelled block, which reads as broken rather than as untitled.
-		title: (c?.title ?? '').trim() || c?.id || 'component',
+		title: (c?.title ?? '').trim() || c?.id || key || 'component',
 		lines: flattenComponent(c?.tree),
 	}));
 }
