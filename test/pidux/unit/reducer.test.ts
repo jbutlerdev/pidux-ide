@@ -28,6 +28,7 @@ import {
 	upsertServer,
 } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/reducer.js";
 import type { HubEvent, MessageEntry, ProposedChange, SessionRow } from "../../../src/vs/workbench/contrib/pidux/browser/protocol.js";
+import type { ServerLink } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/reducer.js";
 
 const S = "srv";
 const T0 = 1_000_000;
@@ -424,7 +425,7 @@ describe("subagent cards", () => {
 
 describe("a link that came back has to be re-filled", () => {
 	it("re-hydrates on the way INTO connected, not while sitting in it", () => {
-		const cases: [string | undefined, string, boolean][] = [
+		const cases: [ServerLink | undefined, ServerLink, boolean][] = [
 			// First connect: startup hydrates too, and hydrate is single-flight, so
 			// saying yes here costs nothing and covers the window whose startup
 			// hydrate ran before the extension knew about the server.
@@ -441,7 +442,7 @@ describe("a link that came back has to be re-filled", () => {
 			[undefined, "down", false],
 		];
 		for (const [was, now, want] of cases) {
-			assert.equal(needsRehydrateOnLink(was as any, now as any), want, `${String(was)} -> ${now}`);
+			assert.equal(needsRehydrateOnLink(was, now), want, `${String(was)} -> ${now}`);
 		}
 	});
 });
