@@ -59,7 +59,15 @@ rsync -a \
 	--exclude '**/*.js.map' \
 	--exclude '**/test/**' \
 	--exclude '**/node_modules/.cache/**' \
+	--exclude 'vscode-api-tests/' \
+	--exclude 'vscode-test-resolver/' \
+	--exclude 'vscode-colorize-tests/' \
+	--exclude 'vscode-colorize-perf-tests/' \
 	extensions/ "$APP/resources/app/extensions/"
+
+# The four vscode-* extensions are harnesses for vscode's own tests; shipped, they
+# arrive in a tester's extension host and one of them even registers a chat
+# participant ("api-test.participant") that nothing in this product asks for.
 # The copilot SDK goes in the bin. It is inert in this product (nothing registers
 # an agent host that would load it) but it is 60 MB of Microsoft code sitting in a
 # pidux artifact, and the residue check exists precisely so upstream merges cannot
@@ -70,6 +78,20 @@ rsync -a --exclude '**/*.js.map' \
 	--exclude '@microsoft/copilot-sdk/' \
 	--exclude '@microsoft/copilot-sdk-linux-x64/' \
 	node_modules/ "$APP/resources/app/node_modules/"
+
+# The two modules Electron dlopens at startup. pnpm installed this tree with
+# --ignore-scripts, so unless someone ran `pnpm rebuild @vscode/sqlite3
+# native-keymap` they do not exist — and the resulting tarball starts, looks
+# entirely healthy, and cannot save a single setting: the palette writes
+# pidux.servers, no layer reports an error, and the pane sits on
+# "could not list sessions". That is a silent artifact, and this is the only place
+# that can tell before a tester does.
+for want in vscode-sqlite3.node keymapping.node; do
+	if ! find "$APP/resources/app/node_modules" -name "$want" -print -quit | grep -q .; then
+		echo "pidux-package: $want is not in the package — pnpm install ran --ignore-scripts; run pnpm rebuild @vscode/sqlite3 native-keymap and package again" >&2
+		exit 1
+	fi
+done
 
 # A separate name on purpose. The launcher used to be written *over* the
 # Electron binary (same name, same directory) and produced a shell script that

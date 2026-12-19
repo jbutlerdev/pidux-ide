@@ -364,6 +364,30 @@ export interface NewServerProblem {
  * fragment: those are how a pasted "share" link smuggles a second secret to a
  * third party, and the daemon takes the token in a header, never in the URL.
  */
+/**
+ * The scheme a bare `host:port` gets. It used to be a fixed https, which is wrong
+ * for the commonest case by far: the daemon's own default is plain HTTP on
+ * 0.0.0.0:8790, so the person typing `127.0.0.1:8791` into the palette — the
+ * machine that runs piduxd, which is where most people start — was handed
+ * `https://` and then a pane that could only say "could not list sessions".
+ * Loopback, the private ranges and mDNS names are where a daemon actually lives;
+ * anywhere else assume TLS, because a daemon on the public internet without TLS
+ * is not something to encourage.
+ */
+export function schemeForBareAddress(authority0: string): 'http' | 'https' {
+	const authority = (authority0.split('@').pop() ?? '').trim();
+	// [::1]:8790 and 127.0.0.1:8790 split on ':' in different places, so the port
+	// only comes off when there is exactly one colon to take it from.
+	const bracketed = authority.match(/^\[([^\]]+)\]/);
+	const host = (bracketed?.[1] ?? (authority.indexOf(':') === authority.lastIndexOf(':') ? authority.slice(0, authority.indexOf(':')) : authority)).toLowerCase();
+	if (host === 'localhost' || host === '0.0.0.0' || host === '::1' || host.startsWith('127.')
+		|| host.startsWith('10.') || host.startsWith('192.168.') || /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+		|| host.endsWith('.local') || host.endsWith('.localhost')) {
+		return 'http';
+	}
+	return 'https';
+}
+
 export function buildServerEntry(
 	existing: readonly ServerRef[],
 	url: string,
@@ -380,7 +404,7 @@ export function buildServerEntry(
 	}
 	let parsed: URL;
 	try {
-		parsed = new URL(/^\w+:\/\//.test(raw) ? raw : `https://${raw}`);
+		parsed = new URL(/^\w+:\/\//.test(raw) ? raw : `${schemeForBareAddress(raw)}://${raw}`);
 	}
 	catch {
 		return { ok: false, why: `"${raw}" is not an address — try https://host:port` };

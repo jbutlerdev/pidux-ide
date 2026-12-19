@@ -182,7 +182,23 @@ jobs:
         # out-vscode/, which is where the bundled stylesheet comes from — a
         # package made from out/ boots to a white window (see the script header).
         run: npm run gulp vscode-linux-x64
-      - name: package the linux tarball
+            - name: build the native modules the desktop app loads at runtime
+        # The install above ran with --ignore-scripts, so nothing compiled the two
+        # modules Electron dlopens: @vscode/sqlite3 backs the settings database and
+        # native-keymap backs the keyboard layout service. Without them the app
+        # boots, looks healthy, and cannot persist a setting — which is how a
+        # packaged build ends up telling a tester "could not list sessions" when
+        # the daemon is fine. The packaging script refuses to ship them missing;
+        # this step is the half that makes the check pass.
+        run: |
+          sudo apt-get install -y --no-install-recommends libxkbfile-dev libsecret-1-dev
+          pnpm rebuild @vscode/sqlite3 native-keymap
+          find node_modules -name vscode-sqlite3.node -print -quit | grep -q . || {
+            echo "no vscode-sqlite3.node built — the packaged app cannot open its settings database"; exit 1; }
+          find node_modules -name keymapping.node -print -quit | grep -q . || {
+            echo "no keymapping.node built — the keyboard layout service would be null"; exit 1; }
+
+- name: package the linux tarball
         if: github.event_name == 'push'
         run: bash scripts/pidux-package-linux.sh "$GITHUB_WORKSPACE/dist"
 

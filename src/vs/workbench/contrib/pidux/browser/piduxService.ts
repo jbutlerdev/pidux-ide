@@ -354,7 +354,11 @@ export class PiduxService extends Disposable implements IPiduxService {
 				// says "Connecting…" is the most expensive wrong thing this view can say.
 				const status = typeof reply?.status === 'number' ? reply.status : 0;
 				if (status === 0 || status >= 400) {
-					const why = (reply?.body as { error?: string } | undefined)?.error ?? `status ${status || 'no response'}`;
+					// The extension's own reason when it has one. The fallback wording names
+					// who failed rather than printing a bare number, because "status 0" is
+					// meaningless to the person staring at an empty pane.
+					const why = (reply?.body as { error?: string } | undefined)?.error
+						?? (status === 0 ? 'the pidux extension gave no reason — is it running, and does it know this daemon?' : `HTTP status ${status}`);
 					this.hydrateFailed.add(srv.id);
 					this.problem(`${srv.id}: could not list sessions (${why})`);
 					continue;
