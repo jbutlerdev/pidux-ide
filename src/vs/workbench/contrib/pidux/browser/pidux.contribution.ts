@@ -57,7 +57,7 @@ import { groupByFile } from './presenceOverlay/actorMap.js';
 import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
-import { buildCreateSessionRequest, buildModeToggleRequest, buildPromptRequest } from './missionControl/requests.js';
+import { buildCreateSessionRequest, buildModeToggleRequest, buildPromptRequest, buildServerEntry } from './missionControl/requests.js';
 import { IPiduxService } from './piduxService.js';
 import type { ExecutionMode, InvolvedStrategy, ProposedChange } from './protocol.js';
 
@@ -737,6 +737,77 @@ class NewSessionCommand extends Action2 {
 	}
 }
 
+const PIDUX_ADD_SERVER_COMMAND = 'pidux.server.add';
+
+/**
+ * Add a daemon without editing JSON.
+ *
+ * The first wall in this product was the settings file: a beta tester is given an
+ * address and a token, and told to hand-write `[{"id":…,"baseUrl":…,"token":…}]`
+ * into `pidux.servers`. A missing comma produces a workbench with no pidux in it
+ * and no message about why. Two prompts and a validation that names the problem is
+ * the difference between trying the product and giving up on it.
+ */
+class AddServerCommand extends Action2 {
+	constructor() {
+		super({
+			id: PIDUX_ADD_SERVER_COMMAND,
+			title: localize2('piduxAddServer', 'pidux: Add a daemon…'),
+			icon: Codicon.plug,
+			f1: true,
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		// Taken up front: the accessor dies at the first await.
+		const pidux = accessor.get(IPiduxService);
+		const configuration = accessor.get(IConfigurationService);
+		const quick = accessor.get(IQuickInputService);
+		const notifications = accessor.get(INotificationService);
+
+		const address = await quick.input({
+			placeHolder: 'https://daemon.internal:8891',
+			prompt: 'The address of the pidux daemon',
+		});
+		if (!address) {
+			return; // dismissed, not failed
+		}
+		const bearer = await quick.input({
+			placeHolder: 'the daemon token',
+			prompt: 'Its token (the PIDUX_TOKEN the daemon runs with)',
+			password: true,
+		});
+		if (!bearer) {
+			return;
+		}
+		const draft = buildServerEntry(pidux.getServers(), address, bearer);
+		if (!draft.ok) {
+			// The reason is the point: "invalid address" makes a person retype the
+			// same thing, while "leave the username out" ends the argument.
+			notifications.warn(`pidux: ${draft.why}`);
+			return;
+		}
+		const next = pidux.getServers().map(s => ({ id: s.id, baseUrl: s.baseUrl, token: s.token, ...(s.name ? { name: s.name } : {}) }));
+		next.push({ id: draft.server.id, baseUrl: draft.server.baseUrl, token: draft.server.token, ...(draft.server.name ? { name: draft.server.name } : {}) });
+		await configuration.updateValue('pidux.servers', next, ConfigurationTarget.APPLICATION);
+		await pidux.hydrateAll();
+
+		const link = pidux.getState()?.getState()?.servers?.[draft.server.id]?.link;
+		const label = `${draft.server.name || draft.server.id} (${draft.server.baseUrl})`;
+		if (link === 'connected') {
+			notifications.info(`pidux: ${draft.note} — connected to ${label}.`);
+		}
+		else {
+			// Saying "added" when it did not connect is how a five-minute debug
+			// session starts. The address and the token are the only two things that
+			// can be wrong here, so say which to look at.
+			const problems = pidux.getProblems().filter(p => p.includes(draft.server.id));
+			notifications.warn(`pidux: ${draft.note}, but it is not connected yet (${label}). Check the address, and that the token is the daemon's PIDUX_TOKEN.${problems.length ? ` The daemon config says: ${problems[0]}` : ''}`);
+		}
+	}
+}
+
+
 class FocusPiduxCommand extends Action2 {
 	constructor() {
 		super({
@@ -903,6 +974,7 @@ class SteerChangeCommand extends Action2 {
 }
 
 registerAction2(NewSessionCommand);
+registerAction2(AddServerCommand);
 registerAction2(RefreshCommand);
 registerAction2(FocusPiduxCommand);
 registerAction2(AbortSessionCommand);

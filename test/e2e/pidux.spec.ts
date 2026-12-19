@@ -1601,3 +1601,41 @@ test('Quick Open finds a file typed out of order, and opens the daemon\'s copy',
 		await wb.close();
 	}
 });
+
+test('a person with nothing configured connects a daemon from the palette', async () => {
+	const a = await startServer('onboard', { files: { 'README.md': '# onboard\n' } });
+	const wb = await openWorkbenchWithNoServers([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		// The wall has to be proven to exist before it is knocked down: a test that
+		// only checks the end state passes just as well if the servers were never
+		// absent.
+		await expect(wb.window.locator('.pidux-row-session')).toHaveCount(0);
+
+		await wb.window.keyboard.press('Control+Shift+p');
+		await timeout(1200);
+		await wb.window.keyboard.type('pidux: Add a daemon');
+		await timeout(800);
+		await wb.window.keyboard.press('Enter');
+		await timeout(1200);
+		await wb.window.keyboard.type(a.url);
+		await wb.window.keyboard.press('Enter');
+		await timeout(1200);
+		await wb.window.keyboard.type(a.token);
+		await wb.window.keyboard.press('Enter');
+		await timeout(1500);
+
+		// The daemon is the arbiter. A session it created reaches the pane only if
+		// the settings write was accepted, the extension adopted it, the bridge
+		// connected and the hydrate ran — none of which the DOM can attest to.
+		const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'onboarded-by-palette' });
+		expect(created.status, `the daemon refused the session: ${JSON.stringify(created.json)}`).toBeLessThan(300);
+		await expect
+			.poll(async () => flat((await wb.window.locator('.pidux-row-session').allInnerTexts()).join('|')),
+				{ timeout: 60_000, message: 'the palette flow never produced a working connection' })
+			.toContain(flat('onboarded-by-palette'));
+	} finally {
+		await wb.close();
+	}
+});

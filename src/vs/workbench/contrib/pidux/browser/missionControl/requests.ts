@@ -17,6 +17,7 @@
  */
 
 import type { ExecutionMode, HttpRequest, InvolvedStrategy, MessageEntry, SlashCommand } from '../protocol.js';
+import type { ServerRef } from '../piduxState.js';
 
 export const EXECUTION_MODES: readonly ExecutionMode[] = ['auto', 'involved'];
 export const INVOLVED_STRATEGIES: readonly InvolvedStrategy[] = ['virtual', 'worktree'];
@@ -309,4 +310,85 @@ export function buildDialogResponseRequest(sessionId: string, dialogId: string, 
 			throw new Error(`unknown dialog answer kind: ${String((answer as DialogAnswer).kind)}`);
 	}
 	return { method: 'POST', path: `/api/sessions/${enc(sessionId, 'session id')}/ui`, body };
+}
+
+// ─── Adding a daemon ─────────────────────────────────────────────────────────
+
+export interface NewServerDraft {
+	readonly ok: true;
+	readonly server: ServerRef;
+	/** What the user should be told happened, including anything assumed for them. */
+	readonly note: string;
+}
+
+export interface NewServerProblem {
+	readonly ok: false;
+	readonly why: string;
+}
+
+/**
+ * Turn two things a person typed into an entry `parseServers` will accept.
+ *
+ * The alternative was telling beta testers to edit JSON, which is the first wall
+ * in the product: a token in a settings file, with no completion, no validation,
+ * and a config that the workbench silently ignores if one comma is missing. So the
+ * checks that decide whether a connection can ever work live here, where they can
+ * be tested, and each one names what to do about it.
+ *
+ * The URL is refused rather than mangled when it carries credentials, a query or a
+ * fragment: those are how a pasted "share" link smuggles a second secret to a
+ * third party, and the daemon takes the token in a header, never in the URL.
+ */
+export function buildServerEntry(
+	existing: readonly ServerRef[],
+	url: string,
+	token: string,
+	name?: string,
+): NewServerDraft | NewServerProblem {
+	const raw = (url ?? '').trim();
+	const bearer = (token ?? '').trim();
+	if (!raw) {
+		return { ok: false, why: 'a daemon address is needed, e.g. https://daemon.internal:8891' };
+	}
+	if (!bearer) {
+		return { ok: false, why: 'the daemon token is needed (it is the PIDUX_TOKEN the daemon was started with)' };
+	}
+	let parsed: URL;
+	try {
+		parsed = new URL(/^\w+:\/\//.test(raw) ? raw : `https://${raw}`);
+	}
+	catch {
+		return { ok: false, why: `"${raw}" is not an address — try https://host:port` };
+	}
+	if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+		return { ok: false, why: `"${parsed.protocol}" is not a protocol a daemon speaks — use http:// or https://` };
+	}
+	if (!parsed.hostname) {
+		return { ok: false, why: `"${raw}" has no host in it` };
+	}
+	if (parsed.username || parsed.password) {
+		return { ok: false, why: 'leave the username and password out — the daemon token goes in its own field' };
+	}
+	if (parsed.search || parsed.hash) {
+		return { ok: false, why: 'use the address of the daemon itself, without a path, query or #fragment' };
+	}
+	const baseUrl = `${parsed.protocol}//${parsed.host}`;
+	const clash = existing.find(s => s.baseUrl === baseUrl);
+	if (clash) {
+		return { ok: false, why: `${baseUrl} is already configured as "${clash.name || clash.id}"` };
+	}
+	// The id is what a pidux:// folder's authority names, so it must be stable and
+	// URI-safe; the host is the only thing a user can recognise in it.
+	const slug = `${parsed.hostname}${parsed.port ? `-${parsed.port}` : ''}`
+		.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'pidux';
+	let id = slug;
+	for (let n = 2; existing.some(s => s.id === id); n++) {
+		id = `${slug}-${n}`;
+	}
+	const label = (name ?? '').trim() || parsed.hostname;
+	return {
+		ok: true,
+		server: { id, baseUrl, token: bearer, name: label },
+		note: existing.some(s => s.id === slug) ? `added as "${id}" (the id was taken)` : `added as "${id}"`,
+	};
 }
