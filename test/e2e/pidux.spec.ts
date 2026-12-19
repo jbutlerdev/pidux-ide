@@ -1718,8 +1718,19 @@ test('a person with nothing configured connects a daemon from the palette', asyn
 		const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'onboarded-by-palette' });
 		expect(created.status, `the daemon refused the session: ${JSON.stringify(created.json)}`).toBeLessThan(300);
 		await expect
-			.poll(async () => flat((await wb.window.locator('.pidux-row-session').allInnerTexts()).join('|')),
-				{ timeout: 60_000, message: 'the palette flow never produced a working connection' })
+			.poll(async () => {
+				const rows = flat((await wb.window.locator('.pidux-row-session').allInnerTexts()).join('|'));
+				if (rows) { return rows; }
+				// "no rows" is the symptom, not the fault. The pane's own line says what
+				// it blamed (a hydrate the extension refused, a daemon it cannot reach)
+				// and the status bar says how many servers the extension adopted — the
+				// two numbers that separate "the settings write was lost" from "the
+				// bridge never came up", which is otherwise a coin flip in CI.
+				const empty = flat((await wb.window.locator('.pidux-empty').allInnerTexts()).join(' / '));
+				const bar = flat((await wb.window.locator('.status-bar').first().innerText().catch(() => ''))
+					.match(/pidux[^|]*/i)?.[0] ?? '');
+				return `no rows; the pane says [${empty}]; status bar [${bar}]`;
+			}, { timeout: 60_000, message: 'the palette flow never produced a working connection' })
 			.toContain(flat('onboarded-by-palette'));
 	} finally {
 		await wb.close();
