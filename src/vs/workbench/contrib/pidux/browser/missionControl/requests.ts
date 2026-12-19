@@ -321,6 +321,31 @@ export interface NewServerDraft {
 	readonly note: string;
 }
 
+/**
+ * The `pidux.servers` value to write after adding one daemon.
+ *
+ * It appends to the RAW setting and never rebuilds the list from what the service
+ * parsed. That distinction is the whole function: `parseServers` yields
+ * `{id,baseUrl,token,name}` only, while the setting also carries
+ * `cfAccessClientId`/`cfAccessClientSecret` — which the extension host reads
+ * straight out of the configuration and sends as Cloudflare Access headers. A
+ * helper that writes back the parsed list therefore strips the service identity
+ * from every existing daemon, and the one that was working stops authenticating
+ * the moment you add a second one. Entries `parseServers` had to reject (a typo,
+ * a duplicate id) survive too: they are the user's stated intent, and this
+ * command exists to help someone who has not got the file right yet.
+ */
+export function appendServerEntry(raw: unknown, server: ServerRef): unknown[] {
+	const list = Array.isArray(raw) ? raw.slice() : [];
+	list.push({
+		id: server.id,
+		baseUrl: server.baseUrl,
+		token: server.token,
+		...(server.name ? { name: server.name } : {}),
+	});
+	return list;
+}
+
 export interface NewServerProblem {
 	readonly ok: false;
 	readonly why: string;

@@ -1517,9 +1517,17 @@ test('the Chat pane talks to the agent: a typed question reaches the session, an
 // through the same locator: a locator matching nothing is caught by the first, one
 // matching everything by the second.
 
+/** The row that shows the preview text, i.e. the match row and not the file row. */
+function rowHoldingTheNeedle(texts: string[]): number {
+	return texts.findIndex(t => flat(t).includes(flat('needle-for-e2e')));
+}
+
 test('Find in Files searches the daemon, and the hit opens with the daemon\'s bytes', async () => {
 	const a = await startServer('findfiles', {
-		files: { 'search-me.txt': 'needle-for-e2e\n', 'src/quiet.ts': 'nothing to find here\n' },
+		// The needle is indented on the THIRD line on purpose: a match at 1:1 cannot
+		// tell a correct selection from a missing one, and the whole point of the
+		// status-bar check below is the line and column the Search view selects.
+		files: { 'search-me.txt': 'first line\nsecond line\n    needle-for-e2e tail\n', 'src/quiet.ts': 'nothing to find here\n' },
 	});
 	const wb = await openWorkbench([a]);
 	try {
@@ -1569,11 +1577,43 @@ test('Find in Files searches the daemon, and the hit opens with the daemon\'s by
 		await wb.window.keyboard.press('Enter');
 		await expect
 			.poll(rowText, { timeout: 60_000 }).toContain(flat('search-me.txt'));
-		// Click to select, Enter to open: the gesture that works whether the row is a
-		// file row or a match row, and without aiming at a twistie.
-		await rows.first().click({ timeout: 30_000 });
+		// Aim at the MATCH row. The file row alone opens the document with the cursor
+		// at the top, which would pass any test that only looks at the text. The
+		// Search view usually auto-expands, and clicking a row that is already
+		// expanded CLOSES it — so ask first and only reach for the click when the
+		// children really are not there.
+		const indexOfMatchRow = async () => rowHoldingTheNeedle(await rows.allInnerTexts());
+		try {
+			await expect.poll(indexOfMatchRow, { timeout: 10_000 }).toBeGreaterThanOrEqual(0);
+		}
+		catch {
+			await rows.first().click({ timeout: 30_000 });
+			await expect
+				.poll(indexOfMatchRow, { timeout: 30_000, message: 'the file row never expanded into a match row' })
+				.toBeGreaterThanOrEqual(0);
+		}
+		await rows.nth(await indexOfMatchRow()).click({ timeout: 30_000 });
 		await wb.window.keyboard.press('Enter');
 		await expect(editorText(wb.window)).toContainText('needle-for-e2e', { timeout: 60_000 });
+
+		// The part the editor text cannot attest to: WHERE the match was put.
+		// vscode's search model adds one to every coordinate a provider reports
+		// (searchTreeModel/match.ts), so a range written in the API's 1-based
+		// convention selects the line BELOW the hit and one column right — a
+		// selection nobody notices until they press Enter on a result and start
+		// typing in the wrong place. The status bar is what a user reads, so it is
+		// what this reads: the needle starts at index 4 of the file's third line, so
+		// 14 characters are selected and the selection ENDS at column 19 (Monaco
+		// reports the active side). Under the off-by-one it reads "Ln 4, Col 20".
+		const status = wb.window.locator('.statusbar');
+		const statusText = async () => (await status.innerText()).replace(/[\s\u00a0]+/g, ' ');
+		await expect
+			.poll(statusText,
+				{ timeout: 30_000, message: 'the hit must be selected where the daemon said it was' })
+			.toMatch(/Ln\s*3/);
+		const shown = await statusText();
+		expect(shown, 'the selection is the width of the words, and ends where they end').toMatch(/Col\s*19/);
+		expect(shown).toMatch(/14 selected/);
 	} finally {
 		await wb.close();
 	}

@@ -59,7 +59,7 @@ import { groupByFile } from './presenceOverlay/actorMap.js';
 import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
-import { buildCreateSessionRequest, buildModeToggleRequest, buildPromptRequest, buildServerEntry } from './missionControl/requests.js';
+import { buildCreateSessionRequest, buildModeToggleRequest, buildPromptRequest, buildServerEntry, appendServerEntry } from './missionControl/requests.js';
 import { IPiduxService } from './piduxService.js';
 import type { ExecutionMode, InvolvedStrategy, ProposedChange } from './protocol.js';
 
@@ -789,8 +789,10 @@ class AddServerCommand extends Action2 {
 			notifications.warn(`pidux: ${draft.why}`);
 			return;
 		}
-		const next = pidux.getServers().map(s => ({ id: s.id, baseUrl: s.baseUrl, token: s.token, ...(s.name ? { name: s.name } : {}) }));
-		next.push({ id: draft.server.id, baseUrl: draft.server.baseUrl, token: draft.server.token, ...(draft.server.name ? { name: draft.server.name } : {}) });
+		// Written onto the RAW value, not onto what the service parsed — see
+		// appendServerEntry: the parsed list has no room for the Cloudflare Access
+		// identity, and a helper that eats it is worse than no helper.
+		const next = appendServerEntry(configuration.getValue<unknown>('pidux.servers'), draft.server);
 		await configuration.updateValue('pidux.servers', next, ConfigurationTarget.APPLICATION);
 		await pidux.hydrateAll();
 

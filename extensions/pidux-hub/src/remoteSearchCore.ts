@@ -54,7 +54,8 @@ const PER_FILE_CAP = 500;
  * How many names to pull for Quick Open. Over-fetching is the point: the cap
  * the user asked for applies AFTER the fuzzy filter, and rg cannot fuzzy.
  */
-const FIND_FETCH = 2000;
+/** What we ask `/api/fs/find` for; the daemon clamps at the same number. */
+export const FIND_ASK = 5000;
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -115,15 +116,110 @@ export function searchParams(query: SearchQueryLike, options: SearchOptionsLike)
 }
 
 /**
- * The query string for `/api/fs/find`. A typed word is NOT a glob — rg's
- * `--glob` must match the whole path — so plain words fetch a listing and
- * {@link fuzzyFilterPaths} does the matching here. Only real glob syntax is
- * handed to rg.
+ * Escape a literal path for rg's `--glob`, per segment.
+ *
+ * The workspace folder's path is joined onto the user's include patterns and
+ * handed to rg as a glob, where `[`, `{` and `,` are syntax. A folder called
+ * `a[1]` would then match nothing — a silently empty search with no error
+ * anywhere — and a comma would split the `{a,b}` alternation we build for
+ * several patterns. Only the literal path goes through this; the user's own
+ * patterns stay globs, because that is what they typed them as.
+ */
+export function escapeGlobLiteral(text: string): string {
+  return text.replace(/[\\*?[\]{}!,]/g, '\\$&');
+}
+
+/**
+ * Re-anchor the user's include patterns onto the folder vscode asked about.
+ *
+ * The daemon searches whole exported roots, so "search this workspace folder"
+ * becomes "search everything under this path inside the root".
+ */
+export function anchorIncludes(relpath: string, includes: string[] | undefined): string[] {
+  const patterns = (includes ?? []).filter(Boolean);
+  const base = patterns.length ? patterns : ['**/*'];
+  if (relpath === '.' || relpath === '') {
+    return base;
+  }
+  const prefix = relpath.split('/').map(escapeGlobLiteral).join('/');
+  return base.map((pattern) => `${prefix}/${pattern}`);
+}
+
+/**
+ * A hit's path in the frame the user's exclude patterns are written in.
+ *
+ * vscode hands a provider excludes (and includes) **relative to the folder it
+ * asked about** — that is what the Search view's "files to exclude" box means, and
+ * what the built-in rg engine passes to `--glob`. The daemon answers in paths
+ * relative to the exported root. Comparing the two without converting is the
+ * wrong direction that matters: folder `sub`, exclude `sub/**`, and every hit
+ * matches its own exclude, so the Search view reports no results for files that
+ * are sitting right there.
+ */
+export function folderRelative(rootRelative: string, relpath: string): string {
+  if (relpath === '.' || relpath === '') {
+    return rootRelative;
+  }
+  const prefix = `${relpath}/`;
+  return rootRelative.startsWith(prefix) ? rootRelative.slice(prefix.length) : rootRelative;
+}
+
+/**
+ * The `query` for `/api/fs/find`: what rg should filter the LISTING by, or nothing.
+ *
+ * Quick Open is fuzzy — typing `myctrl` must find `myController.ts` — and rg has no
+ * fuzzy mode, so a substring glob (`*myctrl*`) would answer "no such file" to the
+ * single most common way of using it. The pre-filter has to be a superset of what
+ * our own matcher accepts, which is the characters *in order*: `*m*y*c*t*r*l*` is
+ * every path that could match, so rg does the work of narrowing 200k files to a
+ * few hundred and the ranking here still decides. Without that pre-filter the
+ * listing is capped at the daemon's 5000 files in parallel-walk order, the fuzzy
+ * match runs on whichever 5000 came out first, and Quick Open loses files that
+ * plainly exist — silently, and differently on every run.
+ *
+ * Nothing is returned when the pre-filter cannot be trusted: real glob syntax goes
+ * to rg as the user typed it, and a query with a space or a `/` in it may match
+ * across path components, which `*` cannot express — that one lists and matches
+ * here.
+ */
+export function findGlobFor(pattern: string): string {
+  const trimmed = (pattern ?? '').trim();
+  if (!trimmed) {
+    return '';
+  }
+  if (/[*?{[]/.test(trimmed)) {
+    return trimmed;
+  }
+  if (/\s/.test(trimmed) || trimmed.includes('/') || !/^[A-Za-z0-9._\-+]+$/.test(trimmed)) {
+    return '';
+  }
+  // rg's --glob is case-sensitive and Quick Open is not: `myctrl` has to find
+  // `myController.ts`, where the only `c` is a capital. Each letter becomes a
+  // two-case class, `*` between them keeps the match an in-order subsequence.
+  const folded = trimmed
+    .split('')
+    .map((c) => (/[A-Za-z]/.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : c))
+    .join('*');
+  return `**/*${folded}*`;
+}
+
+/**
+ * Whether a `/api/fs/find` answer is complete. The route has no limit flag, so a
+ * list that arrived exactly full is the only signal there is that files were
+ * dropped — and "the workspace has no other files" is a lie worth detecting.
+ */
+export function findListingLooksFull(paths: string[], askedFor: number): boolean {
+  return paths.length >= askedFor;
+}
+
+/**
+ * The query params for `/api/fs/find`. `query` is what {@link findGlobFor} decided
+ * rg should filter by — empty means "list the tree, we'll match it here".
  */
 export function findParams(options: { root: string; query?: string; maxResults?: number }): Record<string, string> {
-  const params: Record<string, string> = { root: options.root, max: String(FIND_FETCH) };
+  const params: Record<string, string> = { root: options.root, max: String(FIND_ASK) };
   const query = (options.query ?? '').trim();
-  if (/[*?{[]/.test(query)) {
+  if (query) {
     params.query = query;
   }
   return params;
@@ -161,42 +257,43 @@ function locate(text: string, query: SearchQueryLike): { start: number; end: num
 }
 
 /**
- * Where to put the highlight, in the 1-based UTF-16 offsets vscode wants.
+ * Where the match is in the FILE, in the coordinates vscode's search model wants.
  *
- * The words are located in the line text the daemon sent rather than trusted
- * from a column: it is the same answer rg computed, but it cannot be skewed by
- * a byte/character disagreement or by a preview line that was trimmed. When the
- * words are not there at all, the reported column is used, clamped so the range
- * can never fall outside the line.
+ * Both of them are 0-based, which is not what the API's own doc comments suggest:
+ * `searchTreeModel/match.ts` builds the document range with `+1` on all four
+ * numbers and reads the preview with `previewLines[previewRange.startLineNumber]`.
+ * Feeding it the 1-based convention we compute from rg does not shift a highlight
+ * — it moves the selection one line down and one column right for EVERY hit, so
+ * Enter on a result puts the cursor in the wrong place and, past the last line of
+ * the file, throws and takes the whole search with it. rg reports lines and
+ * columns from 1, so the conversion happens here, once, and the e2e reads the
+ * status bar ("Ln n, Col m") to prove it landed where the daemon said.
  */
 export function matchRangeFor(hit: HitLike, query: SearchQueryLike): MatchRange {
   const text = hit.text ?? '';
-  const line = Math.max(1, hit.line ?? 1);
+  const line = Math.max(1, hit.line ?? 1) - 1;
   const span = locate(text, query);
   if (span) {
-    return { startLineNumber: line, startColumn: span.start + 1, endLineNumber: line, endColumn: span.end + 1 };
+    return { startLineNumber: line, startColumn: span.start, endLineNumber: line, endColumn: span.end };
   }
-  const column = Math.max(0, Math.min(hit.column ?? 0, text.length));
-  return { startLineNumber: line, startColumn: column + 1, endLineNumber: line, endColumn: column + 1 };
+  // The reported column is rg's 1-based one; clamp it inside the line so a
+  // truncated preview can never put the range outside the text.
+  const column = Math.max(0, Math.min((hit.column ?? 1) - 1, text.length));
+  return { startLineNumber: line, startColumn: column, endLineNumber: line, endColumn: column };
 }
 
 /**
- * The same place, in the coordinates the preview is asked for.
- *
- * vscode's search model reads `previewLines[previewRange.startLineNumber]` and
- * adds one to the columns it is handed (searchTreeModel/match.ts), so a preview
- * range written in the 1-based API convention asks for a line the preview does not
- * have. That does not show a missing highlight — it kills the whole search with
- * "Cannot read properties of undefined (reading 'substring')". One line of preview
- * text, so one line of preview range, counted from zero.
+ * The same place in the preview's coordinates: one line of preview text, so one
+ * line of preview range, counted from zero. The columns are already 0-based
+ * because {@link matchRangeFor} put them that way.
  */
 export function previewRangeFor(hit: HitLike, query: SearchQueryLike): MatchRange {
   const source = matchRangeFor(hit, query);
   return {
     startLineNumber: 0,
-    startColumn: Math.max(0, source.startColumn - 1),
+    startColumn: source.startColumn,
     endLineNumber: 0,
-    endColumn: Math.max(0, source.endColumn - 1),
+    endColumn: source.endColumn,
   };
 }
 
