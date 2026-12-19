@@ -404,9 +404,17 @@ export class PiduxService extends Disposable implements IPiduxService {
 	 * panel would sit empty until the user did something. Observed on a CI runner,
 	 * where the extension loses that race; it passed locally, which is how a race
 	 * ships.
+	 *
+	 * Ninety seconds, not twenty. The thing being waited for is another process:
+	 * the extension host has to load the hub extension, read the same setting and
+	 * open its hub socket, and on a loaded machine — a CI runner, or a laptop with
+	 * a cold Electron — that legitimately takes longer than twenty seconds. When
+	 * the ladder runs out the pane is left saying "could not list sessions" about
+	 * a daemon that is fine, which is the one state this product must never sit in.
+	 * Retrying costs a handful of GETs against a local daemon.
 	 */
 	private async hydrateUntilReady(): Promise<void> {
-		const deadline = Date.now() + 20_000;
+		const deadline = Date.now() + 90_000;
 		let wait = 1_000;
 		for (; ;) {
 			await this.hydrateAll();
