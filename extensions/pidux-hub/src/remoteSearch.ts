@@ -21,7 +21,8 @@ import type { FetchFn } from './types.js';
 import { buildPiduxUri, find as daemonFind, parsePiduxUri, search as daemonSearch, splitUnderRoot } from './remoteFsProvider.js';
 import type { PiduxRoots, ServerLookup } from './vscodeFsProvider.js';
 import {
-  fuzzyFilterPaths, limitHitFor, matchGlobs, matchRangeFor, previewRangeFor, findParams, searchParams,
+  anchorIncludes, FIND_ASK, findGlobFor, findListingLooksFull, folderRelative, fuzzyFilterPaths, limitHitFor,
+  matchGlobs, matchRangeFor, previewRangeFor, findParams, searchParams,
   type HitLike,
 } from './remoteSearchCore.js';
 
@@ -62,32 +63,21 @@ async function targetFor(folder: vscode.Uri | undefined, deps: SearchDeps): Prom
   };
 }
 
-/** Restrict a search to the folder vscode asked about — the daemon searches whole roots. */
-function includesFor(relpath: string, includes: string[] | undefined): string[] {
-  const patterns = (includes ?? []).filter(Boolean);
-  const base = patterns.length ? patterns : ['**/*'];
-  if (relpath === '.') {
-    return base;
-  }
-  return base.map((pattern) => `${relpath}/${pattern}`);
-}
-
 function joinUnder(root: string, relPath: string): string {
   return `${root.replace(/\/+$/, '')}/${relPath.replace(/^\/+/, '')}`;
 }
 
-/** A message the Search view can show, rather than an empty list that looks like an answer. */
-function completionMessage(err: unknown, what: string): {
-  message: { text: string; type: vscode.TextSearchCompleteMessageType };
-} {
-  const detail = err instanceof Error ? err.message : String(err);
-  return {
-    message: {
-      text: `pidux: ${what} — ${detail}`,
-      type: vscode.TextSearchCompleteMessageType.Warning,
-    },
-  };
-}
+/*
+ * A failed search must reject, not return an empty answer with a message attached.
+ *
+ * The natural thing — `return { message: … }` — is dead code here: this provider is
+ * the v1 API, and the workbench wraps it in `OldTextSearchProviderConverter`, whose
+ * reduce keeps `limitHit` and drops `message` (searchExtConversionTypes.ts), so the
+ * Search view sees a clean completion with zero results. Unreachable daemon, 401,
+ * rg missing, rg timed out: all four would render as "nothing found", which is the
+ * one outcome a search must never produce. Rejecting instead goes through the
+ * manager's error path, where the user is told the search failed.
+ */
 
 export function createTextSearchProvider(deps: SearchDeps): vscode.TextSearchProvider {
   return {
@@ -98,16 +88,16 @@ export function createTextSearchProvider(deps: SearchDeps): vscode.TextSearchPro
       }
       catch (err) {
         deps.onError?.(`search could not start for ${options.folder.toString(true)}`, err);
-        return completionMessage(err, 'search could not start');
+        throw err;
       }
       if (!target) {
-        return completionMessage(new Error(`no server configured for ${options.folder.toString(true)}`),
-          'search could not start');
+        // "No server" is a failure of our configuration, not an empty result set.
+        throw new Error(`pidux: no server is configured for ${options.folder.toString(true)}`);
       }
       const params = searchParams(query, {
         root: target.root,
         maxResults: options.maxResults,
-        includes: includesFor(target.relpath, options.includes),
+        includes: anchorIncludes(target.relpath, options.includes),
       });
       if (!params.root) {
         return undefined; // no pattern: nothing to ask, and everything would match
@@ -121,7 +111,7 @@ export function createTextSearchProvider(deps: SearchDeps): vscode.TextSearchPro
       }
       catch (err) {
         deps.onError?.(`search for "${query.pattern}" failed`, err);
-        return completionMessage(err, `search for "${query.pattern}" failed`);
+        throw err;
       }
       // Everything past the fetch is vscode's own contract: a malformed match
       // throws inside progress.report, and a Search view that shows a bare
@@ -130,7 +120,7 @@ export function createTextSearchProvider(deps: SearchDeps): vscode.TextSearchPro
       const requested = Math.max(0, options.maxResults ?? 20000);
       // The daemon has no exclude flag (rg's --glob is include-only in this
       // route), so the user's excludes are applied here, after the answer.
-      const kept = result.filter((hit) => !matchGlobs(hit.path, options.excludes ?? []));
+      const kept = result.filter((hit) => !matchGlobs(folderRelative(hit.path, target.relpath), options.excludes ?? []));
       const shown = kept.slice(0, requested);
       try {
       for (const hit of shown) {
@@ -151,9 +141,8 @@ export function createTextSearchProvider(deps: SearchDeps): vscode.TextSearchPro
       }
       catch (err) {
         deps.onError?.(`search results for "${query.pattern}" could not be shown`, err);
-        const detail = err instanceof Error ? `${err.message} | ${err.stack?.split('\n').slice(1, 4).join(' << ')}` : String(err);
         console.error(`pidux search results failed: ${err instanceof Error ? err.stack : err}`);
-        return completionMessage(new Error(detail), `search results for "${query.pattern}" could not be shown`);
+        throw err;
       }
       return { limitHit: limitHitFor({ result: shown, limitReached }, requested) || kept.length > shown.length };
     },
@@ -168,24 +157,44 @@ export function createFileSearchProvider(deps: SearchDeps): vscode.FileSearchPro
         return [];
       }
       const pattern = query.pattern ?? '';
+      // Real glob syntax is the user's own filter and rg's answer is the answer;
+      // anything else is a fuzzy query, which rg can only PRE-filter (see
+      // findGlobFor) and which we rank here.
       const isGlob = /[*?{[]/.test(pattern);
-      const params = findParams({
+      const glob = findGlobFor(pattern);
+      const ask = (asGlob: string) => findParams({
         root: target.root,
-        query: isGlob ? (target.relpath === '.' ? pattern : `${target.relpath}/${pattern}`) : '',
+        query: asGlob && target.relpath !== '.' ? anchorIncludes(target.relpath, [asGlob])[0] : asGlob,
       });
       let paths: string[];
       try {
-        paths = await daemonFind(deps.fetch, target.baseUrl, target.token, params);
+        paths = glob ? await daemonFind(deps.fetch, target.baseUrl, target.token, ask(glob)) : [];
+        // An empty pre-filter cannot tell "the file is not there" from "the
+        // pre-filter was too strict, or the listing was cut off", so the listing
+        // itself is asked for. One extra round trip on a miss; correctness is
+        // worth it when the answer a user gets is "nothing here". A glob the user
+        // typed is not that case — an empty answer to `src/**/*.gen` is the truth.
+        if (!isGlob && (!glob || paths.length === 0)) {
+          const listed = await daemonFind(deps.fetch, target.baseUrl, target.token, ask(''));
+          if (findListingLooksFull(listed, FIND_ASK)) {
+            deps.onError?.(`only the first ${FIND_ASK} files of ${target.root} could be listed — `
+              + 'a file may be missing from these results');
+          }
+          paths = listed;
+        }
       }
       catch (err) {
+        // Quick Open has no channel for "the search failed", so an empty list here
+        // is the least bad answer — but say where it came from, in the one place a
+        // person who wonders why a file is missing will not think to look.
         deps.onError?.(`file list for ${target.root} failed`, err);
-        return [];
+        throw err;
       }
       if (target.relpath !== '.') {
         const prefix = `${target.relpath}/`;
         paths = paths.filter((p) => p.startsWith(prefix));
       }
-      const kept = paths.filter((p) => !matchGlobs(p, options.excludes ?? []));
+      const kept = paths.filter((p) => !matchGlobs(folderRelative(p, target.relpath), options.excludes ?? []));
       const cap = Math.max(0, options.maxResults ?? 10000);
       // rg cannot fuzzy, so a typed word is matched here — see fuzzyFilterPaths.
       const ranked = isGlob ? kept.slice(0, cap) : fuzzyFilterPaths(kept, pattern, cap);
