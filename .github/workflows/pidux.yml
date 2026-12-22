@@ -204,13 +204,27 @@ jobs:
         if: github.event_name == 'push'
         run: bash scripts/pidux-package-linux.sh "$GITHUB_WORKSPACE/dist"
 
-      - name: write the build identity the IDE checks against
+      - name: check the installed app and the release agree on the build
         if: github.event_name == 'push'
-        # The daemon's GET /api/update/ide reads this asset to answer "is there a
-        # newer pidux-ide?". Without a commit in the release, the compare would tell
-        # every beta tester they were up to date forever, because the fork's product
-        # version only moves when vscode's does.
-        run: node scripts/pidux-build-info.mjs "$GITHUB_WORKSPACE/dist"
+        # The notice is a comparison between two identities: what the running app says
+        # it is, and what the release next to the tarball says was published. The
+        # packaging step now writes both from one call, and this is the guard that they
+        # still agree — before it, product.json carried neither commit nor version, so
+        # the app reported an identity of {} and the notice was dead in the published
+        # artifact while every dev-built test was green.
+        run: |
+          node -e '
+          const fs = require("fs");
+          const info = JSON.parse(fs.readFileSync("dist/build-info.json", "utf8"));
+          const product = JSON.parse(fs.readFileSync("dist/pidux-ide-linux-x64/resources/app/product.json", "utf8"));
+          if (info.commit !== process.env.GITHUB_SHA) { console.error("build-info.json does not carry this commit"); process.exit(1); }
+          if (product.commit !== info.commit || product.version !== info.version) {
+            console.error("the installed app does not know it is the build beside it:",
+              JSON.stringify({ app: [product.commit, product.version], release: [info.commit, info.version] }));
+            process.exit(1);
+          }
+          console.log("identity agrees:", info.commit, info.version);
+          '
 
       - name: publish it on the rolling prerelease
         if: github.event_name == 'push'

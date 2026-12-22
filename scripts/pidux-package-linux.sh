@@ -54,6 +54,14 @@ cp -a .build/electron/. "$APP/"
 # The application code, without the maps — they are the single biggest thing a
 # tester will never read.
 cp package.json product.json "$APP/resources/app/"
+# Write the build identity into both places it has to agree: the asset next to the
+# tarball (what the daemon serves) and the app's own product.json (what the running
+# app compares against). Upstream's product.json has neither commit nor version, so
+# before this the update notice could not fire in a packaged build at all — it was
+# live in every dev run and dead on the laptop.
+# The identity writer wants the commit; CI has GITHUB_SHA, a local build has git.
+export PIDUX_BUILD_COMMIT="${PIDUX_BUILD_COMMIT:-${GITHUB_SHA:-$(git -C "$FORK" rev-parse HEAD 2>/dev/null || echo '')}}"
+node "$FORK/scripts/pidux-build-info.mjs" "$OUT_DIR" linux-x64 "$APP/resources/app/product.json"
 rsync -a --exclude '**/*.js.map' out-vscode/ "$APP/resources/app/out/"
 rsync -a \
 	--exclude '**/*.js.map' \
