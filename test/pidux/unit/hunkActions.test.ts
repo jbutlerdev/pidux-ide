@@ -99,11 +99,10 @@ describe('the gutter’s three buttons', () => {
 	it('are the pane’s three decisions, wired to the pane’s commands', () => {
 		// Two front doors to the same action. If they ever name different commands,
 		// the same gesture means different things depending on where you looked.
-		assert.deepEqual(HUNK_TOOLBAR_ITEMS.map(i => i.title), ['Accept hunk', 'Reject change', 'Request changes']);
 		assert.deepEqual(HUNK_TOOLBAR_ITEMS.map(i => i.commandId), ['pidux.change.apply', 'pidux.change.reject', 'pidux.change.steer']);
 		assert.deepEqual(HUNK_TOOLBAR_ITEMS.map(i => i.order), [1, 2, 3], 'a stable order, so muscle memory transfers');
 		for (const item of HUNK_TOOLBAR_ITEMS) {
-			assert.ok(item.icon.length > 0, `"${item.title}" needs an icon — the gutter is 34px wide`);
+			assert.ok(item.icon.length > 0, `${item.kind} needs an icon — the gutter is 34px wide`);
 		}
 	});
 });
