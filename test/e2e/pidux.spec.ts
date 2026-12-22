@@ -1128,11 +1128,11 @@ test('a hunk in the review can be decided from where it is read', async () => {
 		// meant reading a change in one window and deciding it in another. The claim is
 		// not that the buttons exist — it is that all three sit on the hunk, and that
 		// clicking one decides *that hunk*, with the verdict read back from the daemon.
-		for (const title of ['Accept hunk', 'Reject hunk', 'Request changes']) {
+		for (const title of ['Accept hunk', 'Reject change', 'Request changes']) {
 			await expect(wb.window.locator(`.part.editor [aria-label="${title}"], .part.editor [title="${title}"]`).first())
 				.toBeVisible({ timeout: 30_000 });
 		}
-		await wb.window.locator('.part.editor [aria-label="Reject hunk"], .part.editor [title="Reject hunk"]').first().click();
+		await wb.window.locator('.part.editor [aria-label="Reject change"], .part.editor [title="Reject change"]').first().click();
 
 		const after = await api(a, 'GET', `/api/sessions/${sessionId}/changes`);
 		const list = (after.json.changes ?? after.json) as Array<{ path?: string; status?: string }>;

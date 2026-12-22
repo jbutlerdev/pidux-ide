@@ -34,7 +34,7 @@ export interface HunkActionArgs {
 	readonly serverId: string;
 	readonly sessionId: string;
 	readonly changeId: string;
-	readonly hunkIds: readonly number[];
+	hunkIds: readonly number[];
 }
 
 /**
@@ -49,8 +49,11 @@ export const HUNK_TOOLBAR_ITEMS: ReadonlyArray<{
 	readonly icon: string;
 	readonly order: number;
 }> = [
+		// The middle one says "change", not "hunk": the daemon's reject endpoint takes
+		// a change id and nothing else, so a button that promised to reject one hunk of
+		// a five-hunk proposal would quietly throw the other four away too.
 		{ kind: 'accept', commandId: 'pidux.change.apply', title: 'Accept hunk', icon: 'check', order: 1 },
-		{ kind: 'reject', commandId: 'pidux.change.reject', title: 'Reject hunk', icon: 'close', order: 2 },
+		{ kind: 'reject', commandId: 'pidux.change.reject', title: 'Reject change', icon: 'close', order: 2 },
 		{ kind: 'iterate', commandId: 'pidux.change.steer', title: 'Request changes', icon: 'comment-discussion', order: 3 },
 	];
 
