@@ -31,7 +31,6 @@ import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
-import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
@@ -1209,13 +1208,15 @@ function hunkToolbarSubject(pidux: IPiduxService, args: unknown): HunkSubject | 
 
 /**
  * The gutter strip is 34px wide, so these are icon-only buttons with tooltips. They
- * appear where the modified side is not writable — which is exactly a proposal
- * document's state, and the case where upstream's own "Revert Block" button has
- * nothing to say. Written out per command rather than built by a helper because the
- * menu entry type is a union the compiler only accepts as a literal.
- */
 const HUNK_MENU_GROUP = '1_pidux';
-const HUNK_MENU_WHEN: ContextKeyExpr = EditorContextKeys.diffEditorModifiedWritable.toNegated();
+// The gutter strip is 34px wide, so these are icon-only buttons with tooltips.
+// Gated on the modified side not being writable: that is exactly a proposal
+// document's state, and the case where upstream's own "Revert Block" has nothing to
+// say. It also shows on other read-only diffs (there are few here); on those the
+// commands translate to nothing and decline, because only `openReview.ts`'s registry
+// knows which documents are reviews. This fork has no regex context-key operator, so
+// matching the `pidux-proposal:` scheme in a `when` clause is not available.
+const HUNK_MENU_WHEN = ContextKeyExpr.equals('diffEditorModifiedWritable', false);
 class ApplyChangeCommand extends Action2 {
 	constructor() {
 		super({
