@@ -11,6 +11,7 @@
  * here is what makes the strip's ordering testable without the workbench.
  */
 import { type MissionState, foldSubagents, orderServers, orderSessions, pendingChanges, serverBadge } from './reducer.js';
+import type { ProposedChange } from '../protocol.js';
 import type { StripRow } from './missionControlContribution.js';
 import {
 	approvalQueue, componentRows, dialogButtons, dialogWantsText, pendingDialogs, subagentLines, type QueueSubject, type UiSessionRef,
@@ -79,7 +80,9 @@ export function renderMissionStrip(state: MissionState, now: number): StripRow[]
 	// the only thing in here that is doing nothing while looking like it is doing
 	// something, and Android already puts it first.
 	const waiting: { who: UiSessionRef; dialog: import('./reducer.js').PendingDialog | null }[] = [];
-	const queueSubjects: QueueSubject[] = [];
+	// Typed with the change the review needs (op, base hash, content), not the
+	// subset the label reads: a queue row has to be able to open the diff.
+	const queueSubjects: QueueSubject<ProposedChange>[] = [];
 	for (const serverId of orderServers(state)) {
 		const badge = serverBadge(state, serverId)!;
 		rows.push({
