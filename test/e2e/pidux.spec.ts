@@ -775,8 +775,8 @@ test('two daemons share one window without sharing anything else', async () => {
 	// looking completely healthy — every single-server test in this file passes.
 	const a = await startServer('hostA', { files: { 'shared.txt': 'A says hello\n', 'only-a.txt': 'written on A\n' } });
 	const b = await startServer('hostB', { files: { 'shared.txt': 'B says hello\n', 'only-b.txt': 'written on B\n' } });
-	expect((await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'session on A' })).status).toBe(200);
-	expect((await api(b, 'POST', '/api/sessions', { cwd: b.root, name: 'session on B' })).status).toBe(200);
+	expect((await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'session on A' })).status).toBe(201);
+	expect((await api(b, 'POST', '/api/sessions', { cwd: b.root, name: 'session on B' })).status).toBe(201);
 
 	const wb = await openWorkbench([a, b]);
 	try {
