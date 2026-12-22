@@ -1184,10 +1184,17 @@ test('a hunk in the review can be decided from where it is read', async () => {
 		await wb.window.keyboard.press('Escape');
 		await wb.window.locator('.part.editor [aria-label="Reject change"], .part.editor [title="Reject change"]').first().click();
 
-		const after = await api(a, 'GET', `/api/sessions/${sessionId}/changes`);
-		const list = (after.json.changes ?? after.json) as Array<{ path?: string; status?: string }>;
-		const mine = list.find(c => c.path === 'lensy.txt');
-		expect(mine?.status, `rejecting from the diff left the change as ${JSON.stringify(mine)}`).toBe('rejected');
+		// Poll, and if it never lands, fail with the sentence the window said rather
+		// than a bare status: this click declined on the laptop and in a loaded suite,
+		// and a failure that only says "pending" cannot be acted on.
+		let mine: { path?: string; status?: string } | undefined;
+		await expect.poll(async () => {
+			const after = await api(a, 'GET', `/api/sessions/${sessionId}/changes`);
+			const list = (after.json.changes ?? after.json) as Array<{ path?: string; status?: string }>;
+			mine = list.find(c => c.path === 'lensy.txt');
+			return mine?.status;
+		}, { timeout: 20_000, intervals: [500], message: `the gutter decision never reached the daemon; the window said ${JSON.stringify(await wb.window.locator('.notification-list-item-message').allTextContents().catch(() => []))}` })
+			.toBe('rejected');
 	} finally {
 		await wb.close();
 	}
