@@ -1222,13 +1222,39 @@ const HUNK_MENU_GROUP = 'primary';
 // `equals` form the gutter item rendered empty, which looks like the feature is
 // missing rather than gated.
 const HUNK_MENU_WHEN = ContextKeyExpr.notEquals('diffEditorModifiedWritable', true);
+/**
+ * The three decisions in the diff editor's per-hunk gutter.
+ *
+ * Contributed with `appendMenuItem` rather than the commands' own `menu` field
+ * because a menu entry in this fork carries no title of its own — it borrows the
+ * command's — and the palette wants a sentence ("pidux: Accept a proposed change")
+ * where a 34px gutter button wants a word ("Accept hunk"). The wording still lives
+ * in one place: `HUNK_TOOLBAR_ITEMS`.
+ */
+const HUNK_TOOLBAR_ICONS = {
+	check: Codicon.check,
+	close: Codicon.close,
+	'comment-discussion': Codicon.commentDiscussion,
+};
+for (const item of HUNK_TOOLBAR_ITEMS) {
+	MenuRegistry.appendMenuItem(MenuId.DiffEditorHunkToolbar, {
+		command: {
+			id: item.commandId,
+			title: localize(`piduxHunk.${item.kind}`, item.title),
+			icon: HUNK_TOOLBAR_ICONS[item.icon] ?? Codicon.circle,
+		},
+		group: HUNK_MENU_GROUP,
+		order: item.order,
+		when: HUNK_MENU_WHEN,
+	});
+}
+
 class ApplyChangeCommand extends Action2 {
 	constructor() {
 		super({
 			id: PIDUX_APPLY_COMMAND,
 			title: localize2('piduxApplyChange', 'pidux: Accept a proposed change'),
 			icon: Codicon.check,
-			menu: [{ id: MenuId.DiffEditorHunkToolbar, group: HUNK_MENU_GROUP, order: 1, when: HUNK_MENU_WHEN, title: HUNK_TOOLBAR_ITEMS[0].title }],
 		});
 	}
 	async run(accessor: ServicesAccessor, args?: HunkSubject): Promise<void> {
@@ -1249,7 +1275,6 @@ class RejectChangeCommand extends Action2 {
 			id: PIDUX_REJECT_COMMAND,
 			title: localize2('piduxRejectChange', 'pidux: Reject a proposed change'),
 			icon: Codicon.close,
-			menu: [{ id: MenuId.DiffEditorHunkToolbar, group: HUNK_MENU_GROUP, order: 2, when: HUNK_MENU_WHEN, title: HUNK_TOOLBAR_ITEMS[1].title }],
 		});
 	}
 	async run(accessor: ServicesAccessor, args?: HunkSubject): Promise<void> {
@@ -1270,7 +1295,6 @@ class SteerChangeCommand extends Action2 {
 			id: PIDUX_STEER_COMMAND,
 			title: localize2('piduxSteerChange', 'pidux: Ask the agent to redo a proposed change'),
 			icon: Codicon.commentDiscussion,
-			menu: [{ id: MenuId.DiffEditorHunkToolbar, group: HUNK_MENU_GROUP, order: 3, when: HUNK_MENU_WHEN, title: HUNK_TOOLBAR_ITEMS[2].title }],
 		});
 	}
 
