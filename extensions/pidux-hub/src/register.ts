@@ -19,6 +19,7 @@ import * as vscode from 'vscode';
 import { HubManager, type Server } from './hubManager.js';
 import { registerProposalDiff } from './proposalDiff.js';
 import { bridgeRequestError, querySuffix } from './types.js';
+import { ideUpdateRequest, updateBody } from './updateCheck.js';
 import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from './vscodeFsProvider.js';
 import { registerPiduxSearch } from './remoteSearch.js';
 import { PiduxLanguageFeatures, type LspServerSpec } from './vscodeLsp.js';
@@ -203,6 +204,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const BRIDGE_STATUS = 'pidux._bridge.status';
   const BRIDGE_REQUEST = 'pidux._bridge.request';
   const BRIDGE_HYDRATE = 'pidux._bridge.hydrate';
+  const BRIDGE_UPDATE_CHECK = 'pidux._update.ideCheck';
 
   let bridgeWarned = false;
   const bridge = (command: string, ...args: unknown[]): Thenable<unknown> =>
@@ -429,6 +431,17 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   context.subscriptions.push(
+    vscode.commands.registerCommand(BRIDGE_UPDATE_CHECK, async (args?: { serverId?: unknown }) => {
+      // The workbench owns the decision — it is the only thing that knows which
+      // build it is running — and this is the transport, because the token and the
+      // real platform both live on this side of the bridge.
+      const serverId = String(args?.serverId ?? '');
+      if (!servers.has(serverId)) {
+        return { checkError: `no configured server named ${serverId || '(none)'}` };
+      }
+      const res = await performFor(serverId, ideUpdateRequest(process.platform, process.arch));
+      return updateBody(res.status, res.body);
+    }),
     vscode.commands.registerCommand('pidux.refresh', async () => {
       roots.forget();
       for (const id of servers.keys()) {

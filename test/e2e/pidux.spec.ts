@@ -39,6 +39,7 @@
 import { test, expect, _electron, type ElectronApplication, type Page } from '@playwright/test';
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import net from 'node:net';
+import http from 'node:http';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -151,7 +152,7 @@ async function freePort(): Promise<number> {
 	throw new Error('no free port for the test daemons');
 }
 
-async function startServer(name: string, opts: { files?: Record<string, string>; fakePi?: Record<string, unknown> } = {}): Promise<Server> {
+async function startServer(name: string, opts: { files?: Record<string, string>; fakePi?: Record<string, unknown>; env?: Record<string, string> } = {}): Promise<Server> {
 	const dir = mkE2eDir(`pidux-e2e-${name}-`);
 	const root = path.join(dir, 'repo');
 	fs.mkdirSync(root, { recursive: true });
@@ -208,6 +209,10 @@ async function startServer(name: string, opts: { files?: Record<string, string>;
 			PIDUX_DB: path.join(dir, 'pidux.db'),
 			PI_SESSIONS_DIR: path.join(dir, 'sessions'),
 			PIDUX_ATTACHMENTS_DIR: path.join(dir, 'attachments'),
+				// A test that needs the daemon to look somewhere else for its
+				// GitHub (the update check) says so here rather than the suite
+				// depending on the internet.
+				...(opts.env ?? {}),
 				PIDUX_PI_BIN: path.join(fakePiDir, 'fakepi'),
 				XDG_CONFIG_HOME: path.join(dir, 'config'),
 				// A private HOME too: the daemon writes data under ~/.local/share.
@@ -751,6 +756,63 @@ test('the approval queue gathers every session’s changes, and its row opens th
 			.toHaveAttribute('data-selected', 'true', 'the aim travelled with the click, so the Chat view follows the review');
 	} finally {
 		await wb.close();
+	}
+});
+
+test('a newer published build is noticed, and the notice says which one', async () => {
+	// A stub GitHub. Pointing the daemon's check at it rather than the internet is
+	// what makes this testable at all: the test gets to name the build it claims is
+	// newer, and CI cannot fail on someone else's rate limits. Same code path as
+	// production — the daemon answers, the client asks it — so nothing is faked on
+	// the side under test.
+	let hits = 0;
+	let stubPort = 0;
+	const newer = {
+		commit: '9f8e7d6c5b4a39281706f5e4d3c2b1a098765432', version: '1.999.0',
+		platform: 'linux-x64', publishedAt: '2026-12-22T08:00:00Z',
+	};
+	const gh = http.createServer((req, res) => {
+		if (req.url?.startsWith('/repos/')) {
+			hits++;
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({
+				tag_name: 'main', name: 'pidux-ide (rolling build)', html_url: 'https://github.com/o/r/releases/tag/main',
+				assets: [
+					{ name: 'pidux-ide-1.999.0-linux-x64.tar.gz', browser_download_url: 'https://github.com/o/r/releases/download/main/pidux-ide-1.999.0-linux-x64.tar.gz' },
+					{ name: 'build-info.json', browser_download_url: `http://127.0.0.1:${stubPort}/dl/build-info.json` },
+				],
+			}));
+			return;
+		}
+		if (req.url === '/dl/build-info.json') {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify(newer));
+			return;
+		}
+		res.writeHead(404);
+		res.end();
+	});
+	await new Promise<void>(r => gh.listen(0, '127.0.0.1', r));
+	stubPort = (gh.address() as net.AddressInfo).port;
+
+	const a = await startServer('update', {
+		env: { PIDUX_UPDATE_BASE: `http://127.0.0.1:${stubPort}`, PIDUX_IDE_REPO: 'o/r' },
+	});
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		// The notice waits fifteen seconds on purpose — it must not compete with the
+		// thing the user opened the app for — so the long timeout here is the
+		// product's patience, not the harness's.
+		const toast = wb.window.locator('.notification-list-item', { hasText: 'newer pidux-ide build' });
+		await toast.waitFor({ state: 'visible', timeout: 150_000 });
+		await expect(toast).toContainText('1.999.0', 'the notice names the build, so "newer" is something the user can check');
+		await expect(toast).toContainText('9f8e7d6', 'two builds of one version are told apart by the sha');
+		await expect(toast.locator('.monaco-button', { hasText: 'Download' })).toBeVisible();
+		expect(hits, 'the answer came over the daemon, which means the route was really called').toBeGreaterThan(0);
+	} finally {
+		await wb.close();
+		gh.close();
 	}
 });
 

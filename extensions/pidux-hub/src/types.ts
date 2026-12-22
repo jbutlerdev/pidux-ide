@@ -162,6 +162,10 @@ const BRIDGE_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
   // dialog route, where the daemon could never match the id.
   { method: 'GET', path: /^\/api\/sessions\/[^/]+\/components$/ },
   { method: 'POST', path: /^\/api\/sessions\/[^/]+\/component_action$/ },
+  // "Is there a newer pidux-ide?" The daemon answers it — it already phones
+  // GitHub for its own self-update — so the client gains no destination nobody
+  // configured. Read-only and version-shaped: nothing user data travels.
+  { method: 'GET', path: /^\/api\/update\/ide$/ },
   { method: 'GET', path: /^\/api\/fs\/roots$/ },
   {
     method: 'POST',

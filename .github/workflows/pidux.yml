@@ -204,6 +204,14 @@ jobs:
         if: github.event_name == 'push'
         run: bash scripts/pidux-package-linux.sh "$GITHUB_WORKSPACE/dist"
 
+      - name: write the build identity the IDE checks against
+        if: github.event_name == 'push'
+        # The daemon's GET /api/update/ide reads this asset to answer "is there a
+        # newer pidux-ide?". Without a commit in the release, the compare would tell
+        # every beta tester they were up to date forever, because the fork's product
+        # version only moves when vscode's does.
+        run: node scripts/pidux-build-info.mjs "$GITHUB_WORKSPACE/dist"
+
       - name: publish it on the rolling prerelease
         if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
@@ -214,5 +222,7 @@ jobs:
           prerelease: true
           name: pidux-ide (rolling build)
           body_path: dist/pidux-ide-version.txt
-          files: dist/pidux-ide-*-linux-x64.tar.gz
+          files: |
+            dist/pidux-ide-*-linux-x64.tar.gz
+            dist/build-info.json
           fail_on_unexisting_tag: false
