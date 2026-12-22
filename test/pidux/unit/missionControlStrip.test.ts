@@ -94,3 +94,55 @@ describe('the strip draws what the agent asked to show', () => {
 		}
 	});
 });
+
+// ─── the fleet: subagents, and the queue that spans servers ─────────────────
+
+const proposed = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+	id: 'c1', session_id: 's1', path: 'internal/worker.go', op: 'edit', base_sha256: 'abc', content: null,
+	hunks: [{ id: 1 }, { id: 2 }], status: 'pending', created_at: '2026-12-22T08:00:00.000Z', ...over,
+});
+
+describe('the fleet', () => {
+	it('nests each subagent under the session it works for, and drops the count that replaced them', () => {
+		let st = reduce(base, ev('session', 's1', { id: 's1', name: 'pidux', cwd: '/home/u/proj' }), ctx());
+		st = reduce(st, ev('status', 's1', { status: 'running' }), ctx());
+		st = reduce(st, { type: 'presence_update', session_id: 's1', actor: { id: 'agent:s1:b', name: 'scout-db-perf', kind: 'agent' }, file: '/home/u/proj/db/slow.sql' } as HubEvent, ctx());
+		st = reduce(st, { type: 'presence_update', session_id: 's1', actor: { id: 'human:s1', name: 'Jo', kind: 'human' } } as HubEvent, ctx());
+		const rows = renderMissionStrip(st, T0 + 5_000);
+		const agents = rows.filter(r => r.kind === 'subagent');
+		assert.deepEqual(agents.map(a => a.label), ['scout-db-perf'], 'a human cursor is presence, not a worker');
+		assert.equal(agents[0].meta, 'slow.sql', 'where it is working is the useful half of the row');
+		assert.equal(agents[0].description, 'pidux', 'and the row says whose agent it is');
+		const sessionRow = rows.find(r => r.kind === 'session');
+		assert.ok(!sessionRow?.description?.includes('subagent'),
+			'the rows replaced the count; keeping both would say the same thing twice, badly');
+	});
+
+	it('collects every pending change on every server into one queue, newest first', () => {
+		let st = reduce(base, ev('session', 's1', { id: 's1', name: 'pidux', cwd: '/home/u/proj' }), ctx());
+		// Frames belong to a server, and a server nobody configured has no frames:
+		// the second daemon has to be registered before its events fold.
+		st = applyServerLink(upsertServer(st, 'dev', 'dev', T0), 'dev', 'connected', T0);
+		const devCtx = (now = T0) => ({ serverId: 'dev', now });
+		st = reduce(st, ev('session', 's2', { id: 's2', name: 'drover', cwd: '/srv/drover' }), devCtx());
+		st = reduce(st, ev('proposed_change', 's1', proposed({ id: 'c-old', created_at: '2026-12-22T07:00:00.000Z' })), ctx());
+		st = reduce(st, ev('proposed_change', 's2', proposed({ id: 'c-new', path: 'auth.go', session_id: 's2' })), devCtx());
+		st = reduce(st, ev('proposed_change', 's2', proposed({ id: 'c-done', path: 'gone.go', session_id: 's2', status: 'applied' })), devCtx());
+
+		const rows = renderMissionStrip(st, T0 + 5_000);
+		const header = rows.find(r => r.kind === 'queue');
+		assert.ok(header, 'the pane has to say there is a queue at all');
+		assert.equal(header.badge, '2', 'an applied change is not the human’s to do');
+		const entries = rows.filter(r => r.kind === 'queueEntry');
+		assert.deepEqual(entries.map(r => r.label), ['drover: auth.go', 'pidux: worker.go'], 'newest first, across servers');
+		assert.deepEqual(entries.map(r => r.badge), ['2 hunks', '2 hunks']);
+		assert.equal(entries[0].queue?.who.serverId, 'dev', 'the row carries its own server: it is not the selected one');
+		assert.equal(entries[0].queue?.cwd, '/srv/drover', 'nor its own cwd — the diff cannot be opened without it');
+		assert.equal(entries[0].queue?.change.id, 'c-new');
+	});
+
+	it('says nothing about a queue when nothing is waiting', () => {
+		const rows = renderMissionStrip(base, T0);
+		assert.ok(!rows.some(r => r.kind === 'queue'), 'an empty section header is furniture, not information');
+	});
+});

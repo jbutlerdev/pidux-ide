@@ -121,11 +121,18 @@ describe("PiduxState", () => {
 		h.store.ingest("lab", wire(SESSION_FRAME));
 		h.store.ingest("lab", wire(PROPOSED_FRAME));
 		const rows = renderMissionStrip(h.store.getState(), h.clock.now());
-		assert.deepEqual(rows.map(r => r.kind), ["server", "session"]);
+		// The proposed change paints twice on purpose: as the count on its session and
+		// as a row in the queue, which is the only place "what is waiting on me"
+		// across every daemon can be answered without opening a pane per session.
+		assert.deepEqual(rows.map(r => r.kind), ["server", "session", "queue", "queueEntry"]);
 		assert.equal(rows[0].label, "Lab box", "the server's own name, not its id");
 		assert.equal(rows[1].label, "auth refactor");
 		assert.match(rows[1].description ?? "", /1 change to review/);
 		assert.equal(rows[1].context["pidux.session.canSteer"], true);
+		assert.equal(rows[2].badge, "1", "the header counts what a human still has to answer");
+		assert.equal(rows[3].label, "auth refactor: a.ts", "who proposed it and which file, not the whole path");
+		assert.equal(rows[3].badge, "1 hunk");
+		assert.equal(rows[3].queue?.change.id, "c1", "the row carries the change, so the click opens the diff without a lookup");
 		assert.ok(h.changes.length >= 3, "every frame asks for a repaint (start + 2)");
 	});
 

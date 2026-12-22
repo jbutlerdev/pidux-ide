@@ -364,6 +364,27 @@ void this.commandService.executeCommand('workbench.action.chat.newLocalChat')
 					el.setAttribute('data-selected', 'true');
 				}
 			}
+			if (row.kind === 'queueEntry' && row.queue) {
+				// The queue is the fast path across servers: this row names a change on
+				// some session that may not be the selected one, so the click has to aim
+				// the session *and* open the diff. Anything less hands the user the hunt.
+				el.classList.add('pidux-row-clickable');
+				el.tabIndex = 0;
+				const open = () => {
+					const entry = row.queue!;
+					this.pidux.setSelectedSession(entry.who.serverId, entry.who.sessionId);
+					void this.commandService.executeCommand(PIDUX_OPEN_REVIEW_COMMAND, {
+						serverId: entry.who.serverId, cwd: entry.cwd, change: entry.change,
+					});
+				};
+				el.addEventListener('click', open);
+				el.addEventListener('keydown', e => {
+					if (e.key === 'Enter' || e.key === ' ') {
+						e.preventDefault();
+						open();
+					}
+				});
+			}
 			const head = append(el, $('div.pidux-row-head'));
 			if (row.status) {
 				const status = append(head, $('span.pidux-status'));
@@ -371,6 +392,11 @@ void this.commandService.executeCommand('workbench.action.chat.newLocalChat')
 			}
 			const label = append(head, $('span.pidux-label'));
 			label.textContent = row.label;
+			if (row.badge) {
+				// "3" / "3 hunks": the number that answers "do I need to look at this now".
+				const badge = append(head, $('span.pidux-badge'));
+				badge.textContent = row.badge;
+			}
 			if (row.description) {
 				text(el, 'pidux-desc', row.description);
 			}
@@ -1385,6 +1411,12 @@ registerThemingParticipant((theme, collector) => {
 		muted ? `.pidux-empty { color: ${muted}; padding: 8px 10px; font-size: 12px; }` : `.pidux-empty { padding: 8px 10px; font-size: 12px; }`,
 		border ? `.pidux-hunk { border-left: 2px solid ${border}; padding-left: 6px; margin: 4px 0; }` : `.pidux-hunk { margin: 4px 0; }`,
 		`.pidux-row-clickable { cursor: pointer; }`,
+		// The fleet reads as an indented tree without a tree widget: a subagent
+		// belongs under its session, and a queue entry under its header. A second
+		// layout engine inside the pane would be a second toolkit.
+		`.pidux-row-subagent, .pidux-row-queueEntry { padding-left: 24px; }`,
+		`.pidux-row-queue { font-weight: 600; text-transform: uppercase; font-size: 11px; letter-spacing: .05em; }`,
+		muted ? `.pidux-badge { color: ${muted}; font-size: 11px; margin-left: 6px; }` : `.pidux-badge { font-size: 11px; margin-left: 6px; }`,
 		focus ? `.pidux-row[data-selected="true"] { border-left-color: ${focus}; }` : ``,
 	];
 	for (const rule of rules) {

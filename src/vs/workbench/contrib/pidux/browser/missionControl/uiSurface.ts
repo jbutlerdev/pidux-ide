@@ -238,3 +238,134 @@ export function componentRows(who: UiSessionRef, components: Record<string, Comp
 		lines: flattenComponent(c?.tree),
 	}));
 }
+
+// ─── the fleet: subagents, and the queue of things waiting on you ───────────
+//
+// Both of these are already in the store — `foldSubagents` has merged presence
+// actors and thread components for a long time, and every proposed change has
+// been folded since the changes pane was built. What was missing is that the
+// desktop showed neither as a *thing you could navigate to*: subagents were a
+// count on a row, and proposed changes were only reachable by opening the
+// changes pane for the one session already selected. A fleet you can only see
+// one session at a time is not a fleet.
+
+export interface SubagentSource {
+	readonly id: string;
+	readonly name: string;
+	readonly status: 'running' | 'idle' | 'done';
+	readonly file: string | null;
+	readonly progress?: { readonly done: number; readonly total: number };
+}
+
+export interface SubagentLine {
+	readonly id: string;
+	readonly label: string;
+	readonly status: string;
+	readonly meta: string;
+	readonly tone: 'ok' | 'warn' | 'error' | 'muted';
+}
+
+const AGENT_RANK: Record<SubagentSource['status'], number> = { running: 0, idle: 1, done: 2 };
+
+/**
+ * One row per subagent, working first. A card that has finished still belongs on
+ * the screen — it just produced something — but it must not compete for
+ * attention with the one currently editing a file, which is the row that tells
+ * you where the next change is coming from.
+ */
+export function subagentLines(cards: readonly SubagentSource[]): readonly SubagentLine[] {
+	return cards
+		.map(c => {
+			const name = (c?.name ?? '').trim();
+			const meta: string[] = [];
+			if (c?.file) {
+				const parts = c.file.split('/').filter(Boolean);
+				meta.push(parts[parts.length - 1] ?? c.file);
+			}
+			if (c?.progress && c.progress.total > 0) {
+				meta.push(`${c.progress.done}/${c.progress.total}`);
+			}
+			return {
+				id: c.id,
+				label: name || 'agent',
+				status: c.status === 'running' ? 'running' : c.status === 'done' ? 'done' : 'idle',
+				meta: meta.join(' · '),
+				tone: (c.status === 'running' ? 'ok' : c.status === 'done' ? 'muted' : 'muted') as SubagentLine['tone'],
+			};
+		})
+		.sort((a, b) => {
+			const rank = AGENT_RANK[a.status as SubagentSource['status']] ?? 3;
+			const rankB = AGENT_RANK[b.status as SubagentSource['status']] ?? 3;
+			if (rank !== rankB) {
+				return rank - rankB;
+			}
+			return a.label < b.label ? -1 : a.label > b.label ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+		});
+}
+
+export interface QueueChange {
+	readonly id: string;
+	readonly path: string;
+	readonly status: string;
+	readonly created_at: string;
+	readonly hunks: readonly { readonly id: number }[];
+}
+
+export interface QueueSubject<C extends QueueChange = QueueChange> {
+	readonly who: UiSessionRef;
+	readonly cwd: string;
+	readonly change: C;
+}
+
+export interface QueueEntry<C extends QueueChange = QueueChange> {
+	readonly id: string;
+	readonly label: string;
+	readonly badge: string;
+	readonly who: UiSessionRef;
+	readonly cwd: string;
+	readonly change: C;
+}
+
+/**
+ * Every proposed change across every server that a human still has to answer,
+ * newest first, in one list.
+ *
+ * Only `pending` qualifies: a `steered` change is one the human already sent
+ * back for another attempt, and listing it beside the untouched ones makes the
+ * queue read like nothing is being worked on.
+ *
+ * shortcut: the badge counts hunks rather than pointing at the next unreviewed
+ * one, because the change record has no per-hunk applied state — it is applied
+ * as a set. When the daemon starts recording which hunk ids landed, this becomes
+ * "Hunk k/n" and the row gains a "continue where you left off" affordance.
+ */
+export function approvalQueue<C extends QueueChange>(subjects: readonly QueueSubject<C>[]): readonly QueueEntry<C>[] {
+	return subjects
+		.filter(s => s?.change && s.change.status === 'pending')
+		.map(s => {
+			const parts = (s.change.path ?? '').split('/').filter(Boolean);
+			const file = parts[parts.length - 1] ?? s.change.path ?? '';
+			const n = (s.change.hunks ?? []).length;
+			return {
+				id: `${s.who.serverId}/${s.who.sessionId}/${s.change.id}`,
+				label: `${s.who.sessionName}: ${file || s.change.id}`,
+				badge: n === 0 ? 'Pending' : `${n} hunk${n === 1 ? '' : 's'}`,
+				who: s.who,
+				cwd: s.cwd,
+				change: s.change,
+			};
+		})
+		.sort((a, b) => {
+			const ta = Date.parse(a.change.created_at);
+			const tb = Date.parse(b.change.created_at);
+			const va = Number.isFinite(ta) ? ta : 0;
+			const vb = Number.isFinite(tb) ? tb : 0;
+			if (va !== vb) {
+				return vb - va;
+			}
+			if (a.label !== b.label) {
+				return a.label < b.label ? -1 : 1;
+			}
+			return a.change.id < b.change.id ? -1 : a.change.id > b.change.id ? 1 : 0;
+		});
+}

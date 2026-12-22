@@ -12,7 +12,9 @@
  */
 import { type MissionState, foldSubagents, orderServers, orderSessions, pendingChanges, serverBadge } from './reducer.js';
 import type { StripRow } from './missionControlContribution.js';
-import { componentRows, dialogButtons, dialogWantsText, pendingDialogs, type UiSessionRef } from './uiSurface.js';
+import {
+	approvalQueue, componentRows, dialogButtons, dialogWantsText, pendingDialogs, subagentLines, type QueueSubject, type UiSessionRef,
+} from './uiSurface.js';
 
 const LIFE_TONE: Record<string, StripRow['tone']> = {
 	running: 'ok',
@@ -77,6 +79,7 @@ export function renderMissionStrip(state: MissionState, now: number): StripRow[]
 	// the only thing in here that is doing nothing while looking like it is doing
 	// something, and Android already puts it first.
 	const waiting: { who: UiSessionRef; dialog: import('./reducer.js').PendingDialog | null }[] = [];
+	const queueSubjects: QueueSubject[] = [];
 	for (const serverId of orderServers(state)) {
 		const badge = serverBadge(state, serverId)!;
 		rows.push({
@@ -88,7 +91,8 @@ export function renderMissionStrip(state: MissionState, now: number): StripRow[]
 			context: { 'pidux.server.link': badge.link, 'pidux.server.attention': badge.attention, 'pidux.server.stale': badge.stale },
 		});
 		for (const s of orderSessions(state, serverId)) {
-			const pending = pendingChanges(state, serverId, s.id).filter(c => c.status === 'pending').length;
+			const allChanges = pendingChanges(state, serverId, s.id);
+			const pending = allChanges.filter(c => c.status === 'pending').length;
 			const cards = foldSubagents(state, serverId).filter(c => c.sessionId === s.id);
 			// What needs the user, first, in the description — this is the line that
 			// should make someone look at the row at all.
@@ -98,9 +102,6 @@ export function renderMissionStrip(state: MissionState, now: number): StripRow[]
 			}
 			if (pending) {
 				bits.push(`${plural(pending, 'change')} to review`);
-			}
-			if (cards.length) {
-				bits.push(`${plural(cards.length, 'subagent')} running`);
 			}
 			if (s.compacting) {
 				bits.push('compacting its context');
@@ -147,6 +148,21 @@ export function renderMissionStrip(state: MissionState, now: number): StripRow[]
 					'pidux.session.canSteer': s.life === 'running' || s.life === 'compacting',
 				},
 			});
+			// The agent's own workers, as rows rather than as a count on the parent.
+			// Where a subagent is editing is the best available hint about what is
+			// about to change, and a count tells you nothing you can act on.
+			for (const a of subagentLines(cards)) {
+				rows.push({
+					kind: 'subagent',
+					id: `${serverId}/${s.id}#agent-${a.id}`,
+					label: a.label,
+					tone: a.tone,
+					status: a.status,
+					meta: a.meta,
+					description: label,
+					context: { 'pidux.subagent.status': a.status },
+				});
+			}
 			// What the agent asked us to show, under the thing that asked. The
 			// reducer has folded all of this for a long time; the desktop was the
 			// surface that never drew any of it.
@@ -173,6 +189,37 @@ export function renderMissionStrip(state: MissionState, now: number): StripRow[]
 					context: { 'pidux.component.lines': row.lines.length },
 				});
 			}
+			for (const c of allChanges) {
+				queueSubjects.push({ who: { serverId, sessionId: s.id, sessionName: label }, cwd: s.cwd, change: c });
+			}
+		}
+	}
+
+	// One queue for every daemon, because "what is waiting on me" is a question a
+	// human asks once, not once per server. Reaching it meant opening the changes
+	// pane for whichever session happened to be selected.
+	const queue = approvalQueue(queueSubjects);
+	if (queue.length) {
+		rows.push({
+			kind: 'queue',
+			id: 'approval-queue',
+			label: 'Approval queue',
+			tone: 'warn',
+			badge: String(queue.length),
+			context: { 'pidux.queue.count': queue.length },
+		});
+		for (const e of queue) {
+			rows.push({
+				kind: 'queueEntry',
+				id: `queue/${e.id}`,
+				label: e.label,
+				tone: 'warn',
+				badge: e.badge,
+				meta: e.who.serverId,
+				title: `${e.change.path}\n${e.cwd}`,
+				queue: e,
+				context: { 'pidux.queueEntry.hunks': (e.change.hunks ?? []).length },
+			});
 		}
 	}
 

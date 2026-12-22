@@ -36,8 +36,8 @@
  */
 
 import type { ServerLink } from './reducer.js';
-import type { HttpRequest } from '../protocol.js';
-import type { ComponentLine, UiButton } from './uiSurface.js';
+import type { HttpRequest, ProposedChange } from '../protocol.js';
+import type { ComponentLine, QueueEntry, UiButton } from './uiSurface.js';
 
 /** Minimum surface the contribution needs from the workbench. Everything the
  *  pure fold requires is passed in; nothing here touches `vscode`. */
@@ -57,7 +57,7 @@ export interface IMissionControlHost {
 /** One row of the strip: a server badge, a session row, or something the agent
  *  asked this window to show. Already ordered, already worded. */
 export interface StripRow {
-	kind: 'server' | 'session' | 'dialog' | 'notify' | 'component';
+	kind: 'server' | 'session' | 'subagent' | 'queue' | 'queueEntry' | 'dialog' | 'notify' | 'component';
 	id: string;
 	label: string;
 	tone: 'ok' | 'warn' | 'error' | 'muted';
@@ -79,6 +79,13 @@ export interface StripRow {
 	dialogId?: string;
 	/** `component` rows: the flattened tree, indentation already decided. */
 	lines?: readonly ComponentLine[];
+	/** `queue` / `queueEntry` rows: how many, or how many hunks. Rendered at the
+	 *  end of the row where a glance lands, because it is the "do I need to look
+	 *  now" number. */
+	badge?: string;
+	/** `queueEntry` rows: the change, the server it is on and the cwd it belongs
+	 *  to — everything opening the diff needs, so the click does not go looking. */
+	queue?: QueueEntry<ProposedChange>;
 	/** `component` rows: what a button press names in POST …/component_action. */
 	componentId?: string;
 	/** `component` rows: the session the card belongs to, kept rather than parsed
