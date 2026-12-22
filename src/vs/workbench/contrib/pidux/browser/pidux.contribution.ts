@@ -1206,7 +1206,10 @@ function hunkToolbarSubject(pidux: IPiduxService, args: unknown): HunkSubject | 
 	});
 }
 
-const HUNK_MENU_GROUP = '1_pidux';
+// 'primary', not a numbered group: the hunk toolbar renders only the primary group
+// inline and drops what it treats as secondary, so a numbered group here produced a
+// gutter item with no buttons in it at all.
+const HUNK_MENU_GROUP = 'primary';
 // The gutter strip is 34px wide, so these are icon-only buttons with tooltips.
 // Gated on the modified side not being writable: that is exactly a proposal
 // document's state, and the case where upstream's own "Revert Block" has nothing to
