@@ -1298,11 +1298,16 @@ const HUNK_TOOLBAR_ICONS = {
 	close: Codicon.close,
 	'comment-discussion': Codicon.commentDiscussion,
 };
+const HUNK_TOOLBAR_TITLES: Record<string, string> = {
+	accept: localize('piduxHunkAccept', 'Accept hunk'),
+	reject: localize('piduxHunkReject', 'Reject change'),
+	iterate: localize('piduxHunkIterate', 'Request changes'),
+};
 for (const item of HUNK_TOOLBAR_ITEMS) {
 	MenuRegistry.appendMenuItem(MenuId.DiffEditorHunkToolbar, {
 		command: {
 			id: item.commandId,
-			title: localize(`piduxHunk.${item.kind}`, item.title),
+			title: HUNK_TOOLBAR_TITLES[item.kind] ?? localize('piduxHunkDecideGeneric', 'Decide this hunk'),
 			icon: HUNK_TOOLBAR_ICONS[item.icon as keyof typeof HUNK_TOOLBAR_ICONS] ?? Codicon.circle,
 		},
 		group: HUNK_MENU_GROUP,

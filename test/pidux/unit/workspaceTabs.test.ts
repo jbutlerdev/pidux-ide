@@ -6,9 +6,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { workspaceTabs, workspaceTabKey } from '../../../src/vs/workbench/contrib/pidux/browser/missionControl/workspaceTabs.js';
-import type { MissionState, ServerState, SessionState } from '../../../src/vs/workbench/contrib/pidux/browser/missionControl/reducer.js';
+import { sessionKey, type MissionState, type ServerState, type SessionState } from '../../../src/vs/workbench/contrib/pidux/browser/missionControl/reducer.js';
 import type { ProposedChange } from '../../../src/vs/workbench/contrib/pidux/browser/protocol.js';
-import { sessionKey } from '../../../src/vs/workbench/contrib/pidux/browser/missionControl/reducer.js';
 
 const server = (id: string, over: Partial<ServerState> = {}): ServerState => ({
 	id, name: id, link: 'connected', latencyMs: 4, lastEventAt: 1000, lastError: null, ...over,

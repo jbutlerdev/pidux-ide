@@ -42,19 +42,23 @@ export interface HunkActionArgs {
  * (`PIDUX_APPLY_COMMAND` / `PIDUX_REJECT_COMMAND` / `PIDUX_STEER_COMMAND`), spelled
  * here so the two front doors cannot drift apart on what a decision sends.
  */
+	/**
+	 * The button's words live in the workbench contribution, not here: vscode's
+	 * localisation lint requires a string literal as the message, and a table can only
+	 * carry a variable. The e2e asserts the labels the user actually sees.
+	 */
 export const HUNK_TOOLBAR_ITEMS: ReadonlyArray<{
 	readonly kind: HunkActionKind;
 	readonly commandId: string;
-	readonly title: string;
 	readonly icon: string;
 	readonly order: number;
 }> = [
-		// The middle one says "change", not "hunk": the daemon's reject endpoint takes
-		// a change id and nothing else, so a button that promised to reject one hunk of
-		// a five-hunk proposal would quietly throw the other four away too.
-		{ kind: 'accept', commandId: 'pidux.change.apply', title: 'Accept hunk', icon: 'check', order: 1 },
-		{ kind: 'reject', commandId: 'pidux.change.reject', title: 'Reject change', icon: 'close', order: 2 },
-		{ kind: 'iterate', commandId: 'pidux.change.steer', title: 'Request changes', icon: 'comment-discussion', order: 3 },
+		{ kind: 'accept', commandId: 'pidux.change.apply', icon: 'check', order: 1 },
+		// Reject says "change", not "hunk": the daemon's reject endpoint takes a change
+		// id and nothing else, so a button that promised one hunk of a five-hunk
+		// proposal would quietly discard the other four.
+		{ kind: 'reject', commandId: 'pidux.change.reject', icon: 'close', order: 2 },
+		{ kind: 'iterate', commandId: 'pidux.change.steer', icon: 'comment-discussion', order: 3 },
 	];
 
 /** The part of the diff editor's toolbar context this file can reason about. */
@@ -114,7 +118,9 @@ export function hunkArgsFrom(
 	if (ctx) {
 		return hunkActionArgs(ctx, resolve);
 	}
-	return candidates.find(c => !!c && typeof c === 'object' && 'serverId' in (c as object)) as HunkActionArgs | undefined;
+	// Read the property rather than testing `'serverId' in …`: the house lint bans
+	// `in`, and a bag whose serverId is not a string is as unusable as one without it.
+	return candidates.find(c => typeof (c as HunkActionArgs | undefined)?.serverId === 'string') as HunkActionArgs | undefined;
 }
 
 export function hunkActionArgs(
