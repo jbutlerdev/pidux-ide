@@ -62,6 +62,9 @@ import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
 import { buildComponentActionRequest, buildCreateSessionRequest, buildDialogResponseRequest, buildModeToggleRequest, buildPromptRequest, buildServerEntry, appendServerEntry } from './missionControl/requests.js';
 import type { UiAction } from './missionControl/uiSurface.js';
 import { IPiduxService } from './piduxService.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { IProductService } from '../../../../platform/product/common/productService.js';
+import { updateDecision, type IDEBuildInfo } from './missionControl/updateNotice.js';
 import type { ExecutionMode, InvolvedStrategy, ProposedChange } from './protocol.js';
 
 export const PIDUX_CONTAINER_ID = 'pidux.container';
@@ -1425,3 +1428,131 @@ registerThemingParticipant((theme, collector) => {
 		}
 	}
 });
+
+// ─── the update notice ───────────────────────────────────────────────────────
+//
+// A beta tester who installed 1.152.0 by hand has no way to learn that a fix
+// shipped, and a beta programme whose members quietly diverge produces bug
+// reports about builds nobody still has. The check goes through the daemon (see
+// GET /api/update/ide) so the app phones no host the user did not configure, and
+// the decision — never "available" unless a newer build is *proven* — lives in
+// updateNotice.ts where it can be tested against a table.
+
+const UPDATE_DISMISSED_KEY = 'pidux.update.dismissedCommit';
+
+interface UpdateCheckServices {
+	readonly pidux: IPiduxService;
+	readonly commands: ICommandService;
+	readonly notifications: INotificationService;
+	readonly opener: IOpenerService;
+	readonly storage: IStorageService;
+	readonly product: IProductService;
+}
+
+async function runUpdateCheck(services: UpdateCheckServices, force: boolean): Promise<void> {
+	const servers = await services.pidux.ensureServers();
+	const target = servers[0];
+	if (!target) {
+		if (force) {
+			services.notifications.info(localize('piduxUpdateNoServer',
+				'pidux: no daemon is configured, so there is nothing to ask about a newer build.'));
+		}
+		return;
+	}
+	// A hub extension that never activated answers this with a rejection, not with
+	// an empty body: without the catch the window would log an unhandled rejection
+	// and the person who asked would be told nothing at all.
+	let body: IDEBuildInfo | undefined;
+	try {
+		body = await services.commands.executeCommand<IDEBuildInfo>('pidux._update.ideCheck', { serverId: target.id });
+	} catch (err) {
+		body = { checkError: err instanceof Error ? err.message : String(err) };
+	}
+	const verdict = updateDecision(
+		{ version: services.product.version, commit: services.product.commit },
+		body,
+		{
+			dismissedCommit: services.storage.get(UPDATE_DISMISSED_KEY, StorageScope.PROFILE),
+			force,
+		},
+	);
+	if (verdict.kind === 'available') {
+		// Wording matters here: this app cannot update itself, and a notice that
+		// implies otherwise leaves someone hunting for a button that does not
+		// exist. What it can do is name the build and open the download.
+		services.notifications.prompt(
+			Severity.Info,
+			localize('piduxUpdateAvailable', "A newer pidux-ide build is published ({0}). This app cannot update itself; the download is on the release page.", verdict.label),
+			{
+				label: localize('piduxUpdateDownload', 'Download'),
+				run: () => { void services.opener.open(URI.parse(verdict.url), { openExternal: true }); },
+			},
+			{
+				label: localize('piduxUpdateDismiss', 'Don’t tell me about this build again'),
+				run: () => services.storage.store(UPDATE_DISMISSED_KEY, verdict.commit ?? '', StorageScope.PROFILE, StorageTarget.USER),
+			},
+		);
+		return;
+	}
+	if (force) {
+		// The person who asked is owed the reason, including "the published build
+		// carries nothing to compare against" — the reply that turns into a fix to
+		// the publish step rather than a shrug.
+		services.notifications.info(localize('piduxUpdateChecked', "pidux: no newer build to offer ({0}).", verdict.why));
+	}
+}
+
+class IDEUpdateContribution extends Disposable implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.pidux.ideUpdateNotice';
+
+	private asked = false;
+
+	constructor(
+		@IPiduxService pidux: IPiduxService,
+		@ICommandService commands: ICommandService,
+		@INotificationService notifications: INotificationService,
+		@IOpenerService opener: IOpenerService,
+		@IStorageService storage: IStorageService,
+		@IProductService product: IProductService,
+	) {
+		super();
+		const services: UpdateCheckServices = { pidux, commands, notifications, opener, storage, product };
+		// Once per window, and not during startup: the user opened this app to work,
+		// and a notice about a build they must install by hand can wait. A window
+		// still restoring would drop the notification anyway.
+		mainWindow.setTimeout(() => {
+			if (!this.asked) {
+				this.asked = true;
+				void runUpdateCheck(services, false);
+			}
+		}, 15_000);
+	}
+}
+
+registerWorkbenchContribution2(IDEUpdateContribution.ID, IDEUpdateContribution, WorkbenchPhase.AfterRestored);
+
+class CheckForUpdatesCommand extends Action2 {
+	constructor() {
+		super({
+			id: 'pidux.checkForUpdates',
+			title: localize2('piduxCheckForUpdates', 'pidux: Check for a newer build'),
+			f1: true,
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		// All accessor.get() before the first await: the accessor is only valid
+		// during the synchronous part of run().
+		const services: UpdateCheckServices = {
+			pidux: accessor.get(IPiduxService),
+			commands: accessor.get(ICommandService),
+			notifications: accessor.get(INotificationService),
+			opener: accessor.get(IOpenerService),
+			storage: accessor.get(IStorageService),
+			product: accessor.get(IProductService),
+		};
+		await runUpdateCheck(services, true);
+	}
+}
+
+registerAction2(CheckForUpdatesCommand);
