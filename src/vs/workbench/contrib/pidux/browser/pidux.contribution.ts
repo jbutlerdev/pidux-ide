@@ -1206,8 +1206,6 @@ function hunkToolbarSubject(pidux: IPiduxService, args: unknown): HunkSubject | 
 	});
 }
 
-/**
- * The gutter strip is 34px wide, so these are icon-only buttons with tooltips. They
 const HUNK_MENU_GROUP = '1_pidux';
 // The gutter strip is 34px wide, so these are icon-only buttons with tooltips.
 // Gated on the modified side not being writable: that is exactly a proposal
