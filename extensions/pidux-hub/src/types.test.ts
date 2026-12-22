@@ -8,7 +8,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { bridgeRequestError, querySuffix } from './types.js';
+import { bridgeRequestError, normalizeServerEntries, querySuffix } from './types.js';
 
 describe('bridge request whitelist', () => {
 	// pidux._bridge.request signs with the user's bearer token and any extension
@@ -104,5 +104,45 @@ describe('querySuffix', () => {
 		const request = { method: 'GET', path: '/api/sessions/s1/messages', query: { limit: 50 } };
 		assert.equal(bridgeRequestError(request), undefined);
 		assert.match(bridgeRequestError({ method: 'GET', path: request.path + querySuffix(request.query) }) ?? '', /not a route/);
+	});
+});
+
+describe('normalizeServerEntries — the case a server id can actually travel as', () => {
+	it('folds the id to lower case, because vscode lowercases a URI authority', () => {
+		// `pidux://gpu-Box/…` arrives at the provider as `pidux://gpu-box/…`, so an
+		// id configured with a capital letter is unreachable through its own URI:
+		// the explorer stays empty and search answers "nothing here", while the
+		// setting that caused it looks perfectly correct. Two windows on two
+		// daemons failed exactly this way until the folding was done at the read.
+		const [only] = normalizeServerEntries([{ id: ' gpu-Box ', baseUrl: 'http://h:8790/', token: 't' }]);
+		assert.equal(only?.id, 'gpu-box');
+		assert.equal(only?.baseUrl, 'http://h:8790');
+	});
+
+	it('keeps the human name in the case the human typed', () => {
+		// Only the identifier is case-insensitive; the label is for reading.
+		const [only] = normalizeServerEntries([{ id: 'GPU-Box', baseUrl: 'https://h:8790', token: 't' }]);
+		assert.equal(only?.id, 'gpu-box');
+		assert.equal(only?.name, 'GPU-Box');
+	});
+
+	it('treats two entries that fold to one id as one server', () => {
+		// They would answer to the same authority, so the second could only ever
+		// shadow the first — and a pane showing two rows for one tree is worse than
+		// one row that is right.
+		const out = normalizeServerEntries([
+			{ id: 'Box', baseUrl: 'https://a:8790', token: 't' },
+			{ id: 'box', baseUrl: 'https://b:8790', token: 't' },
+		]);
+		assert.equal(out.length, 1);
+		assert.equal(out[0]?.baseUrl, 'https://a:8790');
+	});
+
+	it('drops an id that could never be an authority, rather than serving an empty tree', () => {
+		// "gpu box" or "gpu/box" would be percent-encoded or split by the URI layer,
+		// and the failure a user sees is a folder that lists nothing — three steps
+		// from the setting that caused it. The entry is refused, like a bad baseUrl.
+		assert.deepEqual(normalizeServerEntries([{ id: 'gpu box', baseUrl: 'https://a:8790', token: 't' }]), []);
+		assert.deepEqual(normalizeServerEntries([{ id: 'gpu/box', baseUrl: 'https://a:8790', token: 't' }]), []);
 	});
 });

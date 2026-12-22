@@ -414,4 +414,39 @@ describe("the same words sent twice", () => {
 		const rows = (getSession(h.store.getState(), "lab", "s1")?.transcript ?? []).map(r => `${r.kind}:${r.text}`);
 		assert.deepEqual(rows, ["user:run the tests", "user:run the tests"]);
 	});
+
+	describe('a configured server id is folded to the case a URI authority carries', () => {
+		it('lower-cases the id and drops a second entry that folds onto the first', () => {
+			// vscode lowercases a URI's authority, so `pidux://gpu-Box/…` is served as
+			// `pidux://gpu-box/…`. The workbench and the extension host key the same
+			// servers by the same id, so both must fold it the same way at the read —
+			// a mixed-case id is otherwise reachable from one layer and not the other,
+			// which is the shape of a bug that reads as "the second daemon is broken".
+			const problems: string[] = [];
+			const servers = parseServers([{ id: ' gpu-Box ', baseUrl: 'http://h:8790', token: 't' }], m => problems.push(m));
+			assert.equal(servers.length, 1);
+			assert.equal(servers[0].id, 'gpu-box');
+
+			const dupes = parseServers([
+				{ id: 'Box', baseUrl: 'https://a:8790', token: 't' },
+				{ id: 'box', baseUrl: 'https://b:8790', token: 't' },
+			], m => problems.push(m));
+			assert.equal(dupes.length, 1, 'two entries folding to one authority are one server');
+			assert.equal(dupes[0].baseUrl, 'https://a:8790');
+			assert.ok(problems.some(p => p.includes('box')), 'the entry that was dropped says why');
+		});
+	});
+});
+
+describe('a pidux.servers id that cannot be a URI authority is refused, not silently empty', () => {
+	it('drops the entry and reports the reason', () => {
+		// "gpu box" cannot survive the round trip through `pidux://<id>/…`, and the
+		// failure it would cause is a folder that lists nothing. A refused entry with
+		// a reason on the status line is a minute of reading; an empty tree is an
+		// afternoon spent doubting the daemon. The extension host refuses the same ids.
+		const problems: string[] = [];
+		assert.equal(parseServers([{ id: 'gpu box', baseUrl: 'http://h:8790', token: 't' }], m => problems.push(m)).length, 0);
+		assert.ok(problems.some(p => p.includes('gpu box')), 'the reason reaches the panel status line');
+		assert.equal(parseServers([{ id: 'gpu/box', baseUrl: 'http://h:8790', token: 't' }], m => problems.push(m)).length, 0);
+	});
 });

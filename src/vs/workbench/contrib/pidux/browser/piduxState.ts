@@ -40,6 +40,11 @@ export interface ServerRef {
  * Junk entries are dropped rather than thrown over — one typo must not blank
  * every panel — and the reason is reported for the panel's status line.
  */
+
+/** What a `pidux.servers` id has to look like to survive being a URI authority (the
+ * extension host folds and checks the same way in `normalizeServerEntries`). */
+const URI_AUTHORITY = /^[a-z0-9][a-z0-9._-]*$/;
+
 export function parseServers(raw: unknown, onProblem?: (msg: string) => void): ServerRef[] {
 	const out: ServerRef[] = [];
 	if (!Array.isArray(raw)) {
@@ -55,11 +60,23 @@ export function parseServers(raw: unknown, onProblem?: (msg: string) => void): S
 			continue;
 		}
 		const e = entry as Record<string, unknown>;
-		const id = typeof e.id === 'string' ? e.id.trim() : '';
+		// Lower-cased because the id travels as a URI authority (`pidux://<id>/…`)
+		// and vscode lowercases every authority it parses — an id with a capital in
+		// it would be looked up under a name it does not have. The extension host
+		// folds the same setting the same way (`normalizeServerEntries` in
+		// extensions/pidux-hub/src/types.ts): both layers key one fleet by one string.
+		const id = typeof e.id === 'string' ? e.id.trim().toLowerCase() : '';
 		const baseUrl = typeof e.baseUrl === 'string' ? e.baseUrl.trim().replace(/\/+$/, '') : '';
 		const token = typeof e.token === 'string' ? e.token : '';
 		if (!id || !baseUrl || !/^https?:\/\//.test(baseUrl)) {
 			onProblem?.(`pidux.servers: ignored an entry needing id, an http(s) baseUrl and a token (${JSON.stringify(entry).slice(0, 80)})`);
+			continue;
+		}
+		if (!URI_AUTHORITY.test(id)) {
+			// The id becomes a URI authority (`pidux://<id>/…`), so a space or a slash
+			// cannot survive the round trip. Saying so beats an empty folder three
+			// screens away. The extension host applies the same rule.
+			onProblem?.(`pidux.servers: ignored "${e.id}" — an id may use letters, digits, . _ and - only (${JSON.stringify(entry).slice(0, 80)})`);
 			continue;
 		}
 		if (seen.has(id)) {
