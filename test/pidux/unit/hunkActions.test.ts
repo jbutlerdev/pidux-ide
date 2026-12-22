@@ -159,3 +159,17 @@ describe('hunkArgsFrom — one command, two front doors', () => {
 		assert.equal(hunkArgsFrom([undefined, null, 'x'], resolve), undefined);
 	});
 });
+
+describe('the diff editor’s real mapping shape', () => {
+	it('understands vscode’s own LineRange field names', () => {
+		// vscode publishes the exclusive end as `endLineNumberExclusive`. Reading
+		// `endLineNumber` instead produced `undefined`, matched no hunk, and the
+		// gutter button did nothing at all — no error, no verdict, no clue.
+		const model = buildReviewModel(change([hunk({ id: 0, new_start: 1, new_lines: 2 })]));
+		const real = {
+			modifiedUri: { path: '/pidux/c1' },
+			mapping: { modified: { startLineNumber: 1, endLineNumberExclusive: 3 } },
+		};
+		assert.deepEqual(hunkActionArgs(real as HunkToolbarContextLike, resolver(model))?.hunkIds, [0]);
+	});
+});
