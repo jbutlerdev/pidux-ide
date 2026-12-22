@@ -86,16 +86,18 @@ export function hunkActionArgs(
 	ctx: HunkToolbarContextLike | undefined | null,
 	resolve: (uriPath: string) => { readonly review: OpenReview; readonly model: HunkReviewModel } | undefined,
 ): HunkActionArgs | undefined {
-	if (!isHunkToolbarContext(ctx)) {
+	const uriPath = ctx?.modifiedUri?.path;
+	const modified = ctx?.mapping?.modified;
+	if (!isHunkToolbarContext(ctx) || !uriPath || !modified) {
 		return undefined;
 	}
-	const resolved = resolve(ctx.modifiedUri.path);
+	const resolved = resolve(uriPath);
 	if (!resolved || resolved.model.resolved) {
 		return undefined;
 	}
-	const start = ctx.mapping.modified.startLineNumber;
+	const start = modified.startLineNumber;
 	// LineRange's end is exclusive; the hunk model's newLines is a count.
-	const end = Math.max(start, ctx.mapping.modified.endLineNumber - 1);
+	const end = Math.max(start, modified.endLineNumber - 1);
 	const hunk = resolved.model.hunks.find(h => h.newLines > 0
 		? h.newStart <= end && start <= h.newStart + h.newLines - 1
 		: h.newStart === start || h.newStart === end);

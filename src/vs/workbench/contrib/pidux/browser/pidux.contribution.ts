@@ -31,6 +31,7 @@ import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
@@ -54,7 +55,6 @@ import { buildReviewModel } from './diffWorkbench/hunks.js';
 import { diffLinesFor } from './diffWorkbench/diffWorkbenchView.js';
 import { openProposedChange, openReviewForPath, PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
 import { hunkActionArgs, reviewChange, HUNK_TOOLBAR_ITEMS, type HunkActionArgs, type HunkToolbarContextLike } from './diffWorkbench/hunkActions.js';
-import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { diffInserted, diffRemoved } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
@@ -1201,25 +1201,22 @@ function hunkToolbarSubject(pidux: IPiduxService, args: unknown): HunkActionArgs
 	});
 }
 
-/** The gutter strip is 34px wide, so these are icon-only buttons with a tooltip.
- * They appear where the modified side is not writable, which is exactly the state
- * a proposal document is in — and the case where upstream's own "Revert Block"
- * button has nothing to say. */
-function hunkToolbarMenu(order: number) {
-	return {
-		group: '1_pidux',
-		order,
-		when: EditorContextKeys.diffEditorModifiedWritable.toNegated(),
-	};
-}
-
+/**
+ * The gutter strip is 34px wide, so these are icon-only buttons with tooltips. They
+ * appear where the modified side is not writable — which is exactly a proposal
+ * document's state, and the case where upstream's own "Revert Block" button has
+ * nothing to say. Written out per command rather than built by a helper because the
+ * menu entry type is a union the compiler only accepts as a literal.
+ */
+const HUNK_MENU_GROUP = '1_pidux';
+const HUNK_MENU_WHEN: ContextKeyExpr = EditorContextKeys.diffEditorModifiedWritable.toNegated();
 class ApplyChangeCommand extends Action2 {
 	constructor() {
 		super({
 			id: PIDUX_APPLY_COMMAND,
 			title: localize2('piduxApplyChange', 'pidux: Accept a proposed change'),
 			icon: Codicon.check,
-			menu: { [MenuId.DiffEditorHunkToolbar]: hunkToolbarMenu(HUNK_TOOLBAR_ITEMS[0].order) },
+			menu: { [MenuId.DiffEditorHunkToolbar]: { group: HUNK_MENU_GROUP, order: 1, when: HUNK_MENU_WHEN } },
 		});
 	}
 	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string; hunkIds?: number[] } | HunkToolbarContextLike): Promise<void> {
@@ -1255,7 +1252,7 @@ class SteerChangeCommand extends Action2 {
 			id: PIDUX_STEER_COMMAND,
 			title: localize2('piduxSteerChange', 'pidux: Ask the agent to redo a proposed change'),
 			icon: Codicon.commentDiscussion,
-			menu: { [MenuId.DiffEditorHunkToolbar]: hunkToolbarMenu(HUNK_TOOLBAR_ITEMS[2].order) },
+			menu: { [MenuId.DiffEditorHunkToolbar]: { group: HUNK_MENU_GROUP, order: 3, when: HUNK_MENU_WHEN } },
 		});
 	}
 
