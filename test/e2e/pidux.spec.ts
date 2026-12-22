@@ -789,6 +789,12 @@ test('a scheduled job and a goal reach the pane as cards, and the card’s butto
 		// The buttons are the difference between a picture and a control, and the
 		// verdict is read from the daemon rather than the DOM: a card can keep
 		// rendering a row long after a press that never arrived.
+		await goalCard.locator('.pidux-line-clickable', { hasText: 'done' }).click();
+		await expect.poll(async () => {
+			const r = await api(a, 'GET', `/api/sessions/${sessionId}/goals`);
+			const goals = (r.json?.goals ?? []) as { done?: boolean }[];
+			return goals.filter(g => g.done).length;
+		}, { timeout: 60_000, message: 'pressing done on the goal card never flipped the goal' }).toBe(1);
 		await cronCard.locator('.pidux-line-clickable', { hasText: 'rm' }).click();
 		await expect.poll(async () => {
 			const r = await api(a, 'GET', `/api/sessions/${sessionId}/cron`);
