@@ -58,6 +58,8 @@ import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diff
 import { groupByFile } from './presenceOverlay/actorMap.js';
 import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
+import { connectionItem, modeItem, peersItem, type ClusterAimed, type ClusterItem, type ClusterServer } from './missionControl/statusCluster.js';
+import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
 import { buildComponentActionRequest, buildCreateSessionRequest, buildDialogResponseRequest, buildModeToggleRequest, buildPromptRequest, buildServerEntry, appendServerEntry } from './missionControl/requests.js';
 import type { UiAction } from './missionControl/uiSurface.js';
@@ -1506,6 +1508,107 @@ async function runUpdateCheck(services: UpdateCheckServices, force: boolean): Pr
 		services.notifications.info(localize('piduxUpdateChecked', "pidux: no newer build to offer ({0}).", verdict.why));
 	}
 }
+
+class PiduxStatusCluster extends Disposable implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.pidux.statusCluster';
+
+	private connection: IStatusbarEntryAccessor | undefined;
+	private mode: IStatusbarEntryAccessor | undefined;
+	private peers: IStatusbarEntryAccessor | undefined;
+
+	constructor(
+		@IPiduxService pidux: IPiduxService,
+		@IStatusbarService statusbar: IStatusbarService,
+	) {
+		super();
+		// Redrawn on every folded change rather than polled: the bar is the same
+		// state the panes read, and an entry that lagged would be a second, slightly
+		// different answer to the same question.
+		this._register(pidux.onDidChange(() => this.draw(pidux, statusbar)));
+		this.draw(pidux, statusbar);
+	}
+
+	private draw(pidux: IPiduxService, statusbar: IStatusbarService): void {
+		const state = pidux.getState();
+		const mission = state?.getState();
+		const servers: ClusterServer[] = (state?.getServers() ?? []).map(s => {
+			const fold = mission?.servers[s.id];
+			return {
+				name: s.name ?? s.id,
+				// A server with no fold has never been reached. Showing it as anything
+				// kinder is the bar lying about a daemon it has not met.
+				link: fold?.link ?? 'down',
+				latencyMs: fold?.latencyMs ?? null,
+				lastError: fold?.lastError ?? null,
+			};
+		});
+		const aim = pidux.getSelectedSession();
+		const session = aim && mission ? getSession(mission, aim.serverId, aim.sessionId) : undefined;
+		const aimed: ClusterAimed | undefined = session ? {
+			sessionName: session.name || session.id,
+			executionMode: session.executionMode === 'involved' ? 'involved' : 'auto',
+			peers: Object.values(session.presence.actors).map(a => ({
+				name: a.actor.name,
+				file: a.file,
+				following: a.following,
+			})),
+		} : undefined;
+
+		this.connection = syncEntry(statusbar, this.connection, 'pidux.status.connection', 0,
+			connectionItem(servers), { command: PIDUX_FOCUS_COMMAND });
+		// The same command the rail's button uses, with the mode it should become —
+		// a bar that toggled by itself would be a second code path for one decision.
+		// `command` carries its arguments as a Command object: this fork's
+		// IStatusbarEntry has no commandArgs field.
+		this.mode = syncEntry(statusbar, this.mode, 'pidux.status.mode', 1,
+			modeItem(aimed), aim && session ? {
+				command: {
+					id: PIDUX_SET_MODE_COMMAND,
+					arguments: {
+						serverId: aim.serverId,
+						sessionId: session.id,
+						executionMode: session.executionMode === 'involved' ? 'auto' : 'involved',
+					},
+				},
+			} : {});
+		this.peers = syncEntry(statusbar, this.peers, 'pidux.status.peers', 2, peersItem(aimed), {});
+	}
+}
+
+/**
+ * Add, update or drop one entry. The status bar has no "hide", so an entry whose
+ * item does not apply right now is disposed and re-added when it does — which is
+ * why "no session aimed" leaves no `auto` behind on the bar.
+ */
+function syncEntry(
+	statusbar: IStatusbarService,
+	accessor: IStatusbarEntryAccessor | undefined,
+	id: string,
+	priority: number,
+	item: ClusterItem | undefined,
+	extra: Partial<IStatusbarEntry>,
+): IStatusbarEntryAccessor | undefined {
+	if (!item) {
+		accessor?.dispose();
+		return undefined;
+	}
+	const entry: IStatusbarEntry = {
+		name: item.name,
+		text: item.text,
+		ariaLabel: item.ariaLabel,
+		// A markdown tooltip: the plain string collapses the per-daemon lines into
+		// one run-on sentence, and one line per daemon is the whole point of it.
+		tooltip: { value: item.tooltip.replace(/\n/g, '  \n') },
+		...extra,
+	};
+	if (accessor) {
+		accessor.update(entry);
+		return accessor;
+	}
+	return statusbar.addEntry(entry, id, StatusbarAlignment.LEFT, priority);
+}
+
+registerWorkbenchContribution2(PiduxStatusCluster.ID, PiduxStatusCluster, WorkbenchPhase.AfterRestored);
 
 class IDEUpdateContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.pidux.ideUpdateNotice';

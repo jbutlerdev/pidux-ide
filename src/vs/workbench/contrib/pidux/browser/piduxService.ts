@@ -162,6 +162,11 @@ export class PiduxService extends Disposable implements IPiduxService {
 
 	setSelectedSession(serverId: string, sessionId: string | undefined): void {
 		this.selected = serverId && sessionId ? { serverId, sessionId } : undefined;
+		// The aim is state, and things outside the pane read it — the status bar's
+		// mode entry says what "this session" is in, so it has to be told when
+		// "this session" changes. The pane used to repaint itself on the click and
+		// nothing else did.
+		this._onDidChange.fire();
 	}
 
 	getServers(): readonly ServerRef[] {
