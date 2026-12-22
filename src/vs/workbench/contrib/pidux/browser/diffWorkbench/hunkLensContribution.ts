@@ -23,7 +23,7 @@ import type { CodeLens, CodeLensList, CodeLensProvider } from '../../../../../ed
 import type { IRange } from '../../../../../editor/common/core/range.js';
 import type { ITextModel } from '../../../../../editor/common/model.js';
 import type { IModelService } from '../../../../../editor/common/services/model.js';
-import { HUNK_LENS_COMMANDS, hunkLenses, type HunkLens, type HunkLensCommandIds } from './hunkLenses.js';
+import { hunkLenses, type HunkLens } from './hunkLenses.js';
 import { openReviewForPath } from './openReview.js';
 import { buildReviewModel } from './hunks.js';
 import { pendingChanges } from '../missionControl/reducer.js';
