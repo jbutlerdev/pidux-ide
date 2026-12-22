@@ -204,6 +204,26 @@ jobs:
         if: github.event_name == 'push'
         run: bash scripts/pidux-package-linux.sh "$GITHUB_WORKSPACE/dist"
 
+      - name: launch the tarball a beta tester would download
+        if: github.event_name == 'push'
+        # The only test that runs against the artifact rather than the tree it came
+        # from. It has earned its place: the published build shipped with neither
+        # commit nor version in product.json (so the update notice was dead on every
+        # tester's machine while the suite that launched out/ was green), and a review
+        # click that landed between the editor opening and its record being written
+        # declined without a word. Both were found on a laptop; neither should ever
+        # need one again.
+        env:
+          PIDUXD_BIN: ${{ github.workspace }}/.pidux-bin/piduxd
+          PIDUX_FAKE_PI_BIN: ${{ github.workspace }}/.pidux-bin/fakepi/fakepi
+          PIDUX_BETA_DIR: ${{ github.workspace }}/dist
+          PIDUX_APP_DIR: ${{ github.workspace }}/dist/pidux-ide-linux-x64
+          PIDUX_BUILD_INFO: ${{ github.workspace }}/dist/build-info.json
+          # The artifact must arrive with its identity; stamping it here would hide the
+          # very defect this step exists to catch.
+          PIDUX_NO_STAMP: '1'
+        run: xvfb-run -a node test/pidux/packaged-verify.mjs
+
       - name: check the installed app and the release agree on the build
         if: github.event_name == 'push'
         # The notice is a comparison between two identities: what the running app says
