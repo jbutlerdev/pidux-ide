@@ -54,10 +54,11 @@ import { buildReviewModel } from './diffWorkbench/hunks.js';
 import { diffLinesFor } from './diffWorkbench/diffWorkbenchView.js';
 import { openProposedChange, openReviewForPath, PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
 import { hunkArgsFrom, reviewChange, HUNK_TOOLBAR_ITEMS, type HunkActionArgs } from './diffWorkbench/hunkActions.js';
-import { diffInserted, diffRemoved } from '../../../../platform/theme/common/colors/editorColors.js';
+import { diffInserted, diffRemoved, editorErrorForeground, editorWarningForeground } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
 import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
+import { workspaceTabs, workspaceTabKey } from './missionControl/workspaceTabs.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
 import { connectionItem, modeItem, peersItem, type ClusterAimed, type ClusterItem, type ClusterServer } from './missionControl/statusCluster.js';
 import { transcriptLines, transcriptEmptyCause } from './missionControl/transcriptLines.js';
@@ -339,11 +340,72 @@ export class MissionControlPane extends PiduxPane {
 		return localize('piduxIdleSessions', 'Connected to {0} — no sessions yet. Use the + in this panel\u2019s title, or the \u201cpidux: New session\u201d command.', names);
 	}
 
+	/**
+	 * One tab per `<server, folder>` this window has sessions in.
+	 *
+	 * With a single workspace the strip is decoration, so it is not drawn — but once
+	 * one is focused it stays visible even for a single tab, because the strip is also
+	 * the only way back to "show everything".
+	 */
+	private renderWorkspaceTabs(container: HTMLElement, state: MissionState, aim: { readonly serverId: string; readonly cwd: string } | undefined): void {
+		const tabs = workspaceTabs(state, aim ? workspaceTabKey(aim.serverId, aim.cwd) : undefined, Date.now());
+		if (tabs.length < 2 && !aim) {
+			return;
+		}
+		const strip = append(container, $('div.pidux-ws-tabs'));
+		strip.setAttribute('role', 'tablist');
+		for (const tab of tabs) {
+			const el = append(strip, $('div.pidux-ws-tab'));
+			el.setAttribute('role', 'tab');
+			el.setAttribute('aria-selected', String(tab.active));
+			if (tab.active) {
+				el.classList.add('pidux-ws-active');
+			}
+			if (tab.running) {
+				el.classList.add('pidux-ws-running');
+			}
+			el.title = `${tab.cwd} · ${tab.serverName} · ${tab.status}` +
+				(tab.pendingChanges ? ` · ${tab.pendingChanges} to review` : '') +
+				(tab.needsYou ? ' · waiting for you' : '');
+			// The dot is the part readable without reading any text, so it carries the
+			// link state — and an error beats a link that merely claims to be open.
+			const dot = append(el, $('span.pidux-ws-dot'));
+			dot.classList.add(`pidux-ws-${tab.status}`);
+			if (tab.needsYou) {
+				dot.classList.add('pidux-ws-attention');
+			}
+			text(el, 'pidux-ws-label', tab.label);
+			if (tab.pendingChanges) {
+				text(el, 'pidux-ws-badge', String(tab.pendingChanges));
+			}
+			el.tabIndex = 0;
+			const pick = () => this.pidux.setActiveWorkspace(tab.active ? '' : tab.serverId, tab.active ? undefined : tab.cwd);
+			el.addEventListener('click', pick);
+			el.addEventListener('keydown', e => {
+				if (e.key === 'Enter' || e.key === ' ') {
+					e.preventDefault();
+					pick();
+				}
+			});
+		}
+	}
+
 	protected renderRows(container: HTMLElement, state: MissionState): void {
 		const actions: RowActions = { execute: (command, args) => void this.commandService.executeCommand(command, args) };
+		const aim = this.pidux.getActiveWorkspace();
+		this.renderWorkspaceTabs(container, state, aim);
 		for (const row of renderMissionStrip(state, Date.now())) {
 			const [serverId, ...rest] = row.id.split('/');
 			const sessionId = rest.join('/');
+			if (row.kind === 'session' && aim) {
+				// Focused on one workspace: the others' sessions are hidden, not dimmed.
+				// A dimmed row is still a row you read past, and the strip's whole claim is
+				// "I am working in this folder".
+				const session = getSession(state, serverId, sessionId);
+				if (!session || session.serverId !== aim.serverId || session.cwd !== aim.cwd) {
+					continue;
+				}
+			}
 			const el = rowElement(row.kind, { id: row.id, tone: row.tone });
 			if (row.kind === 'session') {
 				el.setAttribute('data-server-id', serverId);
@@ -1602,6 +1664,13 @@ registerThemingParticipant((theme, collector) => {
 	const btnBg = theme.getColor(buttonBackground);
 	const btnFg = theme.getColor(buttonForeground);
 	const focus = theme.getColor(focusBorder);
+	// The tab strip's dot is read from across the room, so it borrows the three
+	// colours the rest of the workbench already means: inserted green for a live
+	// link, the warning amber for a link still coming up, the error red for a
+	// daemon that is down or answering badly.
+	const ok = theme.getColor(diffInserted);
+	const warn = theme.getColor(editorWarningForeground);
+	const bad = theme.getColor(editorErrorForeground);
 	const rules = [
 		// A review you cannot read is a coin flip, so the diff lines get the
 		// editor's own add/remove colours rather than invented ones.
@@ -1660,6 +1729,21 @@ registerThemingParticipant((theme, collector) => {
 		`.pidux-row-transcript-cause .pidux-cause { font-style: italic; opacity: 0.8; }`,
 		`.pidux-row-queue { font-weight: 600; text-transform: uppercase; font-size: 11px; letter-spacing: .05em; }`,
 		muted ? `.pidux-badge { color: ${muted}; font-size: 11px; margin-left: 6px; }` : `.pidux-badge { font-size: 11px; margin-left: 6px; }`,
+		// The workspace tab strip: the dot is the only part readable without reading
+		// text, so the link state lives there, and the badge is the count that should
+		// make a tab look different from across the room.
+		`.pidux-ws-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px 2px 8px; }`,
+		`.pidux-ws-tab { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border: 1px solid transparent; border-radius: 10px; font-size: 12px; cursor: pointer; }`,
+		hover ? `.pidux-ws-tab:hover { background: ${hover}; }` : ``,
+		`.pidux-ws-active { font-weight: 600; }`,
+		focus ? `.pidux-ws-active { border-color: ${focus}; }` : ``,
+		`.pidux-ws-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }`,
+		ok ? `.pidux-ws-dot.pidux-ws-connected { background: ${ok}; }` : ``,
+		warn ? `.pidux-ws-dot.pidux-ws-connecting { background: ${warn}; }` : ``,
+		bad ? `.pidux-ws-dot.pidux-ws-error { background: ${bad}; }` : ``,
+		`.pidux-ws-dot.pidux-ws-attention { box-shadow: 0 0 0 2px currentColor; }`,
+		`.pidux-ws-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }`,
+		muted ? `.pidux-ws-badge { color: ${muted}; font-size: 11px; }` : `.pidux-ws-badge { font-size: 11px; }`,
 		focus ? `.pidux-row[data-selected="true"] { border-left-color: ${focus}; }` : ``,
 	];
 	for (const rule of rules) {

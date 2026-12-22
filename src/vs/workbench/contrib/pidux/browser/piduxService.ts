@@ -73,6 +73,13 @@ export interface IPiduxService {
 	 */
 	getSelectedSession(): { readonly serverId: string; readonly sessionId: string } | undefined;
 	setSelectedSession(serverId: string, sessionId: string | undefined): void;
+	/**
+	 * The workspace the tab strip is focused on, if any. Sessions outside it are
+	 * hidden rather than de-emphasised: the strip's whole claim is "I am working in
+	 * this folder", and a dimmed row is still a row you read past.
+	 */
+	getActiveWorkspace(): { readonly serverId: string; readonly cwd: string } | undefined;
+	setActiveWorkspace(serverId: string, cwd: string | undefined): void;
 
 	/**
 	 * `getServers()`, but re-reading `pidux.servers` first when the startup read
@@ -168,6 +175,18 @@ export class PiduxService extends Disposable implements IPiduxService {
 	}
 
 	private selected: { serverId: string; sessionId: string } | undefined;
+	private activeWorkspace: { serverId: string; cwd: string } | undefined;
+
+	getActiveWorkspace(): { readonly serverId: string; readonly cwd: string } | undefined {
+		return this.activeWorkspace;
+	}
+
+	setActiveWorkspace(serverId: string, cwd: string | undefined): void {
+		this.activeWorkspace = serverId && cwd ? { serverId, cwd } : undefined;
+		// The same event as the session aim: the pane, the tab strip and anything else
+		// that reads "where am I" repaint together, or they disagree on screen.
+		this._onDidChange.fire();
+	}
 
 	getSelectedSession(): { readonly serverId: string; readonly sessionId: string } | undefined {
 		return this.selected;
