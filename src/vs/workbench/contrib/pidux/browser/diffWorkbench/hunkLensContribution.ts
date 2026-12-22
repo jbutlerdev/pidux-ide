@@ -19,8 +19,8 @@
  * would be a button for a decision someone already made.
  */
 
-import type { CodeLens, CodeLensList, CodeLensProvider, IRange } from '../../../../editor/common/languages.js';
-import type { ITextModel } from '../../../../editor/common/model.js';
+import type { CodeLens, CodeLensList, CodeLensProvider, IRange } from '../../../../../editor/common/languages.js';
+import type { ITextModel } from '../../../../../editor/common/model.js';
 import type { IModelService } from '../../../../editor/common/services/model.js';
 import { HUNK_LENS_COMMANDS, hunkLenses, type HunkLens, type HunkLensCommandIds } from './hunkLenses.js';
 import { openReviewForPath } from './openReview.js';
