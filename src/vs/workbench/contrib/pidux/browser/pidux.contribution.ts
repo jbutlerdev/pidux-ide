@@ -53,7 +53,7 @@ import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { buildReviewModel } from './diffWorkbench/hunks.js';
 import { diffLinesFor } from './diffWorkbench/diffWorkbenchView.js';
 import { openProposedChange, openReviewForPath, PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
-import { hunkActionArgs, reviewChange, HUNK_TOOLBAR_ITEMS, type HunkActionArgs, type HunkToolbarContextLike } from './diffWorkbench/hunkActions.js';
+import { hunkArgsFrom, reviewChange, HUNK_TOOLBAR_ITEMS, type HunkActionArgs } from './diffWorkbench/hunkActions.js';
 import { diffInserted, diffRemoved } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
@@ -1195,15 +1195,15 @@ class SetModeCommand extends Action2 {
  */
 type HunkSubject = HunkActionArgs & { comment?: string };
 
-function hunkToolbarSubject(pidux: IPiduxService, args: unknown): HunkSubject | undefined {
-	return hunkActionArgs(args as HunkToolbarContextLike, uriPath => {
+function hunkToolbarSubject(pidux: IPiduxService, rest: readonly unknown[]): HunkSubject | undefined {
+	return hunkArgsFrom(rest, uriPath => {
 		const review = openReviewForPath(uriPath);
 		if (!review) {
 			return undefined;
 		}
 		const change = reviewChange(pidux.getState(), review.serverId, review.sessionId, review.changeId);
 		return change ? { review, model: buildReviewModel(change) } : undefined;
-	});
+	}) as HunkSubject | undefined;
 }
 
 // 'primary', not a numbered group: the hunk toolbar renders only the primary group
@@ -1257,10 +1257,10 @@ class ApplyChangeCommand extends Action2 {
 			icon: Codicon.check,
 		});
 	}
-	async run(accessor: ServicesAccessor, args?: HunkSubject): Promise<void> {
+	async run(accessor: ServicesAccessor, ...rest: unknown[]): Promise<void> {
 		const pidux = accessor.get(IPiduxService);
 		const report = failureReporter(accessor);
-		args = hunkToolbarSubject(pidux, args) ?? args;
+		const args = hunkToolbarSubject(pidux, rest);
 		if (!args?.serverId || !args.sessionId || !args.changeId) {
 			return;
 		}
@@ -1277,10 +1277,10 @@ class RejectChangeCommand extends Action2 {
 			icon: Codicon.close,
 		});
 	}
-	async run(accessor: ServicesAccessor, args?: HunkSubject): Promise<void> {
+	async run(accessor: ServicesAccessor, ...rest: unknown[]): Promise<void> {
 		const pidux = accessor.get(IPiduxService);
 		const report = failureReporter(accessor);
-		args = hunkToolbarSubject(pidux, args) ?? args;
+		const args = hunkToolbarSubject(pidux, rest);
 		if (!args?.serverId || !args.sessionId || !args.changeId) {
 			return;
 		}
@@ -1298,13 +1298,13 @@ class SteerChangeCommand extends Action2 {
 		});
 	}
 
-	async run(accessor: ServicesAccessor, args?: HunkSubject): Promise<void> {
+	async run(accessor: ServicesAccessor, ...rest: unknown[]): Promise<void> {
 		// All accessor.get() calls precede the first await: vscode's accessor is
 		// only valid during the synchronous part of run().
 		const pidux = accessor.get(IPiduxService);
 		const quick = accessor.get(IQuickInputService);
 		const report = failureReporter(accessor);
-		args = hunkToolbarSubject(pidux, args) ?? args;
+		const args = hunkToolbarSubject(pidux, rest);
 		if (!args?.serverId || !args.sessionId || !args.changeId) {
 			return;
 		}

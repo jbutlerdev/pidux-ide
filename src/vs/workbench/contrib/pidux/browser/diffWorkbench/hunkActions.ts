@@ -85,6 +85,27 @@ export function isHunkToolbarContext(value: unknown): value is HunkToolbarContex
  * mapping is empty there. It is matched by position rather than overlap — and a
  * deletion is still a decision someone has to make.
  */
+/**
+ * The arguments a change command should act on, from whatever it was called with.
+ *
+ * Two front doors, two shapes, and the gutter adds its own argument on top of the
+ * command's — so the commands match on shape rather than position. Betting on
+ * position made a gutter click silently do nothing: the pane's bag arrived second
+ * (or not at all), validation failed, and the button simply refused to have an
+ * effect. The diff context wins when it is present because it is the more specific
+ * claim about what is being decided.
+ */
+export function hunkArgsFrom(
+	candidates: readonly unknown[],
+	resolve: (uriPath: string) => { readonly review: OpenReview; readonly model: HunkReviewModel } | undefined,
+): HunkActionArgs | undefined {
+	const ctx = candidates.find(isHunkToolbarContext);
+	if (ctx) {
+		return hunkActionArgs(ctx, resolve);
+	}
+	return candidates.find(c => !!c && typeof c === 'object' && 'serverId' in (c as object)) as HunkActionArgs | undefined;
+}
+
 export function hunkActionArgs(
 	ctx: HunkToolbarContextLike | undefined | null,
 	resolve: (uriPath: string) => { readonly review: OpenReview; readonly model: HunkReviewModel } | undefined,
