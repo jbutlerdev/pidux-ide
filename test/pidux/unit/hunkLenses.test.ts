@@ -107,13 +107,17 @@ describe('codeLensesFor + reviewChange — the thin mapping the editor is handed
 
 	it('stops answering for a change that is no longer pending', async () => {
 		const { reviewChange } = await import('../../../src/vs/workbench/contrib/pidux/browser/diffWorkbench/hunkLensContribution.js');
+		const { sessionKey } = await import('../../../src/vs/workbench/contrib/pidux/browser/missionControl/reducer.js');
+		// The store is faked at the shape the reducer's own accessors read, because
+		// `reviewChange` goes through `pendingChanges` — keying a session by hand is
+		// the reducer's job, and this test would go red rather than quiet if it changed.
+		const store = (c: unknown) => ({ getState: () => ({ sessions: { [sessionKey('gpu', 's1')]: { changeOrder: ['c1'], changes: { c1: c } } } }) }) as never;
 		const pending = change([hunk({ id: 0 })]);
-		const state = { getSession: () => ({ changes: { c1: pending } }) } as never;
-		assert.equal(reviewChange(state, 'gpu', 's1', 'c1'), pending);
-		const applied = change([hunk({ id: 0 })], { status: 'applied' });
-		const settled = { getSession: () => ({ changes: { c1: applied } }) } as never;
-		assert.equal(reviewChange(settled, 'gpu', 's1', 'c1'), undefined,
+		assert.equal(reviewChange(store(pending), 'gpu', 's1', 'c1'), pending);
+		assert.equal(reviewChange(store(change([hunk({ id: 0 })], { status: 'applied' })), 'gpu', 's1', 'c1'), undefined,
 			'a resolved change is history; its buttons must not stay tappable in the editor');
-		assert.equal(reviewChange({ getSession: () => undefined } as never, 'gpu', 'nope', 'c1'), undefined);
+		assert.equal(reviewChange(store(pending), 'gpu', 'other-session', 'c1'), undefined,
+			'a lens for a change in another session would decide the wrong thing');
+		assert.equal(reviewChange(undefined as never, 'gpu', 's1', 'c1'), undefined);
 	});
 });

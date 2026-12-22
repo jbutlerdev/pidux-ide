@@ -21,22 +21,33 @@
 
 import type { CodeLens, CodeLensList, CodeLensProvider, IRange } from '../../../../../editor/common/languages.js';
 import type { ITextModel } from '../../../../../editor/common/model.js';
-import type { IModelService } from '../../../../editor/common/services/model.js';
+import type { IModelService } from '../../../../../editor/common/services/model.js';
 import { HUNK_LENS_COMMANDS, hunkLenses, type HunkLens, type HunkLensCommandIds } from './hunkLenses.js';
 import { openReviewForPath } from './openReview.js';
 import { buildReviewModel } from './hunks.js';
+import { pendingChanges } from '../missionControl/reducer.js';
 import type { IPiduxService } from '../piduxService.js';
 import type { ProposedChange } from '../protocol.js';
 
-/** The pending change a review is showing, or nothing once it is resolved/gone. */
+/**
+ * The change an open review is showing, while it is still pending.
+ *
+ * The store is read through the reducer's own `pendingChanges` rather than by
+ * indexing the session by hand: the session key is the reducer's business, and a
+ * lens that guessed at it would silently stop answering after a key-format change —
+ * silently, that is, with the buttons simply not there and nothing to read.
+ */
 export function reviewChange(
-	state: ReturnType<IPiduxService['getState']>,
+	store: ReturnType<IPiduxService['getState']>,
 	serverId: string,
 	sessionId: string,
 	changeId: string,
 ): ProposedChange | undefined {
-	const session = state.getSession(serverId, sessionId);
-	const change = session?.changes?.[changeId];
+	const state = store?.getState();
+	if (!state) {
+		return undefined;
+	}
+	const change = pendingChanges(state, serverId, sessionId).find(c => c.id === changeId);
 	return change && change.status === 'pending' ? change : undefined;
 }
 
