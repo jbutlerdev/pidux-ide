@@ -1139,7 +1139,10 @@ test('the review offers accept, reject and request-changes under each hunk', asy
 		// Clicking has to decide *that hunk*, and the verdict is read back from the
 		// daemon rather than from the screen — a lens that only looks tappable is the
 		// bug this test exists to catch.
-		await lenses.filter({ hasText: 'Reject hunk' }).first().click();
+		// One lens run per line renders as sibling spans inside a single decoration,
+		// so filtering the decoration and clicking it would hit whichever label happens
+		// to sit under the cursor — the middle one, usually the wrong decision.
+		await lenses.first().locator('span', { hasText: /^Reject hunk$/ }).first().click();
 		const after = await api(a, 'GET', `/api/sessions/${sessionId}/changes`);
 		const list = (after.json.changes ?? after.json) as Array<{ path?: string; status?: string }>;
 		expect(Array.isArray(list), `the daemon did not answer with a change list: ${JSON.stringify(after.json).slice(0, 200)}`).toBe(true);
