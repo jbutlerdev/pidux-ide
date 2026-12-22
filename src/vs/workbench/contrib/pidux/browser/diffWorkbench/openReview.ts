@@ -146,5 +146,72 @@ export async function openProposedChange(
 		deps.notificationService.error(`pidux: could not open ${change.path} in the diff editor — ${err instanceof Error ? err.message : String(err)}`);
 		return false;
 	}
+	// Only a review that actually opened gets lenses; a refused preview has no
+	// document to hang them on.
+	recordOpenReview(request.key, { serverId, sessionId: change.session_id, cwd, changeId: change.id });
 	return true;
+}
+
+// ─── Which proposal an open editor is showing ───────────────────────────────
+
+/**
+ * What a hunk lens needs in order to turn a proposal document back into a
+ * decision: the daemon to act on, the session that proposed it, and the change.
+ */
+export interface OpenReview {
+	readonly serverId: string;
+	readonly sessionId: string;
+	readonly cwd: string;
+	readonly changeId: string;
+}
+
+/**
+ * Reviews this window has opened, by proposal key.
+ *
+ * The proposed side of a review is a document the extension makes up
+ * (`pidux-proposal:/pidux/<key>`), so nothing on the URI says which daemon or
+ * session it came from — and the lens provider is asked about that document with
+ * only the model in hand. Recording the review at open time is what lets a lens
+ * carry real arguments instead of a shrug.
+ *
+ * shortcut: bounded by insertion order at 200 entries, which is far more reviews
+ * than a window holds open at once; upgrade if a long-lived window ever leaks
+ * enough to matter.
+ */
+const openReviews = new Map<string, OpenReview>();
+const MAX_OPEN_REVIEWS = 200;
+
+export function recordOpenReview(key: string, review: OpenReview): void {
+	if (openReviews.size >= MAX_OPEN_REVIEWS && !openReviews.has(key)) {
+		const oldest = openReviews.keys().next();
+		if (!oldest.done) {
+			openReviews.delete(oldest.value);
+		}
+	}
+	openReviews.set(key, review);
+}
+
+/**
+ * The review a document belongs to, from its path — or nothing.
+ *
+ * The shape mirrors the extension's `proposalUriText` (`pidux-proposal:/pidux/
+ * <encodeURIComponent(key)>`), which is also why the left side is refused here
+ * rather than in the caller: its key ends in `-base`, and a decision rendered on
+ * the base side sits at base coordinates while acting on proposed ones.
+ */
+export function openReviewForPath(uriPath: string): OpenReview | undefined {
+	const prefix = '/pidux/';
+	if (!uriPath.startsWith(prefix)) {
+		return undefined;
+	}
+	let key: string;
+	try {
+		key = decodeURIComponent(uriPath.slice(prefix.length));
+	} catch {
+		return undefined; // a mangled escape is not one of ours
+	}
+	if (key === '' || key.endsWith('-base')) {
+		return undefined;
+	}
+	return openReviews.get(key);
 }
