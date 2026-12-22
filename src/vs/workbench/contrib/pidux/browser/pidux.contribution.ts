@@ -59,6 +59,7 @@ import { groupByFile } from './presenceOverlay/actorMap.js';
 import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
 import { connectionItem, modeItem, peersItem, type ClusterAimed, type ClusterItem, type ClusterServer } from './missionControl/statusCluster.js';
+import { transcriptLines, transcriptEmptyCause } from './missionControl/transcriptLines.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
 import { emptyCauseFor, type EmptyCause } from './missionControl/emptyState.js';
 import { buildComponentActionRequest, buildCreateSessionRequest, buildDialogResponseRequest, buildModeToggleRequest, buildPromptRequest, buildServerEntry, appendServerEntry } from './missionControl/requests.js';
@@ -73,6 +74,10 @@ export const PIDUX_CONTAINER_ID = 'pidux.container';
 export const MISSION_CONTROL_ID = 'pidux.missionControl';
 
 export const DIFF_REVIEW_ID = 'pidux.diffReview';
+/** The daemon's own record of one session's turns, in the panel area. */
+export const TRANSCRIPT_ID = 'pidux.transcript';
+export const PIDUX_TRANSCRIPT_CONTAINER_ID = 'pidux.transcriptContainer';
+export const PIDUX_TRANSCRIPT_FOCUS_COMMAND = 'pidux.transcript.focus';
 export const PRESENCE_ID = 'pidux.presence';
 
 export const PIDUX_REFRESH_COMMAND = 'pidux.panels.refresh';
@@ -105,6 +110,19 @@ const PIDUX_CONTAINER = viewContainers.registerViewContainer({
 	hideIfEmpty: false,
 	order: 4,
 }, ViewContainerLocation.Sidebar);
+
+// The transcript is the one pidux surface that belongs at the bottom rather than
+// in the sidebar: it is what the agent produced while you were in the editor, and
+// it reads best next to the file it was talking about, not next to the fleet.
+const PIDUX_PANEL_CONTAINER = viewContainers.registerViewContainer({
+	id: PIDUX_TRANSCRIPT_CONTAINER_ID,
+	title: localize2('piduxPanelContainer', 'pidux agent'),
+	icon: piduxIcon,
+	ctorDescriptor: new SyncDescriptor(ViewPaneContainer, [PIDUX_TRANSCRIPT_CONTAINER_ID, { mergeViewWithContainerWhenSingleView: true }]),
+	storageId: PIDUX_TRANSCRIPT_CONTAINER_ID,
+	hideIfEmpty: false,
+	order: 5,
+}, ViewContainerLocation.Panel);
 
 // ─── shared pane plumbing ────────────────────────────────────────────────────
 
@@ -702,6 +720,99 @@ export class PresencePane extends PiduxPane {
 	}
 }
 
+// ─── Agent transcript ───────────────────────────────────────────────────────
+
+/** Who a transcript row came from, in one word. `prompt` rather than `you`
+ * because another client can have typed it. */
+const TRANSCRIPT_WHO: Record<string, string> = {
+	user: 'prompt',
+	agent: 'agent',
+	tool: 'tool',
+	system: 'system',
+};
+
+export class TranscriptPane extends PiduxPane {
+	static readonly ID = TRANSCRIPT_ID;
+	static readonly TITLE = localize2('piduxTranscript', 'Agent transcript');
+
+	/** The last session whose transcript was pulled, so a repaint does not re-fetch. */
+	private loadedKey: string | undefined;
+
+	constructor(
+		options: IViewPaneOptions,
+		@IKeybindingService keybindingService: IKeybindingService,
+		@IContextMenuService contextMenuService: IContextMenuService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IContextKeyService contextKeyService: IContextKeyService,
+		@IViewDescriptorService viewDescriptorService: IViewDescriptorService,
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IOpenerService openerService: IOpenerService,
+		@IThemeService themeService: IThemeService,
+		@IHoverService hoverService: IHoverService,
+		@IPiduxService pidux: IPiduxService,
+	) {
+		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService, pidux);
+	}
+
+	private aimed(state: MissionState): { readonly serverId: string; readonly sessionId: string } | undefined {
+		const aim = this.pidux.getSelectedSession();
+		return aim && getSession(state, aim.serverId, aim.sessionId) ? aim : undefined;
+	}
+
+	protected override countOf(state: MissionState): number {
+		const aim = this.aimed(state);
+		if (!aim) {
+			return 0;
+		}
+		// One is added whenever a session is aimed: the pane always has something
+		// true to say about the session on screen, even when that something is "the
+		// daemon never found the file". The generic idle text is only for no aim.
+		return getSession(state, aim.serverId, aim.sessionId)!.transcript.length + 1;
+	}
+
+	protected override idleMessage(_names: string): string {
+		return transcriptEmptyCause(undefined);
+	}
+
+	protected override renderRows(container: HTMLElement, state: MissionState): void {
+		const aim = this.aimed(state);
+		if (!aim) {
+			return; // the idle line above is the honest answer
+		}
+		const session = getSession(state, aim.serverId, aim.sessionId)!;
+		void this.ensureLoaded(aim.serverId, aim.sessionId);
+		const lines = transcriptLines(session.transcript, { stale: session.stale });
+		if (!lines.length) {
+			const el = rowElement('transcript-cause', { sessionId: session.id, serverId: aim.serverId });
+			text(el, 'pidux-cause', transcriptEmptyCause({
+				sessionFile: session.sessionFile,
+				messageCount: session.messageCount,
+				rows: session.transcript.length,
+			}));
+			container.appendChild(el);
+			return;
+		}
+		for (const line of lines) {
+			const el = rowElement(`transcript-${line.kind}`, { sessionId: session.id, serverId: aim.serverId });
+			text(el, 'pidux-who', TRANSCRIPT_WHO[line.kind] ?? line.kind);
+			// pre-wrap rather than one line each: a stack trace or a diff pasted into a
+			// turn is unreadable flattened, and this pane is the record of what the
+			// agent said, not a preview of it.
+			text(el, 'pidux-body', line.text).style.whiteSpace = 'pre-wrap';
+			container.appendChild(el);
+		}
+	}
+
+	private async ensureLoaded(serverId: string, sessionId: string): Promise<void> {
+		const key = `${serverId}/${sessionId}`;
+		if (this.loadedKey === key) {
+			return;
+		}
+		this.loadedKey = key;
+		await this.pidux.hydrateTranscript(serverId, sessionId);
+	}
+}
+
 // ─── descriptors ─────────────────────────────────────────────────────────────
 
 viewsRegistry.registerViews([
@@ -733,6 +844,18 @@ viewsRegistry.registerViews([
 		order: 3,
 	},
 ], PIDUX_CONTAINER);
+
+viewsRegistry.registerViews([
+	{
+		id: TRANSCRIPT_ID,
+		name: TranscriptPane.TITLE,
+		containerIcon: piduxIcon,
+		ctorDescriptor: new SyncDescriptor(TranscriptPane),
+		canToggleVisibility: true,
+		canMoveView: true,
+		order: 1,
+	},
+], PIDUX_PANEL_CONTAINER);
 
 // ─── commands ────────────────────────────────────────────────────────────────
 
@@ -940,6 +1063,24 @@ class FocusPiduxCommand extends Action2 {
 	}
 }
 
+class FocusTranscriptCommand extends Action2 {
+	constructor() {
+		super({
+			id: PIDUX_TRANSCRIPT_FOCUS_COMMAND,
+			title: localize2('piduxFocusTranscript', 'pidux: Show agent transcript'),
+			f1: true,
+		});
+	}
+	async run(accessor: ServicesAccessor): Promise<void> {
+		// Open the container *and* the view: the panel area keeps one view visible at
+		// a time, so a container that is open on another tab would otherwise leave the
+		// caller staring at the fleet while asking for the transcript.
+		const views = accessor.get(IViewsService);
+		await views.openViewContainer(PIDUX_TRANSCRIPT_CONTAINER_ID, true);
+		await views.openView(TRANSCRIPT_ID, true);
+	}
+}
+
 class AbortSessionCommand extends Action2 {
 	constructor() {
 		super({ id: PIDUX_ABORT_COMMAND, title: localize2('piduxAbortCommand', 'pidux: Abort the running turn') });
@@ -1096,6 +1237,7 @@ registerAction2(NewSessionCommand);
 registerAction2(AddServerCommand);
 registerAction2(RefreshCommand);
 registerAction2(FocusPiduxCommand);
+registerAction2(FocusTranscriptCommand);
 registerAction2(AbortSessionCommand);
 registerAction2(SetModeCommand);
 registerAction2(ApplyChangeCommand);
@@ -1420,6 +1562,15 @@ registerThemingParticipant((theme, collector) => {
 		// belongs under its session, and a queue entry under its header. A second
 		// layout engine inside the pane would be a second toolkit.
 		`.pidux-row-subagent, .pidux-row-queueEntry { padding-left: 24px; }`,
+		// The transcript reads as a record, not a chat: who spoke is a gutter, the
+		// text keeps its own line breaks, and the four kinds are distinguishable
+		// without reading a word.
+		`.pidux-row-transcript-agent, .pidux-row-transcript-user, .pidux-row-transcript-tool, .pidux-row-transcript-system { display: flex; gap: 8px; align-items: baseline; }`,
+		`.pidux-row-transcript-tool .pidux-who, .pidux-row-transcript-system .pidux-who, .pidux-row-transcript-tool .pidux-body, .pidux-row-transcript-system .pidux-body { opacity: 0.75; }`,
+		`.pidux-row-transcript-user .pidux-who { font-weight: 600; }`,
+		`.pidux-view .pidux-who { flex: 0 0 auto; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.7; }`,
+		`.pidux-view .pidux-body { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }`,
+		`.pidux-row-transcript-cause .pidux-cause { font-style: italic; opacity: 0.8; }`,
 		`.pidux-row-queue { font-weight: 600; text-transform: uppercase; font-size: 11px; letter-spacing: .05em; }`,
 		muted ? `.pidux-badge { color: ${muted}; font-size: 11px; margin-left: 6px; }` : `.pidux-badge { font-size: 11px; margin-left: 6px; }`,
 		focus ? `.pidux-row[data-selected="true"] { border-left-color: ${focus}; }` : ``,
