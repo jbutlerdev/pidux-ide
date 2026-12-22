@@ -1547,7 +1547,10 @@ class PiduxStatusCluster extends Disposable implements IWorkbenchContribution {
 		const aimed: ClusterAimed | undefined = session ? {
 			sessionName: session.name || session.id,
 			executionMode: session.executionMode === 'involved' ? 'involved' : 'auto',
-			peers: Object.values(session.presence.actors).map(a => ({
+			// `presence` can be missing on a session that arrived from the REST
+			// hydrate rather than from a presence frame; Object.values(undefined) would
+			// take the whole window down with it, since a contribution that throws
+			// during its phase aborts the phase.
 				name: a.actor.name,
 				file: a.file,
 				following: a.following,
@@ -1565,6 +1568,9 @@ class PiduxStatusCluster extends Disposable implements IWorkbenchContribution {
 			modeItem(aimed), aim && session ? {
 				command: {
 					id: PIDUX_SET_MODE_COMMAND,
+					// Required by this fork's Command type; it is what the accessible
+					// name and the tooltip's command row show.
+					title: 'pidux: Switch this session’s mode',
 					arguments: [{
 						serverId: aim.serverId,
 						sessionId: session.id,
