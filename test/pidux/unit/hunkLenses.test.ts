@@ -5,7 +5,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { hunkLenses } from '../../../src/vs/workbench/contrib/pidux/browser/diffWorkbench/hunkLenses.js';
+import { hunkDecisions, hunkLenses, HUNK_DECIDE_COMMAND, HUNK_LENS_COMMANDS } from '../../../src/vs/workbench/contrib/pidux/browser/diffWorkbench/hunkLenses.js';
 import { buildReviewModel } from '../../../src/vs/workbench/contrib/pidux/browser/diffWorkbench/hunks.js';
 import type { Hunk, ProposedChange } from '../../../src/vs/workbench/contrib/pidux/browser/protocol.js';
 
@@ -29,19 +29,21 @@ const change = (hunks: readonly Hunk[], over: Partial<ProposedChange> = {}): Pro
 const target = { serverId: 'gpu', sessionId: 's1', changeId: 'c1' };
 
 describe('hunkLenses — the changes pane’s decisions, where the reading happens', () => {
-	it('puts one triple on every hunk, on the hunk’s own line', () => {
+	it('puts one readable lens on every hunk, on the hunk’s own line', () => {
 		const model = buildReviewModel(change([hunk({ id: 0, new_start: 3 })]));
 		assert.equal(model.hunks.length, 1, 'the fixture is one hunk');
 		const lenses = hunkLenses(target, model, { isBaseSide: false });
-		assert.equal(lenses.length, 3);
-		assert.deepEqual(lenses.map(l => l.label), ['Accept hunk', 'Reject hunk', 'Request changes']);
-		for (const lens of lenses) {
-			assert.equal(lens.line, model.hunks[0].newPreviewLine, 'the buttons sit next to the hunk they decide');
-			assert.equal(lens.args.serverId, 'gpu');
-			assert.equal(lens.args.sessionId, 's1');
-			assert.equal(lens.args.changeId, 'c1');
-			assert.deepEqual(lens.args.hunkIds, [model.hunks[0].id], 'a hunk button decides that hunk, not the whole change');
-		}
+		assert.equal(lenses.length, 1);
+		// The lens widget caps a line at ~130px: three labels there render as
+		// "Accept hunk | Re…" and the clipped part swallows the click, which is how
+		// the first version of this feature silently stopped being clickable.
+		assert.ok(lenses[0].label.length <= 14, `the label must fit the lens line, got "${lenses[0].label}"`);
+		assert.equal(lenses[0].commandId, HUNK_DECIDE_COMMAND);
+		assert.equal(lenses[0].line, model.hunks[0].newPreviewLine, 'the button sits next to the hunk it decides');
+		assert.equal(lenses[0].args.serverId, 'gpu');
+		assert.equal(lenses[0].args.sessionId, 's1');
+		assert.equal(lenses[0].args.changeId, 'c1');
+		assert.deepEqual(lenses[0].args.hunkIds, [0], 'a hunk button decides that hunk, not the whole change');
 	});
 
 	it('draws nothing on the base side', () => {
@@ -68,26 +70,36 @@ describe('hunkLenses — the changes pane’s decisions, where the reading happe
 		]));
 		assert.equal(model.hunks.length, 2, 'the fixture is two hunks');
 		const lenses = hunkLenses(target, model, { isBaseSide: false });
-		assert.equal(lenses.length, 6);
-		const byHunk = new Map<number, number>();
-		for (const lens of lenses) {
-			byHunk.set(lens.args.hunkIds[0], (byHunk.get(lens.args.hunkIds[0]) ?? 0) + 1);
-		}
-		assert.deepEqual([...byHunk.values()], [3, 3], 'each hunk gets its own three, and none borrows another’s id');
-		assert.notEqual(lenses[0].line, lenses[3].line, 'the two triples sit at different lines');
+		assert.equal(lenses.length, 2, 'each hunk gets its own, and nothing decides two at once');
+		assert.notEqual(lenses[0].line, lenses[1].line, 'the two sit at different lines');
+		assert.deepEqual(lenses.map(l => l.args.hunkIds[0]), [0, 1], 'none borrows another’s hunk id');
 	});
 
 	it('never aims a lens at line zero', () => {
 		// A pure deletion hunk touches no line on the new side. Line 0 is not a
-		// position the editor can put anything at, so the pair anchors at the top of
-		// the file rather than vanishing — a deleted region is still a decision.
+		// position the editor can put anything at, so it anchors at the top of the
+		// file rather than vanishing — a deleted region is still a decision.
 		const model = buildReviewModel(change([
 			hunk({ id: 0, old_start: 2, old_lines: 2, new_start: 1, new_lines: 0, lines: ['-b', '-c'] }),
 		]));
+		assert.equal(model.hunks[0].newPreviewLine, null, 'the fixture really touches no new line');
 		const lenses = hunkLenses(target, model, { isBaseSide: false });
-		assert.ok(lenses.length >= 3, 'the deletion still gets its buttons');
-		for (const lens of lenses) {
-			assert.ok(lens.line >= 1, `line ${lens.line} cannot hold a lens`);
+		assert.equal(lenses.length, 1);
+		assert.equal(lenses[0].line, 1);
+	});
+
+	it('offers the pane’s three decisions, wired to the pane’s commands', () => {
+		// The pick is a second front door to the same commands. If the two ever name
+		// different commands, the same gesture means different things depending on
+		// where you happened to be looking.
+		const items = hunkDecisions();
+		assert.deepEqual(items.map(i => i.label), ['Accept hunk', 'Reject hunk', 'Request changes']);
+		assert.deepEqual(items.map(i => i.commandId), [
+			HUNK_LENS_COMMANDS.accept, HUNK_LENS_COMMANDS.reject, HUNK_LENS_COMMANDS.iterate,
+		]);
+		assert.deepEqual(items.map(i => i.id), ['accept', 'reject', 'iterate']);
+		for (const item of items) {
+			assert.ok(item.description.length > 0, `"${item.label}" must say what it does before you choose it`);
 		}
 	});
 });
@@ -100,8 +112,8 @@ describe('codeLensesFor + reviewChange — the thin mapping the editor is handed
 		const [codeLens] = codeLensesFor([lens]);
 		assert.deepEqual(codeLens.range, { startLineNumber: 4, startColumn: 1, endLineNumber: 4, endColumn: 1 },
 			'a lens selects nothing — it is a clickable run at the head of the hunk, not a selection');
-		assert.equal(codeLens.command?.id, 'pidux.change.apply', 'the pane’s own Accept command');
-		assert.equal(codeLens.command?.title, 'Accept hunk');
+		assert.equal(codeLens.command?.id, HUNK_DECIDE_COMMAND);
+		assert.equal(codeLens.command?.title, lens.label);
 		assert.deepEqual(codeLens.command?.arguments, [lens.args], 'the same args bag the pane passes');
 	});
 

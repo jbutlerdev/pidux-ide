@@ -83,12 +83,10 @@ export class PiduxHunkLensProvider implements CodeLensProvider {
 	// run this file through node's strip-types loader, which refuses those.
 	private readonly pidux: IPiduxService;
 	private readonly modelService: IModelService;
-	private readonly commands: HunkLensCommandIds;
 
-	constructor(pidux: IPiduxService, modelService: IModelService, commands: HunkLensCommandIds = HUNK_LENS_COMMANDS) {
+	constructor(pidux: IPiduxService, modelService: IModelService) {
 		this.pidux = pidux;
 		this.modelService = modelService;
-		this.commands = commands;
 	}
 
 	provideCodeLenses(model: ITextModel): CodeLensList | null {
@@ -107,7 +105,7 @@ export class PiduxHunkLensProvider implements CodeLensProvider {
 		const lenses = hunkLenses(
 			{ serverId: review.serverId, sessionId: review.sessionId, changeId: review.changeId },
 			buildReviewModel(change),
-			{ isBaseSide: false, commands: this.commands },
+			{ isBaseSide: false },
 		).filter(lens => lens.line <= lastLine);
 		return lenses.length ? { lenses: codeLensesFor(lenses) } : null;
 	}
