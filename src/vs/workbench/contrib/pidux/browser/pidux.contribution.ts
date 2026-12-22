@@ -77,7 +77,10 @@ export const DIFF_REVIEW_ID = 'pidux.diffReview';
 /** The daemon's own record of one session's turns, in the panel area. */
 export const TRANSCRIPT_ID = 'pidux.transcript';
 export const PIDUX_TRANSCRIPT_CONTAINER_ID = 'pidux.transcriptContainer';
-export const PIDUX_TRANSCRIPT_FOCUS_COMMAND = 'pidux.transcript.focus';
+/** Not `<viewId>.focus`: vscode registers that id itself for every view
+ * (`ViewsService.registerFocusViewAction`), and registering an id twice takes the
+ * window down at startup. This one is ours and only adds the palette entry. */
+export const PIDUX_TRANSCRIPT_FOCUS_COMMAND = 'pidux.showTranscript';
 export const PRESENCE_ID = 'pidux.presence';
 
 export const PIDUX_REFRESH_COMMAND = 'pidux.panels.refresh';
@@ -1063,6 +1066,7 @@ class FocusPiduxCommand extends Action2 {
 	}
 }
 
+
 class FocusTranscriptCommand extends Action2 {
 	constructor() {
 		super({
@@ -1073,7 +1077,7 @@ class FocusTranscriptCommand extends Action2 {
 	}
 	async run(accessor: ServicesAccessor): Promise<void> {
 		// Open the container *and* the view: the panel area keeps one view visible at
-		// a time, so a container that is open on another tab would otherwise leave the
+		// a time, so a container left open on another tab would otherwise leave the
 		// caller staring at the fleet while asking for the transcript.
 		const views = accessor.get(IViewsService);
 		await views.openViewContainer(PIDUX_TRANSCRIPT_CONTAINER_ID, true);
