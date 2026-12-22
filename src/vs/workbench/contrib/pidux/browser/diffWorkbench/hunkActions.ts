@@ -34,7 +34,7 @@ export interface HunkActionArgs {
 	readonly serverId: string;
 	readonly sessionId: string;
 	readonly changeId: string;
-	hunkIds: readonly number[];
+	hunkIds: number[];
 }
 
 /**
