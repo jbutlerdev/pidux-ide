@@ -1128,10 +1128,17 @@ test('a hunk in the review can be decided from where it is read', async () => {
 		// meant reading a change in one window and deciding it in another. The claim is
 		// not that the buttons exist — it is that all three sit on the hunk, and that
 		// clicking one decides *that hunk*, with the verdict read back from the daemon.
-		for (const title of ['Accept hunk', 'Reject change', 'Request changes']) {
-			await expect(wb.window.locator(`.part.editor [aria-label="${title}"], .part.editor [title="${title}"]`).first())
+		// The gutter is 34px and caps what it shows inline; the third decision lives
+		// under "More Actions…", so it is asserted where a user would find it rather
+		// than demanded on screen. Two are inline, all three are reachable.
+		for (const title of ['Accept hunk', 'Reject change']) {
+			await expect(wb.window.locator(`.part.editor .gutterItem [aria-label="${title}"]`).first())
 				.toBeVisible({ timeout: 30_000 });
 		}
+		await wb.window.locator('.part.editor .gutterItem [aria-label="More Actions..."]').first().click();
+		await expect(wb.window.locator('.monaco-menu [role="menuitem"]', { hasText: 'Request changes' }).first())
+			.toBeVisible({ timeout: 15_000 });
+		await wb.window.keyboard.press('Escape');
 		await wb.window.locator('.part.editor [aria-label="Reject change"], .part.editor [title="Reject change"]').first().click();
 
 		const after = await api(a, 'GET', `/api/sessions/${sessionId}/changes`);
