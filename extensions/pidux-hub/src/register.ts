@@ -18,7 +18,7 @@
 import * as vscode from 'vscode';
 import { HubManager, type Server } from './hubManager.js';
 import { registerProposalDiff } from './proposalDiff.js';
-import { bridgeRequestError, querySuffix } from './types.js';
+import { normalizeServerEntries, bridgeRequestError, querySuffix } from './types.js';
 import { ideUpdateRequest, updateBody } from './updateCheck.js';
 import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from './vscodeFsProvider.js';
 import { registerPiduxSearch } from './remoteSearch.js';
@@ -42,31 +42,9 @@ const SCHEME = 'pidux';
 const CONFIG_SECTION = 'pidux';
 
 function readServers(cfg: vscode.WorkspaceConfiguration): PiduxServerRef[] {
-  const raw = cfg.get<Partial<PiduxServerRef>[]>('servers', []);
-  const out: PiduxServerRef[] = [];
-  const seen = new Set<string>();
-  for (const s of raw) {
-    const id = typeof s?.id === 'string' ? s.id.trim() : '';
-    const baseUrl = typeof s?.baseUrl === 'string' ? s.baseUrl.trim() : '';
-    // A half-configured server is worse than none: every request would fail
-    // with a confusing network error instead of "check your settings".
-    if (!id || !/^https?:\/\//i.test(baseUrl)) {
-    	continue;
-    }
-    if (seen.has(id)) {
-    	continue;
-    }
-    seen.add(id);
-    out.push({
-      id,
-      name: typeof s?.name === 'string' && s.name ? s.name : id,
-      baseUrl: baseUrl.replace(/\/+$/, ''),
-      token: typeof s?.token === 'string' ? s.token : '',
-      cfAccessClientId: s?.cfAccessClientId,
-      cfAccessClientSecret: s?.cfAccessClientSecret,
-    });
-  }
-  return out;
+  // The checking and the id folding live in types.ts, where they can be tested
+  // without a workbench — and where the workbench's own parser matches them.
+  return normalizeServerEntries(cfg.get<Partial<PiduxServerRef>[]>('servers', []));
 }
 
 function readLspServers(cfg: vscode.WorkspaceConfiguration): LspServerSpec[] {

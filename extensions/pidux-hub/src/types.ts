@@ -222,3 +222,73 @@ export function querySuffix(query: Record<string, string | number> | undefined):
  * reads it — the tests hand in a fake and assert on what came out.
  */
 export type FetchFn = (url: string, opts?: unknown) => Promise<Response>;
+
+/** What a `pidux.servers` id has to look like to survive being a URI authority. */
+export const URI_AUTHORITY = /^[a-z0-9][a-z0-9._-]*$/;
+
+/**
+ * A configured `pidux.servers` entry, before it is checked.
+ */
+export interface ServerEntryInput {
+	id?: string;
+	name?: string;
+	baseUrl?: string;
+	token?: string;
+	cfAccessClientId?: string;
+	cfAccessClientSecret?: string;
+}
+
+/** A checked entry — the shape the extension keys every request by. */
+export interface NormalizedServer {
+	id: string;
+	name: string;
+	baseUrl: string;
+	token: string;
+	cfAccessClientId?: string;
+	cfAccessClientSecret?: string;
+}
+
+/**
+ * Check and canonicalise the configured servers.
+ *
+ * The id is lower-cased because it travels as a URI authority (`pidux://<id>/…`)
+ * and vscode lowercases every authority it parses: an id configured with a
+ * capital letter would be looked up under a name it does not have, so the tree
+ * stays empty and search answers "nothing here" while the setting that caused it
+ * reads perfectly. `name` keeps the case the human typed — only the identifier is
+ * case-insensitive. Two entries folding onto one id are one server, since they
+ * would answer to the same authority and the second could only shadow the first.
+ *
+ * The workbench parses the same setting in `piduxState.parseServers` and must
+ * fold it the same way; the two layers key the same fleet by the same string.
+ */
+export function normalizeServerEntries(raw: readonly ServerEntryInput[] | undefined): NormalizedServer[] {
+	const out: NormalizedServer[] = [];
+	const seen = new Set<string>();
+	for (const s of raw ?? []) {
+		const id = typeof s?.id === 'string' ? s.id.trim().toLowerCase() : '';
+		const baseUrl = typeof s?.baseUrl === 'string' ? s.baseUrl.trim() : '';
+		// A half-configured server is worse than none: every request would fail
+		// with a confusing network error instead of "check your settings". An id
+		// that cannot be an authority (a space, a slash) is the same class of
+		// mistake, and is dropped here rather than turning into a tree that is
+		// quietly empty.
+		if (!id || !URI_AUTHORITY.test(id) || !/^https?:\/\//i.test(baseUrl)) {
+			continue;
+		}
+		if (seen.has(id)) {
+			continue;
+		}
+		seen.add(id);
+		const typed = typeof s.id === 'string' ? s.id.trim() : '';
+		out.push({
+			id,
+			name: typeof s?.name === 'string' && s.name ? s.name : typed,
+			baseUrl: baseUrl.replace(/\/+$/, ''),
+			token: typeof s?.token === 'string' ? s.token : '',
+			cfAccessClientId: s?.cfAccessClientId,
+			cfAccessClientSecret: s?.cfAccessClientSecret,
+		});
+	}
+	return out;
+}
