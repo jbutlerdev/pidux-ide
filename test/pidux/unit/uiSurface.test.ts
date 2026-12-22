@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-	componentRows, dialogButtons, dialogWantsText, flattenComponent, pendingDialogs, pendingNotifications,
+	approvalQueue, componentRows, dialogButtons, dialogWantsText, flattenComponent, pendingDialogs,
+	pendingNotifications, subagentLines, type QueueSubject, type SubagentSource,
 } from '../../../src/vs/workbench/contrib/pidux/browser/missionControl/uiSurface.js';
 import type { Component, ComponentNode, PendingDialog, SessionNotification } from '../../../src/vs/workbench/contrib/pidux/browser/missionControl/reducer.js';
 
@@ -154,4 +155,61 @@ test('a component row carries the id the action route needs', () => {
 	// The name the agent gave the button is what component_action carries; a
 	// flatten that keeps only the label sends a press nobody recognises.
 	assert.equal(pressed[0].actionName, 'approve');
+});
+
+// ─── the fleet rows ─────────────────────────────────────────────────────────
+
+const agent = (id: string, over: Partial<SubagentSource> = {}): SubagentSource => ({
+	id, name: id, status: 'running', file: null, ...over,
+});
+
+test('the subagent working now is the first row, and says where it is working', () => {
+	const lines = subagentLines([
+		agent('a3', { name: 'writer', status: 'done', file: '/home/u/proj/pkg/writer.go', progress: { done: 5, total: 5 } }),
+		agent('a1', { name: 'scout-db-perf', file: '/home/u/proj/db/slow.sql', progress: { done: 1, total: 4 } }),
+		agent('a2', { name: '   ', status: 'idle' }),
+	]);
+	assert.deepEqual(lines.map(l => l.label), ['scout-db-perf', 'agent', 'writer'],
+		'working first, then idle, then finished — a finished card must not compete with the live one');
+	assert.equal(lines[0].meta, 'slow.sql · 1/4', 'the file belongs on the row as a name, not a path');
+	assert.equal(lines[0].tone, 'ok');
+	assert.equal(lines[1].label, 'agent', 'a card with no name still gets a word');
+	assert.equal(lines[2].tone, 'muted', '"done" is news once, not an ongoing claim on attention');
+	assert.equal(lines[2].meta, 'writer.go · 5/5');
+});
+
+test('a progress of 0/0 is noise and stays off the row', () => {
+	const lines = subagentLines([agent('a', { progress: { done: 0, total: 0 } })]);
+	assert.equal(lines[0].meta, '', 'a total of zero means nobody is counting, not that nothing is done');
+});
+
+const change = (id: string, path: string, over: Partial<QueueSubject['change']> = {}): QueueSubject['change'] => ({
+	id, path, status: 'pending', created_at: '2026-12-22T08:00:00Z', hunks: [{ id: 1 }], ...over,
+});
+
+const subject = (serverId: string, sessionId: string, sessionName: string, c: QueueSubject['change'], cwd = '/srv/repo'): QueueSubject =>
+	({ who: { serverId, sessionId, sessionName }, cwd, change: c });
+
+test('the queue holds what a human still has to answer, newest first', () => {
+	const entries = approvalQueue([
+		subject('dev-box', 's1', 'drover', change('c1', 'internal/worker.go', { created_at: '2026-12-22T07:00:00Z', hunks: [{ id: 1 }, { id: 2 }, { id: 3 }] })),
+		subject('gpu-box', 's2', 'pidux', change('c2', 'cmd/main.go', { created_at: '2026-12-22T09:00:00Z', hunks: [] })),
+		subject('gpu-box', 's2', 'pidux', change('c3', 'README.md', { status: 'steered' })),
+		subject('gpu-box', 's2', 'pidux', change('c4', 'docs/x.md', { status: 'accepted' })),
+	]);
+	assert.deepEqual(entries.map(e => e.label), ['pidux: main.go', 'drover: worker.go'],
+		'newest first across servers, and steered/accepted changes are not the human\'s to do');
+	assert.equal(entries[0].badge, 'Pending', 'a change with no hunks (a create) is still waiting');
+	assert.equal(entries[1].badge, '3 hunks');
+	assert.equal(entries[1].cwd, '/srv/repo', 'the row has to be able to open the diff without a second lookup');
+	assert.equal(entries[1].change.id, 'c1');
+});
+
+test('one hunk is "1 hunk", and a junk timestamp does not throw', () => {
+	const entries = approvalQueue([
+		subject('a', 's', 'x', change('c1', 'a.go')),
+		subject('a', 's', 'x', change('c2', 'b.go', { created_at: 'not a date' })),
+	]);
+	assert.equal(entries[0].badge, '1 hunk');
+	assert.equal(entries[1].label, 'x: b.go', 'an unreadable created_at sorts last rather than crashing the pane');
 });

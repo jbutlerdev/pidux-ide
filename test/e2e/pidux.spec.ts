@@ -712,6 +712,48 @@ test('the diff-review pane shows a proposed change and accepting it writes the f
 	}
 });
 
+test('the approval queue gathers every session’s changes, and its row opens the diff', async () => {
+	const a = await startServer('queue');
+	const router = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'router work' });
+	const worker = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'worker work' });
+	const routerId = router.json.id as string;
+	const workerId = worker.json.id as string;
+	await api(a, 'POST', `/api/sessions/${routerId}/changes/propose`, { path: 'cmd/router.go', op: 'create', content: 'package router\n' });
+	await api(a, 'POST', `/api/sessions/${workerId}/changes/propose`, { path: 'internal/worker.go', op: 'create', content: 'package worker\n' });
+
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		// The queue is the answer to "what is waiting on me" across the whole fleet.
+		// Before it existed that question needed a pane opened per session, which is
+		// the same answer as "you will not ask it".
+		const head = wb.window.locator('.pidux-row-queue');
+		await head.waitFor({ state: 'visible', timeout: 90_000 });
+		await expect(head).toContainText('Approval queue');
+		await expect(head).toContainText('2', 'the header counts what a human still has to answer');
+		const entries = wb.window.locator('.pidux-row-queueEntry');
+		await expect(entries).toHaveCount(2, 'both sessions contributed, and neither was hidden behind the selected one');
+		await expect(entries.filter({ hasText: 'router work: router.go' })).toBeVisible();
+		await expect(entries.filter({ hasText: 'worker work: worker.go' })).toBeVisible();
+
+		// Clicking a row from a session that is *not* the selected one has to aim the
+		// session and open the diff. Half of that leaves the user hunting for the
+		// proposal they just clicked on.
+		await entries.filter({ hasText: 'worker.go' }).click();
+		const sides = wb.window.locator('.part.editor .view-lines');
+		await expect(sides.first()).toBeVisible({ timeout: 30_000 });
+		// U+00A0 and Monaco's hyphen wrapping both defeat a byte-exact compare, so the
+		// screen text is flattened before it is read (see `flat` elsewhere in this file).
+		const shown = (await sides.allInnerTexts()).join('\n').replace(/[\s\u00a0]+/g, ' ');
+		expect(shown, `the diff editor showed: ${shown.slice(0, 240)}`).toContain('package worker');
+		await expect(wb.window.locator('.pidux-row-session', { hasText: 'worker work' }))
+			.toHaveAttribute('data-selected', 'true', 'the aim travelled with the click, so the Chat view follows the review');
+	} finally {
+		await wb.close();
+	}
+});
+
 // Declarative components over the list route + the action route. The card is
 // published BEFORE the window opens, so nothing could have arrived over the
 // socket: if it shows, `GET …/components` (the bridge whitelist entry the panels
