@@ -759,6 +759,46 @@ test('the approval queue gathers every session’s changes, and its row opens th
 	}
 });
 
+test('the workspace tab strip says which folder the panel is about', async () => {
+	// A window can hold several daemons and each daemon several folders, and all of
+	// them used to share one list. Two daemons each with a folder called `repo` is the
+	// ordinary case, and two tabs reading `repo` is how a person spends an afternoon
+	// guessing which machine a session runs on.
+	const a = await startServer('wsA', { files: { 'a.txt': 'from A\n' } });
+	const b = await startServer('wsB', { files: { 'b.txt': 'from B\n' } });
+	expect((await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'ws A session' })).status).toBe(200);
+	expect((await api(b, 'POST', '/api/sessions', { cwd: b.root, name: 'ws B session' })).status).toBe(200);
+
+	const wb = await openWorkbench([a, b]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		await expect(wb.window.locator('.pidux-row-session', { hasText: 'ws A session' })).toBeVisible({ timeout: 90_000 });
+
+		const tabs = wb.window.locator('.pidux-ws-tab');
+		await expect(tabs).toHaveCount(2, 'one tab per <server, folder>, not one per daemon');
+		const labels = (await wb.window.locator('.pidux-ws-label').allInnerTexts()).map(t => t.trim());
+		expect(labels.every(l => l.startsWith('repo')), `both folders are called repo; the tabs read ${JSON.stringify(labels)}`).toBe(true);
+		expect(new Set(labels).size, `the two tabs are indistinguishable: ${JSON.stringify(labels)}`).toBe(2);
+		// The dot is what you read without reading anything, so each tab must carry one.
+		await expect(wb.window.locator('.pidux-ws-tab .pidux-ws-dot')).toHaveCount(2);
+
+		// Clicking switches what the panel is about — and clicking it again is the way
+		// back, which is also why the strip stays up while one is focused.
+		await tabs.first().click();
+		await expect(wb.window.locator('.pidux-row-session')).toHaveCount(1, 'the other workspace’s sessions are hidden, not dimmed');
+		const shown = (await wb.window.locator('.pidux-row-session').allInnerTexts()).join(' ');
+		expect(shown.includes('ws A session') !== shown.includes('ws B session'),
+			`focusing a workspace showed neither exactly one fleet’s sessions: ${shown}`).toBe(true);
+		await expect(wb.window.locator('.pidux-ws-tab').first()).toHaveAttribute('aria-selected', 'true');
+
+		await tabs.first().click();
+		await expect(wb.window.locator('.pidux-row-session')).toHaveCount(2, 'clicking the focused tab again shows everything');
+	} finally {
+		await wb.close();
+	}
+});
+
 test('two daemons share one window without sharing anything else', async () => {
 	// The architecture question, made testable. The proposal for a per-workspace
 	// Electron shell rests on two `pidux://` hosts in one window colliding —
