@@ -21,8 +21,6 @@ import { $, append } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
-import { ILanguageFeaturesService } from '../../../../editor/common/services/languageFeatures.js';
-import { IModelService } from '../../../../editor/common/services/model.js';
 import { ITerminalService } from '../../terminal/browser/terminal.js';
 import { terminalNeedsLocalWarning } from './terminalHonesty.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -54,9 +52,9 @@ import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptorS
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { buildReviewModel } from './diffWorkbench/hunks.js';
 import { diffLinesFor } from './diffWorkbench/diffWorkbenchView.js';
-import { openProposedChange, PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
-import { PiduxHunkLensProvider } from './diffWorkbench/hunkLensContribution.js';
-import { hunkDecisions, HUNK_DECIDE_COMMAND } from './diffWorkbench/hunkLenses.js';
+import { openProposedChange, openReviewForPath, PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
+import { hunkActionArgs, reviewChange, HUNK_TOOLBAR_ITEMS, type HunkActionArgs, type HunkToolbarContextLike } from './diffWorkbench/hunkActions.js';
+import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { diffInserted, diffRemoved } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
@@ -1089,43 +1087,6 @@ class FocusTranscriptCommand extends Action2 {
 	}
 }
 
-class HunkDecideCommand extends Action2 {
-	constructor() {
-		super({
-			id: HUNK_DECIDE_COMMAND,
-			title: localize2('piduxHunkDecide', 'pidux: Decide a hunk'),
-			f1: false,
-		});
-	}
-	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string; hunkIds?: number[] }): Promise<void> {
-		const quick = accessor.get(IQuickInputService);
-		const commands = accessor.get(ICommandService);
-		const notifications = accessor.get(INotificationService);
-		// The lens always supplies them. Reaching this in the palette with no subject
-		// deserves a sentence, not a shrug — the set-mode command learned that the
-		// hard way and became the one thing on this list nobody could find.
-		if (!args?.serverId || !args.sessionId || !args.changeId || !args.hunkIds?.length) {
-			notifications.warn(localize('piduxHunkDecideNoTarget', 'Open a proposed change (the pidux changes pane → View) and use “decide hunk” under the hunk.'));
-			return;
-		}
-		const picked = await quick.pick(hunkDecisions(), {
-			title: localize('piduxHunkDecideTitle', 'Decide this hunk'),
-			placeHolder: localize('piduxHunkDecidePlace', 'accept, reject, or ask the agent to change it'),
-		});
-		if (!picked) {
-			return;
-		}
-		// The pane's command, with the pane's arguments: one code path decides a hunk
-		// whether the click came from a button or from the editor.
-		await commands.executeCommand(picked.commandId, {
-			serverId: args.serverId,
-			sessionId: args.sessionId,
-			changeId: args.changeId,
-			hunkIds: args.hunkIds,
-		});
-	}
-}
-
 class AbortSessionCommand extends Action2 {
 	constructor() {
 		super({ id: PIDUX_ABORT_COMMAND, title: localize2('piduxAbortCommand', 'pidux: Abort the running turn') });
@@ -1222,16 +1183,52 @@ class SetModeCommand extends Action2 {
 	}
 }
 
+/**
+ * The diff editor's hunk buttons hand over diff facts (`{mapping, originalUri,
+ * modifiedUri}`); the pane's commands want pidux ones. One translation, used by all
+ * three, so a click in the gutter and a click in the pane cannot mean different
+ * things. `undefined` when this hunk is not ours to decide (a git diff, a change
+ * someone already resolved), and the caller falls back to its own arguments.
+ */
+function hunkToolbarSubject(pidux: IPiduxService, args: unknown): HunkActionArgs | undefined {
+	return hunkActionArgs(args as HunkToolbarContextLike, uriPath => {
+		const review = openReviewForPath(uriPath);
+		if (!review) {
+			return undefined;
+		}
+		const change = reviewChange(pidux.getState(), review.serverId, review.sessionId, review.changeId);
+		return change ? { review, model: buildReviewModel(change) } : undefined;
+	});
+}
+
+/** The gutter strip is 34px wide, so these are icon-only buttons with a tooltip.
+ * They appear where the modified side is not writable, which is exactly the state
+ * a proposal document is in — and the case where upstream's own "Revert Block"
+ * button has nothing to say. */
+function hunkToolbarMenu(order: number) {
+	return {
+		group: '1_pidux',
+		order,
+		when: EditorContextKeys.diffEditorModifiedWritable.toNegated(),
+	};
+}
+
 class ApplyChangeCommand extends Action2 {
 	constructor() {
-		super({ id: PIDUX_APPLY_COMMAND, title: localize2('piduxApplyChange', 'pidux: Accept a proposed change') });
+		super({
+			id: PIDUX_APPLY_COMMAND,
+			title: localize2('piduxApplyChange', 'pidux: Accept a proposed change'),
+			icon: Codicon.check,
+			menu: { [MenuId.DiffEditorHunkToolbar]: hunkToolbarMenu(HUNK_TOOLBAR_ITEMS[0].order) },
+		});
 	}
-	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string; hunkIds?: number[] }): Promise<void> {
+	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string; hunkIds?: number[] } | HunkToolbarContextLike): Promise<void> {
+		const pidux = accessor.get(IPiduxService);
+		const report = failureReporter(accessor);
+		args = hunkToolbarSubject(pidux, args) ?? args;
 		if (!args?.serverId || !args.sessionId || !args.changeId) {
 			return;
 		}
-		const pidux = accessor.get(IPiduxService);
-		const report = failureReporter(accessor);
 		const res = await pidux.perform(args.serverId, buildApplyRequest(args.sessionId, args.changeId, args.hunkIds));
 		report(`accept ${args.changeId}`, args.serverId, res?.status, res?.body);
 	}
@@ -1254,18 +1251,24 @@ class RejectChangeCommand extends Action2 {
 
 class SteerChangeCommand extends Action2 {
 	constructor() {
-		super({ id: PIDUX_STEER_COMMAND, title: localize2('piduxSteerChange', 'pidux: Ask the agent to redo a proposed change') });
+		super({
+			id: PIDUX_STEER_COMMAND,
+			title: localize2('piduxSteerChange', 'pidux: Ask the agent to redo a proposed change'),
+			icon: Codicon.commentDiscussion,
+			menu: { [MenuId.DiffEditorHunkToolbar]: hunkToolbarMenu(HUNK_TOOLBAR_ITEMS[2].order) },
+		});
 	}
 
-	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string; hunkIds?: number[]; comment?: string }): Promise<void> {
-		if (!args?.serverId || !args.sessionId || !args.changeId) {
-			return;
-		}
+	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string; hunkIds?: number[]; comment?: string } | HunkToolbarContextLike): Promise<void> {
 		// All accessor.get() calls precede the first await: vscode's accessor is
 		// only valid during the synchronous part of run().
 		const pidux = accessor.get(IPiduxService);
 		const quick = accessor.get(IQuickInputService);
 		const report = failureReporter(accessor);
+		args = hunkToolbarSubject(pidux, args) ?? args;
+		if (!args?.serverId || !args.sessionId || !args.changeId) {
+			return;
+		}
 		const comment = args.comment ?? await quick.input({
 			prompt: localize('piduxSteerPrompt', 'What should the agent change about this proposal?'),
 			placeHolder: localize('piduxSteerPlaceHolder', 'Use UPPERCASE for the new line…'),
@@ -1283,7 +1286,6 @@ registerAction2(AddServerCommand);
 registerAction2(RefreshCommand);
 registerAction2(FocusPiduxCommand);
 registerAction2(FocusTranscriptCommand);
-registerAction2(HunkDecideCommand);
 registerAction2(AbortSessionCommand);
 registerAction2(SetModeCommand);
 registerAction2(ApplyChangeCommand);
@@ -1872,27 +1874,3 @@ registerAction2(CheckForUpdatesCommand);
 
 // ─── Per-hunk decisions inside the review ───────────────────────────────────
 
-/**
- * Accept / Reject / Request changes under each hunk of an open review.
- *
- * The changes pane already has those buttons and `View` opens the diff, so the
- * reading and the deciding were in two windows. AfterRestored rather than an early
- * phase: the provider is asked the moment a review opens, and reviews can only be
- * opened by someone who is already looking at a restored window — registering it
- * before the workbench exists would buy nothing and could be asked a question about
- * a service that is not up yet.
- */
-class PiduxHunkLensContribution extends Disposable {
-	constructor(
-		@ILanguageFeaturesService languageFeatures: ILanguageFeaturesService,
-		@IModelService modelService: IModelService,
-		@IPiduxService pidux: IPiduxService,
-	) {
-		super();
-		this._register(languageFeatures.codeLensProvider.register(
-			{ scheme: 'pidux-proposal' },
-			new PiduxHunkLensProvider(pidux, modelService),
-		));
-	}
-}
-registerWorkbenchContribution2('workbench.contrib.pidux.hunkLenses', PiduxHunkLensContribution, WorkbenchPhase.AfterRestored);
