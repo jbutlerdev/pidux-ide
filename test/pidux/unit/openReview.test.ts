@@ -15,7 +15,7 @@
  */
 import * as assert from 'node:assert';
 import { test } from 'node:test';
-import { proposalDiffRequest, proposedFileUriText, virtualBaseUriText } from '../../../src/vs/workbench/contrib/pidux/browser/diffWorkbench/openReview.js';
+import { openProposedChange, openReviewForPath, proposalDiffRequest, proposedFileUriText, virtualBaseUriText } from '../../../src/vs/workbench/contrib/pidux/browser/diffWorkbench/openReview.js';
 import type { ProposedChange } from '../../../src/vs/workbench/contrib/pidux/browser/protocol.js';
 
 const BASE = 'one\ntwo\nthree\n';
@@ -101,4 +101,28 @@ test('paths are joined without doubling or dropping a slash', () => {
 	for (const [cwd, path, want] of cases) {
 		assert.equal(proposedFileUriText('demo', cwd, path), want, `cwd ${cwd} + ${path}`);
 	}
+});
+
+test('the review is recorded while the editor is being shown, not after', async () => {
+	// The gutter buttons arrive with the editor, and `executeCommand` resolves once it
+	// is on screen. Recording after that left a window — a fast hand on the laptop, a
+	// loaded CI suite — where the buttons were visible and clickable but the document
+	// still resolved to nothing, and the decision declined. This is the ordering the
+	// click depends on, so it is pinned at the moment the editor is being opened.
+	let changeIdWhileOpening: string | undefined;
+	const deps = {
+		readFileText: async () => BASE,
+		notificationService: { warn() { }, error() { }, info() { }, notify() { } },
+		commandService: {
+			executeCommand: async () => {
+				changeIdWhileOpening = openReviewForPath('/pidux/c2')?.changeId;
+				return undefined;
+			},
+		},
+	} as unknown as Parameters<typeof openProposedChange>[0];
+
+	const opened = await openProposedChange(deps, 'demo', '/srv/repo', EDIT);
+	assert.equal(opened, true, 'the review opened');
+	assert.equal(changeIdWhileOpening, 'c2',
+		'while the editor was opening, the proposal document already had to know which change it is');
 });

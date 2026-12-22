@@ -140,15 +140,20 @@ export async function openProposedChange(
 		deps.notificationService.warn(`pidux: cannot preview ${change.path} — ${request.failure}`);
 		return false;
 	}
+	// Recorded *before* the editor is shown, not after. The gutter's Accept/Reject
+	// arrive with the editor and `executeCommand` resolves once it is on screen, so the
+	// old order left a moment — a fast hand on the laptop, a loaded CI suite — where the
+	// buttons were clickable and the document still resolved to nothing, which made the
+	// decision decline in silence. A record whose editor then failed to open is inert:
+	// nothing can be clicked on a document that was never shown, and the registry is
+	// bounded, so it costs nothing.
+	recordOpenReview(request.key, { serverId, sessionId: change.session_id, cwd, changeId: change.id });
 	try {
 		await deps.commandService.executeCommand(PROPOSAL_DIFF_COMMAND, request);
 	} catch (err) {
 		deps.notificationService.error(`pidux: could not open ${change.path} in the diff editor — ${err instanceof Error ? err.message : String(err)}`);
 		return false;
 	}
-	// Only a review that actually opened gets lenses; a refused preview has no
-	// document to hang them on.
-	recordOpenReview(request.key, { serverId, sessionId: change.session_id, cwd, changeId: change.id });
 	return true;
 }
 
