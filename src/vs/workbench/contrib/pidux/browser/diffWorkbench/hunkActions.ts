@@ -61,7 +61,18 @@ export const HUNK_TOOLBAR_ITEMS: ReadonlyArray<{
 export interface HunkToolbarContextLike {
 	readonly modifiedUri?: { readonly path: string } | undefined;
 	readonly mapping?: {
-		readonly modified: { readonly startLineNumber: number; readonly endLineNumber: number };
+		readonly modified: {
+			readonly startLineNumber: number;
+			/**
+			 * vscode's LineRange publishes its exclusive end as
+			 * `endLineNumberExclusive`; both names are accepted because reading the
+			 * wrong one yields `undefined`, and `undefined` arithmetic matches no hunk
+			 * — a gutter button that quietly does nothing is a worse bug than one that
+			 * is obviously missing.
+			 */
+			readonly endLineNumberExclusive?: number;
+			readonly endLineNumber?: number;
+		};
 	} | undefined;
 }
 
@@ -121,7 +132,8 @@ export function hunkActionArgs(
 	}
 	const start = modified.startLineNumber;
 	// LineRange's end is exclusive; the hunk model's newLines is a count.
-	const end = Math.max(start, modified.endLineNumber - 1);
+	const exclusive = modified.endLineNumberExclusive ?? modified.endLineNumber ?? modified.startLineNumber + 1;
+	const end = Math.max(start, exclusive - 1);
 	const hunk = resolved.model.hunks.find(h => h.newLines > 0
 		? h.newStart <= end && start <= h.newStart + h.newLines - 1
 		: h.newStart === start || h.newStart === end);
