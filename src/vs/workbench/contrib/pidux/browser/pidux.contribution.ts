@@ -54,7 +54,7 @@ import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { buildReviewModel } from './diffWorkbench/hunks.js';
 import { diffLinesFor } from './diffWorkbench/diffWorkbenchView.js';
 import { openProposedChange, openReviewForPath, PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
-import { hunkActionArgs, reviewChange, HUNK_TOOLBAR_ITEMS, type HunkActionArgs, type HunkToolbarContextLike } from './diffWorkbench/hunkActions.js';
+import { hunkActionArgs, reviewChange, type HunkActionArgs, type HunkToolbarContextLike } from './diffWorkbench/hunkActions.js';
 import { diffInserted, diffRemoved } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
@@ -1190,7 +1190,13 @@ class SetModeCommand extends Action2 {
  * things. `undefined` when this hunk is not ours to decide (a git diff, a change
  * someone already resolved), and the caller falls back to its own arguments.
  */
-function hunkToolbarSubject(pidux: IPiduxService, args: unknown): HunkActionArgs | undefined {
+/**
+ * What the two front doors hand a change command: the pane's own bag, or the
+ * gutter's diff facts (which `hunkToolbarSubject` turns into the pane's bag).
+ */
+type HunkSubject = HunkActionArgs & { comment?: string };
+
+function hunkToolbarSubject(pidux: IPiduxService, args: unknown): HunkSubject | undefined {
 	return hunkActionArgs(args as HunkToolbarContextLike, uriPath => {
 		const review = openReviewForPath(uriPath);
 		if (!review) {
@@ -1216,10 +1222,10 @@ class ApplyChangeCommand extends Action2 {
 			id: PIDUX_APPLY_COMMAND,
 			title: localize2('piduxApplyChange', 'pidux: Accept a proposed change'),
 			icon: Codicon.check,
-			menu: { [MenuId.DiffEditorHunkToolbar]: { group: HUNK_MENU_GROUP, order: 1, when: HUNK_MENU_WHEN } },
+			menu: [{ id: MenuId.DiffEditorHunkToolbar, group: HUNK_MENU_GROUP, order: 1, when: HUNK_MENU_WHEN }],
 		});
 	}
-	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string; hunkIds?: number[] } | HunkToolbarContextLike): Promise<void> {
+	async run(accessor: ServicesAccessor, args?: HunkSubject): Promise<void> {
 		const pidux = accessor.get(IPiduxService);
 		const report = failureReporter(accessor);
 		args = hunkToolbarSubject(pidux, args) ?? args;
@@ -1233,14 +1239,20 @@ class ApplyChangeCommand extends Action2 {
 
 class RejectChangeCommand extends Action2 {
 	constructor() {
-		super({ id: PIDUX_REJECT_COMMAND, title: localize2('piduxRejectChange', 'pidux: Reject a proposed change') });
+		super({
+			id: PIDUX_REJECT_COMMAND,
+			title: localize2('piduxRejectChange', 'pidux: Reject a proposed change'),
+			icon: Codicon.close,
+			menu: [{ id: MenuId.DiffEditorHunkToolbar, group: HUNK_MENU_GROUP, order: 2, when: HUNK_MENU_WHEN }],
+		});
 	}
-	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string }): Promise<void> {
+	async run(accessor: ServicesAccessor, args?: HunkSubject): Promise<void> {
+		const pidux = accessor.get(IPiduxService);
+		const report = failureReporter(accessor);
+		args = hunkToolbarSubject(pidux, args) ?? args;
 		if (!args?.serverId || !args.sessionId || !args.changeId) {
 			return;
 		}
-		const pidux = accessor.get(IPiduxService);
-		const report = failureReporter(accessor);
 		const res = await pidux.perform(args.serverId, buildRejectRequest(args.sessionId, args.changeId));
 		report(`reject ${args.changeId}`, args.serverId, res?.status, res?.body);
 	}
@@ -1252,11 +1264,11 @@ class SteerChangeCommand extends Action2 {
 			id: PIDUX_STEER_COMMAND,
 			title: localize2('piduxSteerChange', 'pidux: Ask the agent to redo a proposed change'),
 			icon: Codicon.commentDiscussion,
-			menu: { [MenuId.DiffEditorHunkToolbar]: { group: HUNK_MENU_GROUP, order: 3, when: HUNK_MENU_WHEN } },
+			menu: [{ id: MenuId.DiffEditorHunkToolbar, group: HUNK_MENU_GROUP, order: 3, when: HUNK_MENU_WHEN }],
 		});
 	}
 
-	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string; hunkIds?: number[]; comment?: string } | HunkToolbarContextLike): Promise<void> {
+	async run(accessor: ServicesAccessor, args?: HunkSubject): Promise<void> {
 		// All accessor.get() calls precede the first await: vscode's accessor is
 		// only valid during the synchronous part of run().
 		const pidux = accessor.get(IPiduxService);
