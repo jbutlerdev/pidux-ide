@@ -1483,14 +1483,19 @@ async function runUpdateCheck(services: UpdateCheckServices, force: boolean): Pr
 		services.notifications.prompt(
 			Severity.Info,
 			localize('piduxUpdateAvailable', "A newer pidux-ide build is published ({0}). This app cannot update itself; the download is on the release page.", verdict.label),
-			{
-				label: localize('piduxUpdateDownload', 'Download'),
-				run: () => { void services.opener.open(URI.parse(verdict.url), { openExternal: true }); },
-			},
-			{
-				label: localize('piduxUpdateDismiss', 'Don’t tell me about this build again'),
-				run: () => services.storage.store(UPDATE_DISMISSED_KEY, verdict.commit ?? '', StorageScope.PROFILE, StorageTarget.USER),
-			},
+			// Both answers in one array: this version's prompt() takes a list of
+			// choices, and the fourth argument is options — passing the dismissal
+			// there compiled to nothing at all.
+			[
+				{
+					label: localize('piduxUpdateDownload', 'Download'),
+					run: () => { void services.opener.open(URI.parse(verdict.url), { openExternal: true }); },
+				},
+				{
+					label: localize('piduxUpdateDismiss', 'Don’t tell me about this build again'),
+					run: () => services.storage.store(UPDATE_DISMISSED_KEY, verdict.commit ?? '', StorageScope.PROFILE, StorageTarget.USER),
+				},
+			],
 		);
 		return;
 	}
