@@ -21,6 +21,8 @@ import { $, append } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { ILanguageFeaturesService } from '../../../../editor/common/services/languageFeatures.js';
+import { IModelService } from '../../../../editor/common/services/model.js';
 import { ITerminalService } from '../../terminal/browser/terminal.js';
 import { terminalNeedsLocalWarning } from './terminalHonesty.js';
 import { URI } from '../../../../base/common/uri.js';
