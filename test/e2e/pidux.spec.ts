@@ -1109,6 +1109,47 @@ test('a rejected change never touches the file', async () => {
 	}
 });
 
+test('the review offers accept, reject and request-changes under each hunk', async () => {
+	const a = await startServer('lens', { fakePi: {} });
+	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'lens run' });
+	const sessionId = created.json.id as string;
+	await api(a, 'POST', `/api/sessions/${sessionId}/changes/propose`, {
+		path: 'lensy.txt', op: 'create', content: 'a first line\nthe first attempt\n',
+	});
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		await wb.window.locator('.pidux-row-change').first().waitFor({ state: 'visible', timeout: 90_000 });
+		await wb.window.locator('.pidux-view-diff').first().click();
+		await expect(wb.window.locator('.part.editor .view-lines').first()).toBeVisible({ timeout: 30_000 });
+
+		// The pane has had these three buttons all along and `View` opens the diff,
+		// which meant reading a change in one window and deciding it in another. The
+		// claim is not that a lens exists somewhere — it is that each of the three
+		// decisions is reachable at the hunk it decides.
+		const lenses = wb.window.locator('.codelens-decoration');
+		await expect(lenses.first()).toBeVisible({ timeout: 30_000 });
+		const shown = (await lenses.allTextContents()).map(t => t.trim());
+		for (const want of ['Accept hunk', 'Reject hunk', 'Request changes']) {
+			expect(shown.filter(t => t.includes(want)).length,
+				`no "${want}" under the hunk; the editor showed ${JSON.stringify(shown)}`).toBeGreaterThan(0);
+		}
+
+		// Clicking has to decide *that hunk*, and the verdict is read back from the
+		// daemon rather than from the screen — a lens that only looks tappable is the
+		// bug this test exists to catch.
+		await lenses.filter({ hasText: 'Reject hunk' }).first().click();
+		const after = await api(a, 'GET', `/api/sessions/${sessionId}/changes`);
+		const list = (after.json.changes ?? after.json) as Array<{ path?: string; status?: string }>;
+		expect(Array.isArray(list), `the daemon did not answer with a change list: ${JSON.stringify(after.json).slice(0, 200)}`).toBe(true);
+		const mine = list.find(c => c.path === 'lensy.txt');
+		expect(mine?.status, `rejecting from the diff left the change as ${mine?.status}`).toBe('rejected');
+	} finally {
+		await wb.close();
+	}
+});
+
 test('requesting changes steers the agent and applies nothing to disk', async () => {
 	const a = await startServer('steer', { fakePi: {} });
 	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'steer run' });

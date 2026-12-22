@@ -53,6 +53,7 @@ import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { buildReviewModel } from './diffWorkbench/hunks.js';
 import { diffLinesFor } from './diffWorkbench/diffWorkbenchView.js';
 import { openProposedChange, PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
+import { PiduxHunkLensProvider } from './diffWorkbench/hunkLensContribution.js';
 import { diffInserted, diffRemoved } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
@@ -1827,3 +1828,30 @@ class CheckForUpdatesCommand extends Action2 {
 }
 
 registerAction2(CheckForUpdatesCommand);
+
+// ─── Per-hunk decisions inside the review ───────────────────────────────────
+
+/**
+ * Accept / Reject / Request changes under each hunk of an open review.
+ *
+ * The changes pane already has those buttons and `View` opens the diff, so the
+ * reading and the deciding were in two windows. AfterRestored rather than an early
+ * phase: the provider is asked the moment a review opens, and reviews can only be
+ * opened by someone who is already looking at a restored window — registering it
+ * before the workbench exists would buy nothing and could be asked a question about
+ * a service that is not up yet.
+ */
+class PiduxHunkLensContribution extends Disposable {
+	constructor(
+		@ILanguageFeaturesService languageFeatures: ILanguageFeaturesService,
+		@IModelService modelService: IModelService,
+		@IPiduxService pidux: IPiduxService,
+	) {
+		super();
+		this._register(languageFeatures.codeLensProvider.register(
+			{ scheme: 'pidux-proposal' },
+			new PiduxHunkLensProvider(pidux, modelService),
+		));
+	}
+}
+registerWorkbenchContribution2('workbench.contrib.pidux.hunkLenses', PiduxHunkLensContribution, WorkbenchPhase.AfterRestored);
