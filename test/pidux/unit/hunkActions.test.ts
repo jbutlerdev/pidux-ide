@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	hunkActionArgs,
+	hunkArgsFrom,
 	isHunkToolbarContext,
 	reviewChange,
 	HUNK_TOOLBAR_ITEMS,
@@ -119,5 +120,42 @@ describe('reviewChange — the change behind a review document', () => {
 		assert.equal(reviewChange(store(change([hunk({ id: 0 })], { status: 'applied' })), 'gpu', 's1', 'c1'), undefined);
 		assert.equal(reviewChange(store(change([hunk({ id: 0 })])), 'gpu', 'other', 'c1'), undefined);
 		assert.equal(reviewChange(undefined, 'gpu', 's1', 'c1'), undefined);
+	});
+});
+
+describe('hunkArgsFrom — one command, two front doors', () => {
+	const model = buildReviewModel(change([hunk({ id: 0, new_start: 1, new_lines: 2 })]));
+	const resolve = resolver(model);
+	const bag = { serverId: 'gpu', sessionId: 's1', changeId: 'c1', hunkIds: [0] };
+
+	it('passes the pane’s own bag straight through', () => {
+		assert.deepEqual(hunkArgsFrom([bag], resolve), bag);
+	});
+
+	it('translates the gutter’s diff context wherever it sits in the arguments', () => {
+		// The diff editor appends its context after the command's own arguments, so
+		// reading position 1 made a gutter click do nothing at all — silently.
+		const c = ctx('/pidux/c1', 1, 3);
+		assert.deepEqual(hunkArgsFrom([undefined, c], resolve), { serverId: 'gpu', sessionId: 's1', changeId: 'c1', hunkIds: [0] });
+		assert.deepEqual(hunkArgsFrom([c], resolve)?.hunkIds, [0]);
+	});
+
+	it('prefers the diff context when both arrive', () => {
+		// The gutter knows which hunk the button was drawn on; a stale bag from the
+		// pane would decide a different one.
+		const c = ctx('/pidux/c1', 1, 3);
+		assert.deepEqual(hunkArgsFrom([bag, c], resolve)?.hunkIds, [0]);
+	});
+
+	it('gives nothing when the document is not a review, rather than falling back', () => {
+		// A button on someone else's diff must not decide the pane's currently selected
+		// change, which is what a naive fallback would have done.
+		const foreign = ctx('/pidux/not-mine', 1, 3);
+		assert.equal(hunkArgsFrom([foreign, bag], resolve), undefined);
+	});
+
+	it('returns undefined when there is no subject at all', () => {
+		assert.equal(hunkArgsFrom([], resolve), undefined);
+		assert.equal(hunkArgsFrom([undefined, null, 'x'], resolve), undefined);
 	});
 });
