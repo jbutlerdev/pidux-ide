@@ -9,8 +9,12 @@ import {
 	hunkActionArgs,
 	hunkArgsFrom,
 	isHunkToolbarContext,
+	isHunkDecline,
 	reviewChange,
 	HUNK_TOOLBAR_ITEMS,
+	type HunkActionArgs,
+	type HunkArgsResult,
+	type HunkDecline,
 	type HunkToolbarContextLike,
 } from '../../../src/vs/workbench/contrib/pidux/browser/diffWorkbench/hunkActions.js';
 import { buildReviewModel } from '../../../src/vs/workbench/contrib/pidux/browser/diffWorkbench/hunks.js';
@@ -38,6 +42,14 @@ const ctx = (path: string, start: number, end: number): HunkToolbarContextLike =
 const resolver = (model: ReturnType<typeof buildReviewModel> | undefined) =>
 	(uriPath: string) => (uriPath === '/pidux/c1' && model ? { review, model } : undefined);
 
+/** What the caller would tell the user: the hunk ids, or which door closed. */
+function outcome(result: HunkArgsResult | undefined): readonly number[] | string | undefined {
+	if (result === undefined) {
+		return undefined;
+	}
+	return isHunkDecline(result) ? `declined:${result.decline}` : (result as HunkActionArgs).hunkIds;
+}
+
 describe('hunkActionArgs — turning a diff fact into a pidux decision', () => {
 	it('names the change from the document and the hunk from the mapping', () => {
 		const model = buildReviewModel(change([hunk({ id: 3, new_start: 4, new_lines: 2 })]));
@@ -59,15 +71,36 @@ describe('hunkActionArgs — turning a diff fact into a pidux decision', () => {
 
 	it('refuses when the document is not one of ours', () => {
 		const model = buildReviewModel(change([hunk({ id: 0, new_start: 4 })]));
-		assert.equal(hunkActionArgs(ctx('/pidux/other', 4, 5), resolver(model)), undefined,
-			'a button on a stranger’s diff must not decide anything');
-		assert.equal(hunkActionArgs(ctx('/pidux/c1', 4, 5), resolver(undefined)), undefined);
+		assert.deepEqual(outcome(hunkActionArgs(ctx('/pidux/other', 4, 5), resolver(model))), 'declined:not-a-proposal',
+			'a button on a stranger’s diff must not decide anything, and it has to say so');
+		assert.deepEqual(outcome(hunkActionArgs(ctx('/pidux/c1', 4, 5), resolver(undefined))), 'declined:not-a-proposal');
+	});
+
+	it('refuses when there is no diff to read a hunk from', () => {
+		const model = buildReviewModel(change([hunk({ id: 0, new_start: 4 })]));
+		assert.deepEqual(outcome(hunkActionArgs(undefined, resolver(model))), 'declined:no-diff-context',
+			'the palette is a front door too, and running the command with no diff open is a question, not a no-op');
+		const noLines = { modifiedUri: { path: '/pidux/c1' }, mapping: {} } as unknown as HunkToolbarContextLike;
+		assert.deepEqual(outcome(hunkActionArgs(noLines, resolver(model))), 'declined:no-diff-context');
+	});
+
+	it('tells "the proposal is gone" apart from "this was never a proposal"', () => {
+		const args = hunkArgsFrom([ctx('/pidux/c1', 4, 5)], () => ({ decline: 'no-pending-change' }) satisfies HunkDecline);
+		assert.ok(isHunkDecline(args), 'the resolver\'s own refusal reaches the caller untouched');
+		assert.deepEqual(args, { decline: 'no-pending-change' });
+	});
+
+	it('a bag handed over by the changes pane is never a refusal', () => {
+		// The pane's row carries change+server+cwd with the click, so the resolver is not
+		// even consulted: only the diff editor's front door can decline.
+		const bag = { serverId: 'gpu', sessionId: 's1', changeId: 'c1' };
+		assert.deepEqual(hunkArgsFrom([bag], () => undefined), bag);
 	});
 
 	it('refuses once the change is resolved', () => {
 		const model = buildReviewModel(change([hunk({ id: 0, new_start: 4 })], { status: 'applied' }));
 		assert.equal(model.resolved, true, 'the fixture really is resolved');
-		assert.equal(hunkActionArgs(ctx('/pidux/c1', 4, 5), resolver(model)), undefined,
+		assert.deepEqual(outcome(hunkActionArgs(ctx('/pidux/c1', 4, 5), resolver(model))), 'declined:already-decided',
 			'a resolved proposal is history; its buttons must not stay tappable');
 	});
 
@@ -83,7 +116,7 @@ describe('hunkActionArgs — turning a diff fact into a pidux decision', () => {
 
 	it('refuses when no hunk covers the mapping', () => {
 		const model = buildReviewModel(change([hunk({ id: 0, new_start: 40, new_lines: 1 })]));
-		assert.equal(hunkActionArgs(ctx('/pidux/c1', 4, 6), resolver(model)), undefined,
+		assert.deepEqual(outcome(hunkActionArgs(ctx('/pidux/c1', 4, 6), resolver(model))), 'declined:no-matching-hunk',
 			'guessing a hunk would apply the decision to the wrong patch');
 	});
 
@@ -150,7 +183,9 @@ describe('hunkArgsFrom — one command, two front doors', () => {
 		// A button on someone else's diff must not decide the pane's currently selected
 		// change, which is what a naive fallback would have done.
 		const foreign = ctx('/pidux/not-mine', 1, 3);
-		assert.equal(hunkArgsFrom([foreign, bag], resolve), undefined);
+		// The decline is the proof the guard held: the diff context was consulted and
+		// refused, rather than the pane's bag being used as a fallback target.
+		assert.deepEqual(hunkArgsFrom([foreign, bag], resolve), { decline: 'not-a-proposal' });
 	});
 
 	it('returns undefined when there is no subject at all', () => {

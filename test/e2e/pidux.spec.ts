@@ -1193,6 +1193,45 @@ test('a hunk in the review can be decided from where it is read', async () => {
 	}
 });
 
+test('a hunk decided twice says so instead of doing nothing', async () => {
+	// On the laptop a gutter click left the pane showing the change as decided while the
+	// daemon still had it pending: the command had declined and returned undefined, and
+	// the user's only feedback was pressing it again. These three commands are not
+	// palette commands (no `f1`), so the second click on the gutter — after the pane
+	// already accepted it — is the route a person actually walks into.
+	test.setTimeout(120000);
+	const a = await startServer('twice', { fakePi: {} });
+	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'twice run' });
+	const sessionId = created.json.id as string;
+	await api(a, 'POST', `/api/sessions/${sessionId}/changes/propose`, {
+		path: 'twice.txt', op: 'create', content: 'a first line\nthe first attempt\n',
+	});
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		await wb.window.locator('.pidux-row-change', { hasText: 'twice.txt' }).first().waitFor({ state: 'visible', timeout: 90_000 });
+		await wb.window.locator('.pidux-row-change', { hasText: 'twice.txt' }).first().locator('.pidux-view-diff').first().click();
+		await expect(wb.window.locator('.part.editor .view-lines').first()).toBeVisible({ timeout: 30_000 });
+		// Decide it once, from the pane, while the diff stays open in front of them.
+		await wb.window.locator('.pidux-row-change', { hasText: 'twice.txt' }).first().locator('.pidux-accept, .pidux-apply').first().click();
+		await expect.poll(async () => {
+			const after = await api(a, 'GET', `/api/sessions/${sessionId}/changes`);
+			const list = (after.json.changes ?? after.json) as Array<{ path?: string; status?: string }>;
+			return list.find(c => c.path === 'twice.txt')?.status;
+		}, { timeout: 60_000, message: 'the accept never reached the daemon' }).toBe('applied');
+
+		// The buttons are still there — the gutter does not know the proposal moved on —
+		// so pressing one has to say what happened rather than sit there.
+		await wb.window.locator('.part.editor .gutterItem [aria-label="Reject change"]').first().click();
+		const note = wb.window.locator('.notification-list-item-message', { hasText: 'no longer waiting' }).first();
+		await note.waitFor({ state: 'visible', timeout: 20_000 });
+		await expect(note).toContainText('decided', 'the sentence has to name the likely reason, not just refuse');
+	} finally {
+		await wb.close();
+	}
+});
+
 test('requesting changes steers the agent and applies nothing to disk', async () => {
 	const a = await startServer('steer', { fakePi: {} });
 	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'steer run' });
