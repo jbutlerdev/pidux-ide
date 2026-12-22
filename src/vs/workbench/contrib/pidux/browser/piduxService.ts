@@ -33,6 +33,7 @@ import { InstantiationType, registerSingleton } from '../../../../platform/insta
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { PiduxState, parseServers, type ServerRef } from './piduxState.js';
+import { buildMessagesRequest, messageRowsToEntries } from './missionControl/requests.js';
 import { needsRehydrateOnLink } from './missionControl/reducer.js';
 import type { HttpRequest, HubEvent, SessionRow } from './protocol.js';
 
@@ -96,6 +97,18 @@ export interface IPiduxService {
 
 	/** Pull each server's session list so the panels are not blank at startup. */
 	hydrateAll(): Promise<void>;
+
+	/**
+	 * Pull the daemon's own record of one session's turns into the fold.
+	 *
+	 * A hub frame only carries what happened while this window was open, so without
+	 * this a session that has been talking for an hour opens as an empty box and the
+	 * product looks broken. It is idempotent by construction: the rows arrive as the
+	 * same `message` entries the live frames carry, with the same ids, and the
+	 * reducer dedupes on the id — so hydrating and then hearing about it live does
+	 * not print it twice.
+	 */
+	hydrateTranscript(serverId: string, sessionId: string): Promise<void>;
 
 	/** Perform one of the pure builders' requests through the extension host. */
 	perform(serverId: string, request: HttpRequest): Promise<PiduxReply>;
@@ -468,6 +481,26 @@ export class PiduxService extends Disposable implements IPiduxService {
 			return reply;
 		} catch (err) {
 			return { status: 0, body: { error: err instanceof Error ? err.message : String(err) } };
+		}
+	}
+
+	async hydrateTranscript(serverId: string, sessionId: string): Promise<void> {
+		const state = this.getState();
+		if (!state || !serverId || !sessionId) {
+			return;
+		}
+		const reply = await this.perform(serverId, buildMessagesRequest(sessionId));
+		const status = typeof reply?.status === 'number' ? reply.status : 0;
+		if (status === 0 || status >= 400) {
+			// Said out loud rather than left as a blank pane: the empty cause can only
+			// tell "nothing said" from "the file is missing" if the read that failed is
+			// on the record somewhere.
+			const why = (reply?.body as { error?: string } | undefined)?.error ?? `HTTP status ${status}`;
+			this.problem(`${serverId}: could not read the transcript of ${sessionId} (${why})`);
+			return;
+		}
+		for (const entry of messageRowsToEntries(reply?.body)) {
+			state.ingest(serverId, { type: 'message', session_id: sessionId, data: entry } satisfies Partial<HubEvent> as never);
 		}
 	}
 

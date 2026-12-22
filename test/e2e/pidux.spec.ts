@@ -841,6 +841,45 @@ test('two daemons share one window without sharing anything else', async () => {
 	}
 });
 
+test('the transcript pane draws turns that happened before the window opened', async () => {
+	const a = await startServer('transcript', { fakePi: { replyText: 'the router is fixed and tested' } });
+	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'transcript run' });
+	const sessionId = created.json.id as string;
+	// The prompt goes in while no window exists, so anything the pane can draw later
+	// could only have come from GET …/messages — no hub frame was alive to carry it.
+	// That is the difference between the agent's record and a chat log of this window,
+	// and it is the half the Chat view cannot cover.
+	expect((await api(a, 'POST', `/api/sessions/${sessionId}/prompt`, { text: 'fix the router' })).status).toBe(200);
+	await expect.poll(async () => JSON.stringify((await api(a, 'GET', `/api/sessions/${sessionId}/messages`)).json),
+		{ timeout: 60_000, message: 'the daemon never recorded the turn' }).toContain('the router is fixed and tested');
+
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		await wb.window.locator('.pidux-row-session', { hasText: 'transcript run' })
+			.waitFor({ state: 'visible', timeout: 90_000 });
+		await wb.window.locator('.pidux-row-session', { hasText: 'transcript run' }).click();
+		await wb.window.keyboard.press('Control+Shift+p');
+		await wb.window.keyboard.type('pidux: Show agent transcript');
+		await wb.window.keyboard.press('Enter');
+
+		const lines = wb.window.locator('.pidux-row-transcript-agent, .pidux-row-transcript-user, .pidux-row-transcript-tool');
+		await expect
+			.poll(async () => (await lines.allInnerTexts()).join('|'),
+				{ timeout: 60_000, message: 'the transcript pane drew nothing for a session the daemon says has turns' })
+			.toContain('the router is fixed and tested');
+		// The prompt row is the other half of the proof: it lives in the same file, and
+		// a pane drawing only assistant text would be a chat log wearing a transcript's
+		// coat — and `kind` is the thing the whole pane is organised by.
+		await expect.poll(async () => (await lines.allInnerTexts()).join('|'))
+			.toContain('fix the router');
+		await expect(wb.window.locator('.pidux-row-transcript-agent')).toHaveCount(1, 'one turn of each kind, not one repeated row');
+	} finally {
+		await wb.close();
+	}
+});
+
 test('the status bar states the fleet, the mode and the collaborators — and its mode entry reaches the daemon', async () => {
 	const a = await startServer('status');
 	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'bar work' });
