@@ -56,6 +56,7 @@ import { buildReviewModel } from './diffWorkbench/hunks.js';
 import { diffLinesFor } from './diffWorkbench/diffWorkbenchView.js';
 import { openProposedChange, PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
 import { PiduxHunkLensProvider } from './diffWorkbench/hunkLensContribution.js';
+import { hunkDecisions, HUNK_DECIDE_COMMAND } from './diffWorkbench/hunkLenses.js';
 import { diffInserted, diffRemoved } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
@@ -1088,6 +1089,43 @@ class FocusTranscriptCommand extends Action2 {
 	}
 }
 
+class HunkDecideCommand extends Action2 {
+	constructor() {
+		super({
+			id: HUNK_DECIDE_COMMAND,
+			title: localize2('piduxHunkDecide', 'pidux: Decide a hunk'),
+			f1: false,
+		});
+	}
+	async run(accessor: ServicesAccessor, args?: { serverId?: string; sessionId?: string; changeId?: string; hunkIds?: number[] }): Promise<void> {
+		const quick = accessor.get(IQuickInputService);
+		const commands = accessor.get(ICommandService);
+		const notifications = accessor.get(INotificationService);
+		// The lens always supplies them. Reaching this in the palette with no subject
+		// deserves a sentence, not a shrug — the set-mode command learned that the
+		// hard way and became the one thing on this list nobody could find.
+		if (!args?.serverId || !args.sessionId || !args.changeId || !args.hunkIds?.length) {
+			notifications.warn(localize('piduxHunkDecideNoTarget', 'Open a proposed change (the pidux changes pane → View) and use “decide hunk” under the hunk.'));
+			return;
+		}
+		const picked = await quick.pick(hunkDecisions(), {
+			title: localize('piduxHunkDecideTitle', 'Decide this hunk'),
+			placeHolder: localize('piduxHunkDecidePlace', 'accept, reject, or ask the agent to change it'),
+		});
+		if (!picked) {
+			return;
+		}
+		// The pane's command, with the pane's arguments: one code path decides a hunk
+		// whether the click came from a button or from the editor.
+		await commands.executeCommand(picked.commandId, {
+			serverId: args.serverId,
+			sessionId: args.sessionId,
+			changeId: args.changeId,
+			hunkIds: args.hunkIds,
+		});
+	}
+}
+
 class AbortSessionCommand extends Action2 {
 	constructor() {
 		super({ id: PIDUX_ABORT_COMMAND, title: localize2('piduxAbortCommand', 'pidux: Abort the running turn') });
@@ -1245,6 +1283,7 @@ registerAction2(AddServerCommand);
 registerAction2(RefreshCommand);
 registerAction2(FocusPiduxCommand);
 registerAction2(FocusTranscriptCommand);
+registerAction2(HunkDecideCommand);
 registerAction2(AbortSessionCommand);
 registerAction2(SetModeCommand);
 registerAction2(ApplyChangeCommand);

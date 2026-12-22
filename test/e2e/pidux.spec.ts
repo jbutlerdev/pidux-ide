@@ -1109,7 +1109,7 @@ test('a rejected change never touches the file', async () => {
 	}
 });
 
-test('the review offers accept, reject and request-changes under each hunk', async () => {
+test('a hunk in the review can be decided from where it is read', async () => {
 	const a = await startServer('lens', { fakePi: {} });
 	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'lens run' });
 	const sessionId = created.json.id as string;
@@ -1124,28 +1124,30 @@ test('the review offers accept, reject and request-changes under each hunk', asy
 		await wb.window.locator('.pidux-view-diff').first().click();
 		await expect(wb.window.locator('.part.editor .view-lines').first()).toBeVisible({ timeout: 30_000 });
 
-		// The pane has had these three buttons all along and `View` opens the diff,
-		// which meant reading a change in one window and deciding it in another. The
-		// claim is not that a lens exists somewhere — it is that each of the three
-		// decisions is reachable at the hunk it decides.
+		// The pane has had the decisions all along and `View` opens the diff, which
+		// meant reading a change in one place and deciding it in another. The claim is
+		// not that a decoration exists — it is that the decision is reachable at the
+		// hunk, and that clicking it actually decides *that hunk*.
 		const lenses = wb.window.locator('.codelens-decoration');
 		await expect(lenses.first()).toBeVisible({ timeout: 30_000 });
 		const shown = (await lenses.allTextContents()).map(t => t.trim());
-		for (const want of ['Accept hunk', 'Reject hunk', 'Request changes']) {
-			expect(shown.filter(t => t.includes(want)).length,
-				`no "${want}" under the hunk; the editor showed ${JSON.stringify(shown)}`).toBeGreaterThan(0);
-		}
+		expect(shown.filter(t => t.includes('decide hunk')).length,
+			`no decision affordance under the hunk; the editor showed ${JSON.stringify(shown)}`).toBeGreaterThan(0);
 
-		// Clicking has to decide *that hunk*, and the verdict is read back from the
-		// daemon rather than from the screen — a lens that only looks tappable is the
-		// bug this test exists to catch.
-		// One lens run per line renders as sibling spans inside a single decoration,
-		// so filtering the decoration and clicking it would hit whichever label happens
-		// to sit under the cursor — the middle one, usually the wrong decision.
-		await lenses.first().locator('span', { hasText: /^Reject hunk$/ }).first().click();
+		await lenses.locator('span', { hasText: 'decide hunk' }).first().click();
+		const widget = wb.window.locator('.quick-input-widget').first();
+		await widget.waitFor({ state: 'visible', timeout: 30_000 });
+		// Each choice has to say what it does: "accept" applied to the wrong side of a
+		// proposal is a file the user did not mean to write.
+		for (const want of ['Accept hunk', 'Reject hunk', 'Request changes']) {
+			await expect(widget.getByText(want, { exact: false }).first()).toBeVisible();
+		}
+		await widget.getByText('Reject hunk', { exact: false }).first().click();
+
+		// The verdict comes from the daemon, not the screen: a lens that only looks
+		// tappable is the bug this test exists to catch.
 		const after = await api(a, 'GET', `/api/sessions/${sessionId}/changes`);
 		const list = (after.json.changes ?? after.json) as Array<{ path?: string; status?: string }>;
-		expect(Array.isArray(list), `the daemon did not answer with a change list: ${JSON.stringify(after.json).slice(0, 200)}`).toBe(true);
 		const mine = list.find(c => c.path === 'lensy.txt');
 		expect(mine?.status, `rejecting from the diff left the change as ${mine?.status}`).toBe('rejected');
 	} finally {
