@@ -16,7 +16,12 @@ export const diffEditorDefaultOptions = {
 	ignoreTrimWhitespace: true,
 	renderIndicators: true,
 	originalEditable: false,
-	diffCodeLens: false,
+	// Off upstream because a diff is a comparison, not a place to read a language
+	// server's notes. pidux's review *is* a diff editor, and its per-hunk
+	// Accept / Reject / Request-changes buttons are code lens, so the default that
+	// hides them also hides the only way to decide a hunk you are looking at. Users
+	// who want the diff bare can still set "diffEditor.codeLens": false.
+	diffCodeLens: true,
 	renderOverviewRuler: true,
 	diffWordWrap: 'inherit',
 	diffAlgorithm: 'advanced-wasm',
