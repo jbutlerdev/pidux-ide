@@ -759,6 +759,88 @@ test('the approval queue gathers every session’s changes, and its row opens th
 	}
 });
 
+test('two daemons share one window without sharing anything else', async () => {
+	// The architecture question, made testable. The proposal for a per-workspace
+	// Electron shell rests on two `pidux://` hosts in one window colliding —
+	// language servers, settings and URIs fighting over one extension host. But
+	// `pidux://` is not vscode's `remoteAuthority`: it is our own scheme, served
+	// by our own provider with an explicit serverId on every request, and the LSP
+	// multiplexer lives in the daemon keyed by (server, cwd). So the claim is
+	// falsifiable rather than arguable: if this fails, the pivot has data; if it
+	// passes, the isolation it was asked to buy already exists at the layer where
+	// the collisions were predicted.
+	//
+	// Both roots are directories named `repo` and both own a `shared.txt`, which is
+	// exactly the shape a first-match-wins provider collapses into one file while
+	// looking completely healthy — every single-server test in this file passes.
+	const a = await startServer('hostA', { files: { 'shared.txt': 'A says hello\n', 'only-a.txt': 'written on A\n' } });
+	const b = await startServer('hostB', { files: { 'shared.txt': 'B says hello\n', 'only-b.txt': 'written on B\n' } });
+	expect((await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'session on A' })).status).toBe(200);
+	expect((await api(b, 'POST', '/api/sessions', { cwd: b.root, name: 'session on B' })).status).toBe(200);
+
+	const wb = await openWorkbench([a, b]);
+	try {
+		await waitForWorkbench(wb.window);
+		// One rail, both fleets. A pane that only ever asked its first server would
+		// have passed 26 tests up to now.
+		await openPiduxPanel(wb.window);
+		await expect(wb.window.locator('.pidux-row-server')).toHaveCount(2, 'both daemons are in the fleet');
+		for (const name of ['session on A', 'session on B']) {
+			await expect(wb.window.locator('.pidux-row-session', { hasText: name }))
+				.toBeVisible({ timeout: 90_000 }, `the other daemon's sessions are not invisible`);
+		}
+
+		// The same basename has to exist twice, as two URIs rather than one file
+		// that won.
+		const quickOpen = async (term: string) => {
+			await wb.window.keyboard.press('Control+P');
+			await wb.window.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 20_000 });
+			await wb.window.keyboard.type(term);
+			const rows = wb.window.locator('.quick-input-widget .monaco-list-row');
+			await expect.poll(async () => flat((await rows.allInnerTexts()).join('|')),
+				{ timeout: 60_000, message: `Quick Open never listed ${term}` }).toContain(flat(term));
+			return rows;
+		};
+		const rows = await quickOpen('shared');
+		await expect.poll(async () => (await rows.allInnerTexts()).filter(t => flat(t).includes(flat('shared.txt'))).length,
+			{ timeout: 60_000, message: 'Quick Open did not offer shared.txt once per daemon' }).toBe(2);
+		await wb.window.keyboard.press('Escape');
+
+		// And the bytes belong to the server they came from. Opened one at a time
+		// because a preview editor replaces itself; the check is that each root's own
+		// file says what that root wrote, which no cross-server mix-up produces.
+		for (const [term, text] of [['only-a.txt', 'written on A'], ['only-b.txt', 'written on B']] as const) {
+			const found = await quickOpen(term);
+			expect(flat((await found.allInnerTexts()).join('|'))).toContain(flat(term));
+			await wb.window.keyboard.press('Enter');
+			await expect(editorText(wb.window)).toContainText(text, { timeout: 60_000 });
+		}
+
+		// Find in Files has to aggregate rather than pick: the same words live in
+		// both daemons' copies, so a search that reached one server returns one hit
+		// and would otherwise pass as "the search works".
+		await wb.window.keyboard.press('Control+Shift+F');
+		try {
+			await wb.window.locator('.search-view').first().waitFor({ state: 'visible', timeout: 20_000 });
+		}
+		catch {
+			await wb.window.keyboard.press('Control+Shift+F');
+			await wb.window.locator('.search-view').first().waitFor({ state: 'visible', timeout: 60_000 });
+		}
+		await wb.window.getByRole('textbox', { name: /Type Search Term/ }).click({ timeout: 30_000 });
+		await wb.window.keyboard.type('says hello');
+		await wb.window.keyboard.press('Enter');
+		const hits = wb.window.locator('.search-view .monaco-list-row');
+		await expect
+			.poll(async () => flat((await hits.allInnerTexts()).join('|')),
+				{ timeout: 60_000, message: 'Find in Files never aggregated both daemons' })
+			.toContain(flat('A says hello'));
+		await expect(flat((await hits.allInnerTexts()).join('|'))).toContain(flat('B says hello'));
+	} finally {
+		await wb.close();
+	}
+});
+
 test('a scheduled job and a goal reach the pane as cards, and the card’s buttons reach the daemon', async () => {
 	const a = await startServer('cron');
 	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'nightly' });
