@@ -766,8 +766,11 @@ test('the workspace tab strip says which folder the panel is about', async () =>
 	// guessing which machine a session runs on.
 	const a = await startServer('wsA', { files: { 'a.txt': 'from A\n' } });
 	const b = await startServer('wsB', { files: { 'b.txt': 'from B\n' } });
-	expect((await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'ws A session' })).status).toBe(200);
-	expect((await api(b, 'POST', '/api/sessions', { cwd: b.root, name: 'ws B session' })).status).toBe(200);
+	// 201, not 200: the daemon created a record. Asserting "it worked" rather than a
+	// particular 2xx keeps this about the sessions existing.
+	for (const [srv, name] of [[a, 'ws A session'], [b, 'ws B session']] as const) {
+		expect((await api(srv, 'POST', '/api/sessions', { cwd: srv.root, name })).status).toBeLessThan(300);
+	}
 
 	const wb = await openWorkbench([a, b]);
 	try {
