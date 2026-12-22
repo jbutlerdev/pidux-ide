@@ -1241,7 +1241,7 @@ for (const item of HUNK_TOOLBAR_ITEMS) {
 		command: {
 			id: item.commandId,
 			title: localize(`piduxHunk.${item.kind}`, item.title),
-			icon: HUNK_TOOLBAR_ICONS[item.icon] ?? Codicon.circle,
+			icon: HUNK_TOOLBAR_ICONS[item.icon as keyof typeof HUNK_TOOLBAR_ICONS] ?? Codicon.circle,
 		},
 		group: HUNK_MENU_GROUP,
 		order: item.order,
