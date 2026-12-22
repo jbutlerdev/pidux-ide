@@ -1,0 +1,135 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/**
+ * The changes pane's decisions, reachable on the hunk itself.
+ *
+ * The pane has had Accept / Reject / Request changes all along and `View` opens the
+ * diff, so you read a change in the editor and decided it by scrolling back to the
+ * pane. The diff editor already renders a button strip in the gutter of every hunk
+ * (`MenuId.DiffEditorHunkToolbar`, where upstream puts "Revert Block"), so the
+ * decisions go there — same commands, same `{serverId, sessionId, changeId,
+ * hunkIds}` bag. A decision made in the editor and a decision made in the pane are
+ * one code path, which is the only reason they can still mean the same thing next
+ * month.
+ *
+ * What the gutter hands a command is a *diff* fact (`{mapping, originalUri,
+ * modifiedUri}`), not a pidux one, so the interesting work is translation: which
+ * change is this document, and which hunk is this mapping. Both rules live here,
+ * vscode-free, because both are the sort of thing that is silently wrong — a
+ * decision applied to the neighbouring hunk looks exactly like it worked.
+ */
+
+import { pendingChanges } from '../missionControl/reducer.js';
+import { buildReviewModel, type HunkReviewModel } from './hunks.js';
+import type { OpenReview } from './openReview.js';
+import type { ProposedChange } from '../protocol.js';
+
+export type HunkActionKind = 'accept' | 'reject' | 'iterate';
+
+/** What the pane's commands take, and what the gutter's buttons must produce. */
+export interface HunkActionArgs {
+	readonly serverId: string;
+	readonly sessionId: string;
+	readonly changeId: string;
+	readonly hunkIds: readonly number[];
+}
+
+/**
+ * The three buttons. `commandId` is the changes pane's own command
+ * (`PIDUX_APPLY_COMMAND` / `PIDUX_REJECT_COMMAND` / `PIDUX_STEER_COMMAND`), spelled
+ * here so the two front doors cannot drift apart on what a decision sends.
+ */
+export const HUNK_TOOLBAR_ITEMS: ReadonlyArray<{
+	readonly kind: HunkActionKind;
+	readonly commandId: string;
+	readonly title: string;
+	readonly icon: string;
+	readonly order: number;
+}> = [
+		{ kind: 'accept', commandId: 'pidux.change.apply', title: 'Accept hunk', icon: 'check', order: 1 },
+		{ kind: 'reject', commandId: 'pidux.change.reject', title: 'Reject hunk', icon: 'close', order: 2 },
+		{ kind: 'iterate', commandId: 'pidux.change.steer', title: 'Request changes', icon: 'comment-discussion', order: 3 },
+	];
+
+/** The part of the diff editor's toolbar context this file can reason about. */
+export interface HunkToolbarContextLike {
+	readonly modifiedUri?: { readonly path: string } | undefined;
+	readonly mapping?: {
+		readonly modified: { readonly startLineNumber: number; readonly endLineNumber: number };
+	} | undefined;
+}
+
+export function isHunkToolbarContext(value: unknown): value is HunkToolbarContextLike {
+	const v = value as HunkToolbarContextLike | undefined;
+	return !!v?.modifiedUri?.path && !!v.mapping?.modified;
+}
+
+/**
+ * The arguments for the button on this hunk, or nothing when this hunk is not one
+ * of ours to decide.
+ *
+ * Two lookups, and both can fail honestly. The proposed side of a review is a
+ * document the extension invents, so its URI names the change only through the
+ * registry `openReview.ts` keeps; and the mapping is a line range, matched to the
+ * hunk whose new side it covers. Anything unclear returns `undefined` rather than
+ * guessing: a decision applied to the neighbouring hunk would be indistinguishable
+ * from one that worked.
+ *
+ * A hunk that deletes without adding covers no line on the new side, so the
+ * mapping is empty there. It is matched by position rather than overlap — and a
+ * deletion is still a decision someone has to make.
+ */
+export function hunkActionArgs(
+	ctx: HunkToolbarContextLike | undefined | null,
+	resolve: (uriPath: string) => { readonly review: OpenReview; readonly model: HunkReviewModel } | undefined,
+): HunkActionArgs | undefined {
+	if (!isHunkToolbarContext(ctx)) {
+		return undefined;
+	}
+	const resolved = resolve(ctx.modifiedUri.path);
+	if (!resolved || resolved.model.resolved) {
+		return undefined;
+	}
+	const start = ctx.mapping.modified.startLineNumber;
+	// LineRange's end is exclusive; the hunk model's newLines is a count.
+	const end = Math.max(start, ctx.mapping.modified.endLineNumber - 1);
+	const hunk = resolved.model.hunks.find(h => h.newLines > 0
+		? h.newStart <= end && start <= h.newStart + h.newLines - 1
+		: h.newStart === start || h.newStart === end);
+	if (!hunk) {
+		return undefined;
+	}
+	return {
+		serverId: resolved.review.serverId,
+		sessionId: resolved.review.sessionId,
+		changeId: resolved.review.changeId,
+		hunkIds: [hunk.id],
+	};
+}
+
+/**
+ * The change a review document is showing, while it is still pending.
+ *
+ * Read through the reducer's own `pendingChanges` rather than by indexing the
+ * session by hand: the session key is the reducer's business, and a lookup that
+ * guessed at it would stop answering silently — silently, that is, with the buttons
+ * simply not there and nothing to read.
+ */
+export function reviewChange(
+	store: { getState(): unknown } | undefined,
+	serverId: string,
+	sessionId: string,
+	changeId: string,
+): ProposedChange | undefined {
+	const state = store?.getState();
+	if (!state) {
+		return undefined;
+	}
+	const change = pendingChanges(state as never, serverId, sessionId).find(c => c.id === changeId);
+	return change && change.status === 'pending' ? change : undefined;
+}
+
+export { buildReviewModel };

@@ -1,0 +1,123 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+	hunkActionArgs,
+	isHunkToolbarContext,
+	reviewChange,
+	HUNK_TOOLBAR_ITEMS,
+	type HunkToolbarContextLike,
+} from '../../../src/vs/workbench/contrib/pidux/browser/diffWorkbench/hunkActions.js';
+import { buildReviewModel } from '../../../src/vs/workbench/contrib/pidux/browser/diffWorkbench/hunks.js';
+import { sessionKey } from '../../../src/vs/workbench/contrib/pidux/browser/missionControl/reducer.js';
+import type { OpenReview } from '../../../src/vs/workbench/contrib/pidux/browser/diffWorkbench/openReview.js';
+import type { Hunk, ProposedChange } from '../../../src/vs/workbench/contrib/pidux/browser/protocol.js';
+
+const hunk = (over: Partial<Hunk> & { id: number }): Hunk => ({
+	old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, lines: ['-a', '+A'], ...over,
+});
+
+const change = (hunks: readonly Hunk[], over: Partial<ProposedChange> = {}): ProposedChange => ({
+	id: 'c1', session_id: 's1', path: 'cmd/router.go', op: 'modify', status: 'pending',
+	content: 'a\n', base_sha256: 'ff'.repeat(32), hunks: [...hunks],
+	created_at: '2026-12-22T10:00:00Z', ...over,
+} as ProposedChange);
+
+const review: OpenReview = { serverId: 'gpu', sessionId: 's1', cwd: '/repo', changeId: 'c1' };
+
+const ctx = (path: string, start: number, end: number): HunkToolbarContextLike => ({
+	modifiedUri: { path },
+	mapping: { modified: { startLineNumber: start, endLineNumber: end } },
+});
+
+const resolver = (model: ReturnType<typeof buildReviewModel> | undefined) =>
+	(uriPath: string) => (uriPath === '/pidux/c1' && model ? { review, model } : undefined);
+
+describe('hunkActionArgs — turning a diff fact into a pidux decision', () => {
+	it('names the change from the document and the hunk from the mapping', () => {
+		const model = buildReviewModel(change([hunk({ id: 3, new_start: 4, new_lines: 2 })]));
+		const args = hunkActionArgs(ctx('/pidux/c1', 4, 6), resolver(model));
+		assert.deepEqual(args, { serverId: 'gpu', sessionId: 's1', changeId: 'c1', hunkIds: [3] });
+	});
+
+	it('reads the mapping’s end as exclusive', () => {
+		// The hunk at line 5 starts where this mapping *ends*. Read inclusively, the
+		// button on the first hunk would decide the second one, which looks exactly
+		// like it worked — the file changes and nobody questions it.
+		const model = buildReviewModel(change([
+			hunk({ id: 0, new_start: 4, new_lines: 1 }),
+			hunk({ id: 1, new_start: 5, new_lines: 1 }),
+		]));
+		const args = hunkActionArgs(ctx('/pidux/c1', 4, 5), resolver(model));
+		assert.deepEqual(args?.hunkIds, [0], 'the button belongs to the hunk it is drawn next to');
+	});
+
+	it('refuses when the document is not one of ours', () => {
+		const model = buildReviewModel(change([hunk({ id: 0, new_start: 4 })]));
+		assert.equal(hunkActionArgs(ctx('/pidux/other', 4, 5), resolver(model)), undefined,
+			'a button on a stranger’s diff must not decide anything');
+		assert.equal(hunkActionArgs(ctx('/pidux/c1', 4, 5), resolver(undefined)), undefined);
+	});
+
+	it('refuses once the change is resolved', () => {
+		const model = buildReviewModel(change([hunk({ id: 0, new_start: 4 })], { status: 'applied' }));
+		assert.equal(model.resolved, true, 'the fixture really is resolved');
+		assert.equal(hunkActionArgs(ctx('/pidux/c1', 4, 5), resolver(model)), undefined,
+			'a resolved proposal is history; its buttons must not stay tappable');
+	});
+
+	it('still decides a hunk that only deletes', () => {
+		// No added lines means the mapping is empty on the new side, so overlap finds
+		// nothing — and a deleted region is the decision most likely to need refusing.
+		const model = buildReviewModel(change([
+			hunk({ id: 7, old_start: 9, old_lines: 2, new_start: 9, new_lines: 0, lines: ['-b', '-c'] }),
+		]));
+		const args = hunkActionArgs(ctx('/pidux/c1', 9, 9), resolver(model));
+		assert.deepEqual(args?.hunkIds, [7]);
+	});
+
+	it('refuses when no hunk covers the mapping', () => {
+		const model = buildReviewModel(change([hunk({ id: 0, new_start: 40, new_lines: 1 })]));
+		assert.equal(hunkActionArgs(ctx('/pidux/c1', 4, 6), resolver(model)), undefined,
+			'guessing a hunk would apply the decision to the wrong patch');
+	});
+
+	it('recognises only the diff editor’s own context', () => {
+		assert.equal(isHunkToolbarContext(undefined), false);
+		assert.equal(isHunkToolbarContext({ modifiedUri: { path: '/pidux/c1' } }), false, 'a mapping is required');
+		assert.equal(isHunkToolbarContext({ mapping: { modified: { startLineNumber: 1, endLineNumber: 2 } } }), false);
+		assert.equal(isHunkToolbarContext(ctx('/pidux/c1', 1, 2)), true);
+	});
+});
+
+describe('the gutter’s three buttons', () => {
+	it('are the pane’s three decisions, wired to the pane’s commands', () => {
+		// Two front doors to the same action. If they ever name different commands,
+		// the same gesture means different things depending on where you looked.
+		assert.deepEqual(HUNK_TOOLBAR_ITEMS.map(i => i.title), ['Accept hunk', 'Reject hunk', 'Request changes']);
+		assert.deepEqual(HUNK_TOOLBAR_ITEMS.map(i => i.commandId), ['pidux.change.apply', 'pidux.change.reject', 'pidux.change.steer']);
+		assert.deepEqual(HUNK_TOOLBAR_ITEMS.map(i => i.order), [1, 2, 3], 'a stable order, so muscle memory transfers');
+		for (const item of HUNK_TOOLBAR_ITEMS) {
+			assert.ok(item.icon.length > 0, `"${item.title}" needs an icon — the gutter is 34px wide`);
+		}
+	});
+});
+
+describe('reviewChange — the change behind a review document', () => {
+	const store = (c: unknown) => ({ getState: () => ({ sessions: { [sessionKey('gpu', 's1')]: { changeOrder: ['c1'], changes: { c1: c } } } }) });
+
+	it('finds a pending change through the reducer', () => {
+		const pending = change([hunk({ id: 0 })]);
+		assert.equal(reviewChange(store(pending), 'gpu', 's1', 'c1'), pending);
+	});
+
+	it('refuses a resolved change and a stranger session', () => {
+		assert.equal(reviewChange(store(change([hunk({ id: 0 })], { status: 'applied' })), 'gpu', 's1', 'c1'), undefined);
+		assert.equal(reviewChange(store(change([hunk({ id: 0 })])), 'gpu', 'other', 'c1'), undefined);
+		assert.equal(reviewChange(undefined, 'gpu', 's1', 'c1'), undefined);
+	});
+});
