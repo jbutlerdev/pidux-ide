@@ -11,7 +11,7 @@ import { resolve } from 'node:path';
 
 const outDir = process.argv[2];
 if (!outDir) {
-	console.error('usage: pidux-build-info.mjs <out-dir> [platform]');
+	console.error('usage: pidux-build-info.mjs <out-dir> [platform] [product-json-to-stamp]');
 	process.exit(1);
 }
 // The version the running app reports is package.json's, not product.json's:
@@ -38,3 +38,19 @@ const info = {
 const file = resolve(outDir, 'build-info.json');
 writeFileSync(file, JSON.stringify(info) + '\n');
 console.log(`wrote ${file}: ${JSON.stringify(info)}`);
+
+// The second half of the same fact, written where the *running app* can read it.
+//
+// Upstream's product.json carries neither `commit` nor `version`, so a packaged app
+// reports an identity of `{}`: the notice compares nothing against nothing and stays
+// silent in the one build a beta tester actually runs — measured on the laptop, while
+// every test that ran from sources was green (a dev build gets its version from
+// package.json). Stamping from these values is what makes "the app" and "the release
+// next to it" tell the same story, which the publish step then asserts.
+const productPath = process.argv[4];
+if (productPath) {
+	const target = resolve(productPath);
+	const product = JSON.parse(readFileSync(target, 'utf8'));
+	writeFileSync(target, JSON.stringify({ ...product, commit: info.commit, version: info.version }, null, 4) + '\n');
+	console.log(`stamped ${target}: commit=${info.commit} version=${info.version}`);
+}
