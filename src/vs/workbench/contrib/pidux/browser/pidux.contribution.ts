@@ -1543,7 +1543,7 @@ class PiduxStatusCluster extends Disposable implements IWorkbenchContribution {
 			};
 		});
 		const aim = pidux.getSelectedSession();
-		const session = aim && mission ? getSession(mission, aim.serverId, aim.sessionId) : undefined;
+				const session = aim && mission ? getSession(mission, aim.serverId, aim.sessionId) : undefined;
 		const aimed: ClusterAimed | undefined = session ? {
 			sessionName: session.name || session.id,
 			executionMode: session.executionMode === 'involved' ? 'involved' : 'auto',
@@ -1551,6 +1551,7 @@ class PiduxStatusCluster extends Disposable implements IWorkbenchContribution {
 			// hydrate rather than from a presence frame; Object.values(undefined) would
 			// take the whole window down with it, since a contribution that throws
 			// during its phase aborts the phase.
+			peers: Object.values(session.presence?.actors ?? {}).map(a => ({
 				name: a.actor.name,
 				file: a.file,
 				following: a.following,
