@@ -1558,17 +1558,18 @@ class PiduxStatusCluster extends Disposable implements IWorkbenchContribution {
 			connectionItem(servers), { command: PIDUX_FOCUS_COMMAND });
 		// The same command the rail's button uses, with the mode it should become —
 		// a bar that toggled by itself would be a second code path for one decision.
-		// `command` carries its arguments as a Command object: this fork's
-		// IStatusbarEntry has no commandArgs field.
+		// `command` carries them as a Command object — this fork's IStatusbarEntry
+		// has no commandArgs field — and `arguments` is the array the command's run()
+		// is spread with, so the args bag is its first element.
 		this.mode = syncEntry(statusbar, this.mode, 'pidux.status.mode', 1,
 			modeItem(aimed), aim && session ? {
 				command: {
 					id: PIDUX_SET_MODE_COMMAND,
-					arguments: {
+					arguments: [{
 						serverId: aim.serverId,
 						sessionId: session.id,
 						executionMode: session.executionMode === 'involved' ? 'auto' : 'involved',
-					},
+					}],
 				},
 			} : {});
 		this.peers = syncEntry(statusbar, this.peers, 'pidux.status.peers', 2, peersItem(aimed), {});
