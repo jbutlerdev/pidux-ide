@@ -759,6 +759,50 @@ test('the approval queue gathers every session’s changes, and its row opens th
 	}
 });
 
+test('a scheduled job and a goal reach the pane as cards, and the card’s buttons reach the daemon', async () => {
+	const a = await startServer('cron');
+	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'nightly' });
+	const sessionId = created.json.id as string;
+	// These two cards are the daemon's own (`pidux:cron`, `pidux:goal`), rebuilt
+	// from the database every time the component route is read — so seeding them
+	// through REST is exactly what a real /cron or /goal turn leaves behind, and a
+	// daemon restart cannot lose them.
+	expect((await api(a, 'POST', `/api/sessions/${sessionId}/cron`, {
+		name: 'standup digest', prompt: 'summarise yesterday', spec: '*/30 * * * *',
+	})).status).toBe(200);
+	expect((await api(a, 'POST', `/api/sessions/${sessionId}/goals`, { text: 'ship the fleet rail' })).status).toBe(200);
+
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+		// The phone has drawn both cards for months; the desktop silently ignored
+		// them, which is how "surface-empty" got written down instead of "broken".
+		const cronCard = wb.window.locator('.pidux-row-component', { hasText: 'Scheduled jobs' });
+		await cronCard.waitFor({ state: 'visible', timeout: 90_000 });
+		await expect(cronCard).toContainText('standup digest');
+		await expect(cronCard).toContainText('*/30 * * * *', 'the schedule belongs on the card, not only in the database');
+		const goalCard = wb.window.locator('.pidux-row-component', { hasText: 'Goals' });
+		await expect(goalCard).toBeVisible();
+		await expect(goalCard).toContainText('ship the fleet rail');
+
+		// The buttons are the difference between a picture and a control, and the
+		// verdict is read from the daemon rather than the DOM: a card can keep
+		// rendering a row long after a press that never arrived.
+		await cronCard.locator('.pidux-line-clickable', { hasText: 'rm' }).click();
+		await expect.poll(async () => {
+			const r = await api(a, 'GET', `/api/sessions/${sessionId}/cron`);
+			const jobs = (r.json?.jobs ?? []) as unknown[];
+			return jobs.length;
+		}, { timeout: 60_000, message: 'pressing rm on the card never removed the job' }).toBe(0);
+		// And the card goes with it — the last job removed means nothing is scheduled,
+		// which must not keep advertising a schedule that no longer exists.
+		await expect(cronCard).toHaveCount(0, 'a card for a schedule that is gone is a lie on the pane');
+	} finally {
+		await wb.close();
+	}
+});
+
 test('a newer published build is noticed, and the notice says which one', async () => {
 	// A stub GitHub. Pointing the daemon's check at it rather than the internet is
 	// what makes this testable at all: the test gets to name the build it claims is
