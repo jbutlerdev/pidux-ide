@@ -841,6 +841,54 @@ test('two daemons share one window without sharing anything else', async () => {
 	}
 });
 
+test('the status bar states the fleet, the mode and the collaborators — and its mode entry reaches the daemon', async () => {
+	const a = await startServer('status');
+	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'bar work' });
+	const sessionId = created.json.id as string;
+
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		const bar = wb.window.locator('.part.statusbar');
+		const connection = bar.locator('[id="pidux.status.connection"]');
+		await connection.waitFor({ state: 'visible', timeout: 90_000 });
+		// A count, not a dot: one dead daemon in a fleet of two must not read as
+		// healthy, and the number is what a glance can actually check.
+		await expect(connection).toContainText('pidux 1/1');
+
+		// With nothing aimed there is no session to have a mode, and an `auto` on the
+		// bar would be a fact about nothing. This is the assertion that the entry is
+		// absent BY DESIGN rather than merely not yet drawn: the same selector is
+		// required to appear a few lines later.
+		await expect(bar.locator('[id="pidux.status.mode"]')).toHaveCount(0);
+
+		await openPiduxPanel(wb.window);
+		const row = wb.window.locator('.pidux-row-session', { hasText: 'bar work' });
+		await row.waitFor({ state: 'visible', timeout: 90_000 });
+		await row.click();
+
+		const mode = bar.locator('[id="pidux.status.mode"]');
+		await expect(mode).toContainText('auto', 'the aim travelled to the bar, not only to the Chat view');
+
+		// The click is a control, not a caption: the verdict is the daemon's own row,
+		// read over HTTP, because a bar that repaints itself after a request that
+		// never landed would otherwise pass.
+		await mode.click();
+		// Switching *to* involved asks where the agent's writes should land — virtual
+		// or a worktree. The bar asks the same question the rail's button asks rather
+		// than inventing a quieter default, so the test answers it the way a user
+		// would the first time: take the first one.
+		await wb.window.locator('.quick-input-widget .monaco-list-row').first().click({ timeout: 30_000 });
+		await expect.poll(async () => {
+			const r = await api(a, 'GET', `/api/sessions/${sessionId}`);
+			return (r.json?.session ?? r.json)?.execution_mode;
+		}, { timeout: 60_000, message: 'the mode entry never reached the daemon' }).toBe('involved');
+		await expect(mode).toContainText('involved', 'and the bar tells the truth about what it just did');
+	} finally {
+		await wb.close();
+	}
+});
+
 test('a scheduled job and a goal reach the pane as cards, and the card’s buttons reach the daemon', async () => {
 	const a = await startServer('cron');
 	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'nightly' });
