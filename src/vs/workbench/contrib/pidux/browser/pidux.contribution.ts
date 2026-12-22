@@ -1214,7 +1214,11 @@ const HUNK_MENU_GROUP = '1_pidux';
 // commands translate to nothing and decline, because only `openReview.ts`'s registry
 // knows which documents are reviews. This fork has no regex context-key operator, so
 // matching the `pidux-proposal:` scheme in a `when` clause is not available.
-const HUNK_MENU_WHEN = ContextKeyExpr.equals('diffEditorModifiedWritable', false);
+// `notEquals(…, true)` rather than `equals(…, false)`: an unset key matches neither
+// `true` nor `false`, and the diff editor does not always publish this one — with the
+// `equals` form the gutter item rendered empty, which looks like the feature is
+// missing rather than gated.
+const HUNK_MENU_WHEN = ContextKeyExpr.notEquals('diffEditorModifiedWritable', true);
 class ApplyChangeCommand extends Action2 {
 	constructor() {
 		super({
