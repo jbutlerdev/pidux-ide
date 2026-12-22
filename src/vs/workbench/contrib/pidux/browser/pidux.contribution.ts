@@ -53,7 +53,7 @@ import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { buildReviewModel } from './diffWorkbench/hunks.js';
 import { diffLinesFor } from './diffWorkbench/diffWorkbenchView.js';
 import { openProposedChange, openReviewForPath, PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
-import { hunkActionArgs, reviewChange, type HunkActionArgs, type HunkToolbarContextLike } from './diffWorkbench/hunkActions.js';
+import { hunkActionArgs, reviewChange, HUNK_TOOLBAR_ITEMS, type HunkActionArgs, type HunkToolbarContextLike } from './diffWorkbench/hunkActions.js';
 import { diffInserted, diffRemoved } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
@@ -1228,7 +1228,7 @@ class ApplyChangeCommand extends Action2 {
 			id: PIDUX_APPLY_COMMAND,
 			title: localize2('piduxApplyChange', 'pidux: Accept a proposed change'),
 			icon: Codicon.check,
-			menu: [{ id: MenuId.DiffEditorHunkToolbar, group: HUNK_MENU_GROUP, order: 1, when: HUNK_MENU_WHEN }],
+			menu: [{ id: MenuId.DiffEditorHunkToolbar, group: HUNK_MENU_GROUP, order: 1, when: HUNK_MENU_WHEN, title: HUNK_TOOLBAR_ITEMS[0].title }],
 		});
 	}
 	async run(accessor: ServicesAccessor, args?: HunkSubject): Promise<void> {
@@ -1249,7 +1249,7 @@ class RejectChangeCommand extends Action2 {
 			id: PIDUX_REJECT_COMMAND,
 			title: localize2('piduxRejectChange', 'pidux: Reject a proposed change'),
 			icon: Codicon.close,
-			menu: [{ id: MenuId.DiffEditorHunkToolbar, group: HUNK_MENU_GROUP, order: 2, when: HUNK_MENU_WHEN }],
+			menu: [{ id: MenuId.DiffEditorHunkToolbar, group: HUNK_MENU_GROUP, order: 2, when: HUNK_MENU_WHEN, title: HUNK_TOOLBAR_ITEMS[1].title }],
 		});
 	}
 	async run(accessor: ServicesAccessor, args?: HunkSubject): Promise<void> {
@@ -1270,7 +1270,7 @@ class SteerChangeCommand extends Action2 {
 			id: PIDUX_STEER_COMMAND,
 			title: localize2('piduxSteerChange', 'pidux: Ask the agent to redo a proposed change'),
 			icon: Codicon.commentDiscussion,
-			menu: [{ id: MenuId.DiffEditorHunkToolbar, group: HUNK_MENU_GROUP, order: 3, when: HUNK_MENU_WHEN }],
+			menu: [{ id: MenuId.DiffEditorHunkToolbar, group: HUNK_MENU_GROUP, order: 3, when: HUNK_MENU_WHEN, title: HUNK_TOOLBAR_ITEMS[2].title }],
 		});
 	}
 
