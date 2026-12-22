@@ -53,7 +53,7 @@ import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { buildReviewModel } from './diffWorkbench/hunks.js';
 import { diffLinesFor } from './diffWorkbench/diffWorkbenchView.js';
 import { openProposedChange, openReviewForPath, PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
-import { hunkArgsFrom, reviewChange, HUNK_TOOLBAR_ITEMS, type HunkActionArgs } from './diffWorkbench/hunkActions.js';
+import { hunkArgsFrom, reviewChange, HUNK_TOOLBAR_ITEMS, isHunkDecline, type HunkActionArgs, type HunkDecline, type HunkDeclineReason } from './diffWorkbench/hunkActions.js';
 import { diffInserted, diffRemoved, editorErrorForeground, editorWarningForeground } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
@@ -1257,15 +1257,44 @@ class SetModeCommand extends Action2 {
  */
 type HunkSubject = HunkActionArgs & { comment?: string };
 
-function hunkToolbarSubject(pidux: IPiduxService, rest: readonly unknown[]): HunkSubject | undefined {
+// The five ways a decision cannot be made here, each in the user's terms. The
+// messages are here rather than in the pure module because vscode's localisation lint
+// needs a literal message, and the pane's own buttons never decline at all — they
+// carry the change id with them.
+const HUNK_DECLINE_TEXT: Record<HunkDeclineReason, string> = {
+	'no-diff-context': localize('piduxHunkNoDiff', "pidux: read the change in the diff editor and use the buttons beside the hunk, or decide it from the pidux changes pane."),
+	'not-a-proposal': localize('piduxHunkNotProposal', "pidux: this diff is not one of the agent's proposals, so there is nothing here to decide."),
+	'already-decided': localize('piduxHunkAlreadyDecided', "pidux: that proposal has already been decided."),
+	'no-pending-change': localize('piduxHunkNoPending', "pidux: the proposal this diff came from is no longer waiting — it was decided, replaced, or its session is gone."),
+	'no-matching-hunk': localize('piduxHunkNoHunk', "pidux: this part of the diff does not line up with a hunk of the proposal; decide it from the changes pane instead."),
+};
+
+/**
+ * True when `args` can be acted on — and if it cannot, says why out loud.
+ *
+ * The click already happened; a `return` that names nothing leaves the user pressing
+ * a button twice, and the packaged build did exactly that on the way to the laptop.
+ */
+function usableHunkSubject(accessor: ServicesAccessor, args: HunkSubject | HunkDecline | undefined): args is HunkSubject {
+	if (args && !isHunkDecline(args) && args.serverId && args.sessionId && args.changeId) {
+		return true;
+	}
+	accessor.get(INotificationService).info(HUNK_DECLINE_TEXT[isHunkDecline(args) ? args.decline : 'no-diff-context']);
+	return false;
+}
+
+function hunkToolbarSubject(pidux: IPiduxService, rest: readonly unknown[]): HunkSubject | HunkDecline | undefined {
 	return hunkArgsFrom(rest, uriPath => {
 		const review = openReviewForPath(uriPath);
 		if (!review) {
 			return undefined;
 		}
 		const change = reviewChange(pidux.getState(), review.serverId, review.sessionId, review.changeId);
-		return change ? { review, model: buildReviewModel(change) } : undefined;
-	}) as HunkSubject | undefined;
+		// The document is a review but the reducer has no pending copy of it — decided
+		// elsewhere, replaced, or the session is gone. That is a different sentence from
+		// "this is not a proposal", and the user needs the difference.
+		return change ? { review, model: buildReviewModel(change) } : { decline: 'no-pending-change' };
+	}) as HunkSubject | HunkDecline | undefined;
 }
 
 // 'primary', not a numbered group: the hunk toolbar renders only the primary group
@@ -1328,7 +1357,7 @@ class ApplyChangeCommand extends Action2 {
 		const pidux = accessor.get(IPiduxService);
 		const report = failureReporter(accessor);
 		const args = hunkToolbarSubject(pidux, rest);
-		if (!args?.serverId || !args.sessionId || !args.changeId) {
+		if (!usableHunkSubject(accessor, args)) {
 			return;
 		}
 		const res = await pidux.perform(args.serverId, buildApplyRequest(args.sessionId, args.changeId, args.hunkIds));
@@ -1348,7 +1377,7 @@ class RejectChangeCommand extends Action2 {
 		const pidux = accessor.get(IPiduxService);
 		const report = failureReporter(accessor);
 		const args = hunkToolbarSubject(pidux, rest);
-		if (!args?.serverId || !args.sessionId || !args.changeId) {
+		if (!usableHunkSubject(accessor, args)) {
 			return;
 		}
 		const res = await pidux.perform(args.serverId, buildRejectRequest(args.sessionId, args.changeId));
@@ -1372,7 +1401,7 @@ class SteerChangeCommand extends Action2 {
 		const quick = accessor.get(IQuickInputService);
 		const report = failureReporter(accessor);
 		const args = hunkToolbarSubject(pidux, rest);
-		if (!args?.serverId || !args.sessionId || !args.changeId) {
+		if (!usableHunkSubject(accessor, args)) {
 			return;
 		}
 		const comment = args.comment ?? await quick.input({

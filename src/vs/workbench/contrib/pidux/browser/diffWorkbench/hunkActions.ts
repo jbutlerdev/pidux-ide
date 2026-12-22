@@ -110,10 +110,42 @@ export function isHunkToolbarContext(value: unknown): value is HunkToolbarContex
  * effect. The diff context wins when it is present because it is the more specific
  * claim about what is being decided.
  */
+/**
+ * Why a decision could not be made here, in the five ways it can fail.
+ *
+ * Each of these used to be `return undefined`, which meant a click on a button the
+ * user could see did nothing at all and said nothing either — found on the packaged
+ * build, where the pane showed the change as decided while the daemon still had it
+ * pending. A refusal the user cannot read is the same bug as a button that is missing.
+ */
+export type HunkDeclineReason =
+	| 'no-diff-context'
+	| 'not-a-proposal'
+	| 'already-decided'
+	| 'no-pending-change'
+	| 'no-matching-hunk';
+
+export interface HunkDecline {
+	readonly decline: HunkDeclineReason;
+}
+
+/** What a document resolves to: the review it belongs to, or the reason it cannot be decided. */
+export type HunkResolution = { readonly review: OpenReview; readonly model: HunkReviewModel } | HunkDecline;
+
+export type HunkArgsResult = HunkActionArgs | HunkDecline;
+
+function declined(reason: HunkDeclineReason): HunkDecline {
+	return { decline: reason };
+}
+
+export function isHunkDecline(result: HunkResolution | HunkArgsResult | undefined): result is HunkDecline {
+	return typeof (result as HunkDecline | undefined)?.decline === 'string';
+}
+
 export function hunkArgsFrom(
 	candidates: readonly unknown[],
-	resolve: (uriPath: string) => { readonly review: OpenReview; readonly model: HunkReviewModel } | undefined,
-): HunkActionArgs | undefined {
+	resolve: (uriPath: string) => HunkResolution | undefined,
+): HunkArgsResult | undefined {
 	const ctx = candidates.find(isHunkToolbarContext);
 	if (ctx) {
 		return hunkActionArgs(ctx, resolve);
@@ -125,16 +157,22 @@ export function hunkArgsFrom(
 
 export function hunkActionArgs(
 	ctx: HunkToolbarContextLike | undefined | null,
-	resolve: (uriPath: string) => { readonly review: OpenReview; readonly model: HunkReviewModel } | undefined,
-): HunkActionArgs | undefined {
+	resolve: (uriPath: string) => HunkResolution | undefined,
+): HunkArgsResult | undefined {
 	const uriPath = ctx?.modifiedUri?.path;
 	const modified = ctx?.mapping?.modified;
 	if (!isHunkToolbarContext(ctx) || !uriPath || !modified) {
-		return undefined;
+		return declined('no-diff-context');
 	}
 	const resolved = resolve(uriPath);
-	if (!resolved || resolved.model.resolved) {
-		return undefined;
+	if (!resolved) {
+		return declined('not-a-proposal');
+	}
+	if (isHunkDecline(resolved)) {
+		return resolved;
+	}
+	if (resolved.model.resolved) {
+		return declined('already-decided');
 	}
 	const start = modified.startLineNumber;
 	// LineRange's end is exclusive; the hunk model's newLines is a count.
@@ -144,7 +182,7 @@ export function hunkActionArgs(
 		? h.newStart <= end && start <= h.newStart + h.newLines - 1
 		: h.newStart === start || h.newStart === end);
 	if (!hunk) {
-		return undefined;
+		return declined('no-matching-hunk');
 	}
 	return {
 		serverId: resolved.review.serverId,
