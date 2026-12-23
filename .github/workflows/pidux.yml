@@ -170,7 +170,10 @@ jobs:
         env:
           PIDUXD_BIN: ${{ github.workspace }}/.pidux-bin/piduxd
           PIDUX_FAKE_PI_BIN: ${{ github.workspace }}/.pidux-bin/fakepi/fakepi
-        run: xvfb-run -a npx playwright test test/e2e/pidux.spec.ts
+        # --config, not the bare invocation: without it Playwright picks its own worker count
+        # from the runner's core count, and a suite that launches an Electron workbench, a
+        # daemon and a scripted agent per test does not fail the same way on every machine.
+        run: xvfb-run -a npx playwright test --config test/e2e/playwright.config.ts
 
       # The thing a beta tester actually downloads, built in the job that just
       # proved this exact tree boots and drives a real daemon — not in a second

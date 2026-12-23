@@ -460,6 +460,119 @@ function editorText(window: Page) {
  * mode ambiguous — "the command did not run" and "the pane is broken" look the
  * same from the outside.)
  */
+/**
+ * Run a workbench command the way a person does: the palette, typed, Enter on the row the
+ * list actually highlighted.
+ *
+ * The sleeps callers of this used to write around their keystrokes were timed for a quiet
+ * laptop. A keystroke that arrives before the quick input exists does not queue — it lands
+ * on the workbench, which answers by opening the command palette; a Enter pressed while the
+ * filter is still running decides on whichever row happened to be first. Both were observed
+ * only when the suite ran its Electron windows in parallel, which is how "passes alone in
+ * 13 s, dies late in a full suite" was really two races with a nice name.
+ */
+async function runPaletteCommand(wb: Workbench, command: string): Promise<void> {
+	const quickInput = wb.window.locator('.quick-input-widget');
+	const quickBox = quickInput.locator('.monaco-inputbox input');
+
+	await wb.window.keyboard.press('Control+Shift+p');
+	if (!await quickInput.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false)) {
+		// A person whose palette did not come up presses the shortcut again; so does this.
+		// Bounded — the verdict below is what has to hold, not this.
+		for (let attempt = 0; attempt < 2; attempt++) {
+			await wb.window.keyboard.press('Escape');
+			await wb.window.keyboard.press('Control+Shift+p');
+			if (await quickInput.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false)) {
+				break;
+			}
+		}
+	}
+	await expect(quickInput, 'the command palette never opened').toBeVisible({ timeout: 15_000 });
+	await expect(quickBox, 'the command palette opened without a focused input').toBeFocused({ timeout: 15_000 });
+
+	await wb.window.keyboard.type(command);
+	// `listWidget.ts` marks the focused row aria-selected; Enter belongs to the moment the
+	// filter has landed on the row we asked for. The predicate never throws: a run that
+	// could not say whether the widget was even in the DOM cost an afternoon of guessing
+	// about a failure it could have printed.
+	const highlighted = async () => {
+		try {
+			const seen = await wb.window.evaluate((wanted: string) => {
+				const widget = document.querySelector('.quick-input-widget') as HTMLElement | null;
+				const rows = widget
+					? Array.from(widget.querySelectorAll('.monaco-list-row')).slice(0, 6)
+						.map(r => (r as HTMLElement).innerText.replace(/\s+/g, ' ').slice(0, 40))
+					: [];
+				// The row Enter will choose is the one the list names in aria-activedescendant —
+				// that is what the widget itself reads (`quickInputList.ts` asks for the same
+				// attribute). aria-selected is not it: this fork only sets that where a list is
+				// built to, and an assertion on it fails against a palette that is working
+				// perfectly, which is a worse test than no assertion.
+				const tree = widget?.querySelector('.monaco-list') ?? null;
+				const activeId = tree?.getAttribute('aria-activedescendant') ?? null;
+				const active = activeId ? document.getElementById(activeId)?.textContent?.replace(/\s+/g, ' ').slice(0, 40) ?? null : null;
+				return {
+					present: !!widget,
+					shown: !!widget && getComputedStyle(widget).display !== 'none',
+					focused: document.activeElement?.tagName ?? 'none',
+					active,
+					hit: !!active && active.includes(wanted),
+					rows,
+				};
+			}, command.split(':').pop()?.trim() ?? command);
+			return seen.hit ? 'highlighted' : JSON.stringify(seen);
+		} catch (err) {
+			return `could not read the window: ${String(err).slice(0, 90)}`;
+		}
+	};
+	await expect
+		.poll(highlighted, { timeout: 30_000, message: `the palette never highlighted "${command}"` })
+		.toBe('highlighted');
+	await wb.window.keyboard.press('Enter');
+}
+
+/**
+ * Adopt a daemon the way a person with nothing configured does: the palette, the bare
+ * host:port, the token. Waiting for the settings file is what makes the rest of the test
+ * mean something — an empty pane after a write that never happened is a panel problem, and
+ * an empty pane after a good write is not.
+ */
+async function connectDaemonFromPalette(wb: Workbench, a: Server): Promise<void> {
+	await runPaletteCommand(wb, 'pidux: Add a daemon');
+
+	// The bare host:port, not a.url. Nobody types a scheme, and a test that
+	// types `http://127.0.0.1:39820` never exercises the scheme the command has
+	// to choose for everyone else — which is how `127.0.0.1:8891` was being
+	// written as https:// and answered with a pane that could not say why.
+	const quickInput = wb.window.locator('.quick-input-widget');
+	const quickBox = quickInput.locator('.monaco-inputbox input');
+	const answerTheQuestion = async (what: string, value: string) => {
+		await expect(quickBox, `the ${what} question never took focus`).toBeFocused({ timeout: 30_000 });
+		await wb.window.keyboard.type(value);
+		// Read the box back rather than trust the keystrokes: this is where the flow used to
+		// lose characters to a window that was still busy, then answer its own validation
+		// with whatever was left.
+		await expect(quickBox, `the ${what} keystrokes never reached the input`).toHaveValue(value, { timeout: 15_000 });
+		await wb.window.keyboard.press('Enter');
+	};
+	await answerTheQuestion('daemon address', a.url.replace(/^https?:\/\//, ''));
+	await answerTheQuestion('token', a.token);
+
+	const finished = await quickInput.waitFor({ state: 'hidden', timeout: 30_000 }).then(() => true, () => false);
+	const message = await quickInput.locator('.quick-input-message').innerText().catch(() => '(no message)');
+	expect(finished, `the onboarding flow never finished — the input is still asking, and says: ${message}`).toBe(true);
+
+	await expect
+		.poll(async () => {
+			try {
+				return fs.readFileSync(path.join(wb.dir, 'user-data', 'User', 'settings.json'), 'utf8');
+			} catch {
+				return '';
+			}
+		}, { timeout: 30_000, message: 'the palette flow never wrote the daemon into settings' })
+		.toContain(a.url.replace(/^https?:\/\//, ''));
+}
+
 async function openPiduxPanel(window: Page): Promise<void> {
 	const content = window.locator('.pidux-empty, .pidux-list:not(:empty)').first();
 	// Ask before clicking. The activity bar entry is a TOGGLE, so a caller that arrives
@@ -482,8 +595,10 @@ async function openPiduxPanel(window: Page): Promise<void> {
 	// present but never shown. A pidux pane is on screen when it shows either its
 	// rows or its empty-state line (an empty `.pidux-list` has no height, so
 	// waiting for the list itself would fail the no-servers case).
-	// One budget for the real verdict, after the toggling above is done guessing.
-	await content.waitFor({ state: 'visible', timeout: 30_000 });
+	// One budget for the real verdict, after the toggling above is done guessing. Generous
+	// for the same reason waitForWorkbench is: this is the workbench coming up, not the pane
+	// deciding, and a runner under load should not be able to make the pane look broken.
+	await content.waitFor({ state: 'visible', timeout: 90_000 });
 }
 
 /**
@@ -492,7 +607,14 @@ async function openPiduxPanel(window: Page): Promise<void> {
  * to exist, which happens after the workbench is genuinely up.
  */
 async function waitForWorkbench(window: Page): Promise<void> {
-	await window.locator('.part.sidebar').first().waitFor({ state: 'visible', timeout: 60_000 });
+	// Three minutes, not the minute a developer's laptop suggests. Booting this window means
+	// an Electron main, a renderer, an extension host and the pidux contribution — and when
+	// the runner is also booting its neighbours (or simply slow), a minute is what the suite
+	// failed on rather than what the product failed at: measured, three concurrent boots on
+	// eight cores produced nothing but `.part.sidebar` timeouts, with the tests themselves
+	// never reached. The per-test budget is 300 s, so waiting here still leaves room to
+	// assert something.
+	await window.locator('.part.sidebar').first().waitFor({ state: 'visible', timeout: 180_000 });
 }
 
 // ─── suite ───────────────────────────────────────────────────────────────────
@@ -912,9 +1034,7 @@ test('the transcript pane draws turns that happened before the window opened', a
 		await wb.window.locator('.pidux-row-session', { hasText: 'transcript run' })
 			.waitFor({ state: 'visible', timeout: 90_000 });
 		await wb.window.locator('.pidux-row-session', { hasText: 'transcript run' }).click();
-		await wb.window.keyboard.press('Control+Shift+p');
-		await wb.window.keyboard.type('pidux: Show agent transcript');
-		await wb.window.keyboard.press('Enter');
+		await runPaletteCommand(wb, 'pidux: Show agent transcript');
 
 		const lines = wb.window.locator('.pidux-row-transcript-agent, .pidux-row-transcript-user, .pidux-row-transcript-tool');
 		await expect
@@ -2209,41 +2329,38 @@ test('a person with nothing configured connects a daemon from the palette', asyn
 		// absent.
 		await expect(wb.window.locator('.pidux-row-session')).toHaveCount(0);
 
-		await wb.window.keyboard.press('Control+Shift+p');
-		await timeout(1200);
-		await wb.window.keyboard.type('pidux: Add a daemon');
-		await timeout(800);
-		await wb.window.keyboard.press('Enter');
-		await timeout(1200);
-		// The bare host:port, not a.url. Nobody types a scheme, and a test that
-		// types `http://127.0.0.1:39820` never exercises the scheme the command has
-		// to choose for everyone else — which is how `127.0.0.1:8891` was being
-		// written as https:// and answered with a pane that could not say why.
-		await wb.window.keyboard.type(a.url.replace(/^https?:\/\//, ''));
-		await wb.window.keyboard.press('Enter');
-		await timeout(1200);
-		await wb.window.keyboard.type(a.token);
-		await wb.window.keyboard.press('Enter');
-		await timeout(1500);
+		await connectDaemonFromPalette(wb, a);
 
 		// The daemon is the arbiter. A session it created reaches the pane only if
 		// the settings write was accepted, the extension adopted it, the bridge
 		// connected and the hydrate ran — none of which the DOM can attest to.
 		const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'onboarded-by-palette' });
 		expect(created.status, `the daemon refused the session: ${JSON.stringify(created.json)}`).toBeLessThan(300);
+			// What a missing pane actually is, told apart rather than guessed at. The ways this
+		// can come up empty share no cause — the window died, the view is contributed but
+		// hidden, the daemon was adopted and the hydrate never ran — and all of them print as
+		// "no rows". So the diagnostic reads the DOM and the page errors: what a person
+		// staring at a red run asks for first, and what a bare "[]" sent two investigations
+		// the wrong way before.
+		const pageErrors: string[] = [];
+		wb.window.on('pageerror', e => pageErrors.push(String(e).slice(0, 160)));
 		await expect
 			.poll(async () => {
 				const rows = flat((await wb.window.locator('.pidux-row-session').allInnerTexts()).join('|'));
 				if (rows) { return rows; }
-				// "no rows" is the symptom, not the fault. The pane's own line says what
-				// it blamed (a hydrate the extension refused, a daemon it cannot reach)
-				// and the status bar says how many servers the extension adopted — the
-				// two numbers that separate "the settings write was lost" from "the
-				// bridge never came up", which is otherwise a coin flip in CI.
 				const empty = flat((await wb.window.locator('.pidux-empty').allInnerTexts()).join(' / '));
 				const bar = flat((await wb.window.locator('.status-bar').first().innerText().catch(() => ''))
 					.match(/pidux[^|]*/i)?.[0] ?? '');
-				return `no rows; the pane says [${empty}]; status bar [${bar}]`;
+				const dom = await wb.window.evaluate(() => ({
+					workbench: !!document.querySelector('.monaco-workbench'),
+					sidebar: !!document.querySelector('.part.sidebar'),
+					views: document.querySelectorAll('.pidux-list').length,
+					empties: document.querySelectorAll('.pidux-empty').length,
+					statusItems: document.querySelectorAll('.statusbar .statusbar-item, .status-bar .statusbar-item').length,
+					quickInputOpen: !!document.querySelector('.quick-input-widget'),
+				})).catch(err => ({ failed: String(err).slice(0, 90) }));
+				return `no rows; pane [${empty}]; status bar [${bar}]; dom ${JSON.stringify(dom)}`
+					+ `${pageErrors.length ? `; pageerrors ${JSON.stringify(pageErrors.slice(-3))}` : ''}`;
 			}, { timeout: 60_000, message: 'the palette flow never produced a working connection' })
 			.toContain(flat('onboarded-by-palette'));
 	} finally {
