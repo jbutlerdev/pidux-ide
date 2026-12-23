@@ -260,7 +260,16 @@ async function api(s: Server, method: string, p: string, body?: unknown): Promis
 		body: body === undefined ? undefined : JSON.stringify(body),
 	});
 	const text = await r.text();
-	return { status: r.status, json: text ? JSON.parse(text) : null };
+	// Never throw on a body. Go answers a missing route in plain text ("404 page not\n	// found") and a proxy answers with HTML, and both used to surface as a SyntaxError from\n	// JSON.parse — which hid the one fact the test needed, namely which status the daemon\n	// actually gave. The body still arrives, as { error } so callers can print it.
+	let json: any = null;
+	if (text) {
+		try {
+			json = JSON.parse(text);
+		} catch {
+			json = { error: text.slice(0, 200) };
+		}
+	}
+	return { status: r.status, json };
 }
 
 // ─── the workbench ───────────────────────────────────────────────────────────
@@ -2242,6 +2251,65 @@ test('a person with nothing configured connects a daemon from the palette', asyn
 	}
 });
 
+const heldDialogIds = (body: unknown): string[] => {
+	// The dialogs route answers {"dialogs":[{id, method, title, …}]}. Typed rather than
+	// `any`: this helper is what several assertions decide on, and a shape change on the
+	// daemon side should fail here rather than quietly read as "nothing pending".
+	const rows = (body as { dialogs?: Array<{ id?: unknown }> } | undefined)?.dialogs;
+	return Array.isArray(rows) ? rows.map(d => String(d?.id ?? '?')) : [];
+};
+
+test('a question the agent asked before any window existed is still answerable', async () => {
+	// The version of the test above with the window opened late, which is the case the
+	// hub cannot serve: a `session_ui` frame reaches whoever is connected at that instant
+	// and nobody else, and unlike a cursor it has a consequence — the agent does not
+	// continue until somebody answers. So the daemon keeps the record and the hydrate
+	// carries it; if that fold is ever removed, the agent sits blocked on a question no
+	// window can see, which is exactly what this test looked like when it failed.
+	const a = await startServer('askfirst', { files: { 'a.txt': 'x\n' }, fakePi: { replyText: 'noted' } });
+	const tag = `pre${Date.now()}`;
+
+	const created = await api(a, 'POST', '/api/sessions', {
+		cwd: a.root,
+		name: `asked-${tag}`,
+		prompt: `ASK-${'UI'}-${tag} which colour`,
+	});
+	expect(created.status, `the daemon refused the session: ${JSON.stringify(created.json)}`).toBeLessThan(300);
+	const sessionId: string = created.json.id;
+
+	// The question has to be recorded while no window exists — otherwise this proves
+	// nothing about hydration, it just re-runs the test above. Well inside the 120 s the
+	// daemon waits for a prompted turn, so the child is still alive when the window lands.
+	await expect
+		.poll(async () => {
+			const res = await api(a, 'GET', `/api/sessions/${sessionId}/dialogs`);
+			return `${heldDialogIds(res.json).join('+') || 'none'} (HTTP ${res.status})`;
+		}, { timeout: 60_000, intervals: [1000], message: 'the agent asked and the daemon holds no record of it — a frame with nothing behind it' })
+		.toContain(`dlg-${tag}`);
+
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		await openPiduxPanel(wb.window);
+
+		const row = wb.window.locator(`.pidux-row-dialog[data-dialog-id="dlg-${tag}"]`);
+		await expect(row, 'a window that opened after the ask must still be able to answer it')
+			.toBeVisible({ timeout: 120_000 });
+		await expect(row.first()).toContainText('Pick a colour');
+
+		await row.getByRole('button', { name: 'blue', exact: true }).click({ timeout: 20_000 });
+
+		// The only proof that counts: the reply the agent writes carries the value it was
+		// handed, which exists only if the click reached the child's stdin.
+		await expect
+			.poll(async () => JSON.stringify((await api(a, 'GET', `/api/sessions/${sessionId}/messages`)).json),
+				{ timeout: 60_000, message: 'an answer given to a late-arriving window never reached the agent' })
+			.toContain('answer=blue');
+	} finally {
+		await wb.close();
+	}
+});
+
 test('an agent blocked on a question is answered from the Sessions pane', async () => {
 	// fakePi must be configured, not merely present: without the script file
 	// fakepi never learns its sessionsDir, so it writes no transcript and the
@@ -2294,12 +2362,17 @@ test('an agent blocked on a question is answered from the Sessions pane', async 
 			const dom = await wb.window.locator('.pidux-row-session').count();
 			// status + the transcript length, not `life`: the daemon has no `life` field
 			// (that word is the client's fold), and what this test needs to know is
-			// whether the prompt reached the child at all.
+			// whether the prompt reached the child at all. `dialog` comes from the dialogs
+			// route rather than the session row — the row has never carried one, so reading
+			// it here reported "dialog=none" for a question the agent was genuinely blocked
+			// on, which sent the last two investigations off in the wrong direction.
 			const msgs = await api(a, 'GET', `/api/sessions/${sessionId}/messages`);
 			const nMsgs = Array.isArray(msgs.json) ? msgs.json.length : -1;
+			const held = await api(a, 'GET', `/api/sessions/${sessionId}/dialogs`);
+			const heldIds = heldDialogIds(held.json).join('+') || 'none';
 			return `POST answered id=${JSON.stringify(sessionId)}; the daemon lists ${rows.length} session(s) `
 				+ `[${rows.slice(0, 3).map(r => `${r.name}/${String(r.id).slice(0, 8)}`).join(', ')}], `
-				+ `this one is status=${s?.status ?? 'ABSENT'} dialog=${s?.dialog ? s.dialog.method : 'none'} `
+				+ `this one is status=${s?.status ?? 'ABSENT'} dialog=${heldIds} `
 				+ `messages=${nMsgs}; the pane shows ${dom} row(s)`;
 		};
 		// It asks again after 45s, the way a person would. The daemon records the
@@ -2329,12 +2402,14 @@ test('an agent blocked on a question is answered from the Sessions pane', async 
 		await row.getByRole('button', { name: 'blue', exact: true }).click({ timeout: 20_000 });
 
 		// Did the daemon take the answer? Ask the server, not the DOM: if its own
-		// row still says a dialog is pending, the POST never landed and the fault
-		// is on this side of the wire.
+		// record still holds the question, the POST never landed and the fault is on
+		// this side of the wire. (Not `s.dialog` from the session row — the row has never
+		// had that field, so the check below used to compare undefined to undefined and
+		// pass whatever had happened.)
 		const dialogStillPending = async () => {
-			const res = await api(a, 'GET', '/api/sessions');
-			const s = (res.json as any[]).find(x => x.id === sessionId);
-			return `${s?.dialog === null || s?.dialog === undefined ? 'cleared' : JSON.stringify(s?.dialog)}`;
+			const res = await api(a, 'GET', `/api/sessions/${sessionId}/dialogs`);
+			const ids = heldDialogIds(res.json);
+			return ids.length === 0 ? 'cleared' : JSON.stringify(ids);
 		};
 		await expect.poll(dialogStillPending, { timeout: 30_000, message: 'the daemon still holds the question — the client never answered it' }).toBe('cleared');
 

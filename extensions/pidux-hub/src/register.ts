@@ -18,7 +18,7 @@
 import * as vscode from 'vscode';
 import { HubManager, type Server } from './hubManager.js';
 import { registerProposalDiff } from './proposalDiff.js';
-import { normalizeServerEntries, bridgeRequestError, querySuffix } from './types.js';
+import { normalizeServerEntries, bridgeRequestError, querySuffix, dialogsFromReply } from './types.js';
 import { ideUpdateRequest, updateBody } from './updateCheck.js';
 import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from './vscodeFsProvider.js';
 import { registerPiduxSearch } from './remoteSearch.js';
@@ -360,7 +360,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(BRIDGE_HYDRATE, async (args: { serverId?: unknown }) => {
       const serverId = String(args?.serverId ?? '');
       const reply = await performFor(serverId, { method: 'GET', path: '/api/sessions' });
-      const sessions = Array.isArray(reply.body) ? (reply.body as Array<{ id?: unknown }>) : [];
+      // `mode` is read below to decide who can even have a pending dialog; the row is the
+      // daemon's JSON, so the fields this function touches are named rather than widened.
+      const sessions = Array.isArray(reply.body) ? (reply.body as Array<{ id?: unknown; mode?: unknown }>) : [];
       // Changes come too. The hub has no replay, so a window opened after a turn
       // happened would show no pending review at all — and "there is nothing to
       // review" is the most expensive wrong thing a review panel can say.
@@ -372,6 +374,16 @@ export function activate(context: vscode.ExtensionContext): void {
       // lets a pane redraw itself, which is the rule protocol-v2 sets for every
       // list for exactly this reason.
       const components: Array<Record<string, unknown>> = [];
+      // And so do the questions the agent is blocked on. A `session_ui` frame only
+      // reaches whoever is connected at the instant it is sent, and unlike a cursor or a
+      // delta, this frame has a consequence: the agent does not continue until somebody
+      // answers. Without a record to re-hydrate from, a window that opened after the ask
+      // — or reconnected across it — shows nothing and the session hangs looking idle.
+      const dialogs: Array<Record<string, unknown>> = [];
+      // Set when a session's dialogs could not be read at all. It is the difference
+      // between returning [] (the daemon holds nothing — close what is on screen) and
+      // returning undefined (nobody answered — leave the screen alone). See dialogsFromReply.
+      let dialogsUnknown = false;
       for (const row of sessions) {
         if (typeof row?.id !== 'string') {
           continue;
@@ -388,6 +400,29 @@ export function activate(context: vscode.ExtensionContext): void {
             components.push({ ...(card as Record<string, unknown>), session_id: row.id });
           }
         }
+        // Attached sessions answer their own dialogs in their TUI, so only hosted ones
+        // are asked — a beta tester's thirty sessions cost thirty requests, not ninety.
+        if (typeof row?.mode === 'string' && row.mode !== 'hosted') {
+          continue;
+        }
+        const asked = await performFor(serverId, { method: 'GET', path: `/api/sessions/${encodeURIComponent(row.id)}/dialogs` });
+        const pending = dialogsFromReply(asked.status, asked.body);
+        if (pending === undefined) {
+          // Say so, and stop claiming to know. A refused route, a dead socket and a
+          // daemon older than this route all read as "no dialogs" unless they are kept
+          // apart, and the difference is an idle agent versus one blocked on a question
+          // this window has just decided not to show.
+          dialogsUnknown = true;
+          log(`session ${row.id}: could not list pending dialogs`, asked.body);
+        } else {
+          for (const dialog of pending) {
+            if (dialog && typeof dialog === 'object') {
+              // The record is the child's own, id included: that id is what the answer has
+              // to echo back, so it travels untouched.
+              dialogs.push({ ...dialog, session_id: row.id });
+            }
+          }
+        }
       }
       // `link` travels with the rows so the link state is level-triggered: the
       // window asks, so it cannot miss the one push that said "connected".
@@ -401,6 +436,7 @@ export function activate(context: vscode.ExtensionContext): void {
         sessions,
         changes,
         components,
+        dialogs: dialogsUnknown ? undefined : dialogs,
         status: reply.status,
         body: failed ? (reply.body ?? { error: 'the daemon did not answer' }) : undefined,
         link: bridgeLink(serverId),

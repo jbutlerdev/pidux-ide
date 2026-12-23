@@ -34,6 +34,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { PiduxState, parseServers, type ServerRef } from './piduxState.js';
 import { buildMessagesRequest, messageRowsToEntries } from './missionControl/requests.js';
+import { foldDialogs, type DialogRow } from './missionControl/hydrateDialogs.js';
 import { needsRehydrateOnLink } from './missionControl/reducer.js';
 import type { HttpRequest, HubEvent, SessionRow } from './protocol.js';
 
@@ -379,7 +380,7 @@ export class PiduxService extends Disposable implements IPiduxService {
 		}
 		for (const srv of state.getServers()) {
 			try {
-				const reply = await this.commandService.executeCommand<{ sessions?: unknown; components?: unknown; changes?: unknown; status?: unknown; body?: unknown; link?: unknown }>(BRIDGE_HYDRATE_COMMAND, { serverId: srv.id });
+				const reply = await this.commandService.executeCommand<{ sessions?: unknown; components?: unknown; changes?: unknown; dialogs?: unknown; status?: unknown; body?: unknown; link?: unknown }>(BRIDGE_HYDRATE_COMMAND, { serverId: srv.id });
 				const rows = Array.isArray(reply?.sessions) ? reply.sessions as SessionRow[] : undefined;
 				if (!rows) {
 					this.hydrateFailed.add(srv.id);
@@ -448,6 +449,16 @@ export class PiduxService extends Disposable implements IPiduxService {
 						state.ingest(srv.id, { type: 'proposed_change', session_id: change.session_id, data: change } satisfies Partial<HubEvent> as HubEvent);
 					}
 				}
+				// Questions the agent is blocked on, folded through the same reducer case the
+				// live `session_ui` frame uses — including the questions that are no longer
+				// pending, which is how an answer given in another window reaches this one. See
+				// missionControl/hydrateDialogs.ts for why this cannot be left to the hub.
+				foldDialogs(
+					Array.isArray(reply?.dialogs) ? reply!.dialogs as DialogRow[] : undefined,
+					state.getState()?.sessions ?? {},
+					`${srv.id}/`,
+					(event) => state.ingest(srv.id, event as never),
+				);
 			} catch (err) {
 				this.hydrateFailed.add(srv.id);
 				this.problem(`${srv.id}: could not list sessions (${err instanceof Error ? err.message : String(err)})`);
