@@ -35,7 +35,14 @@ export default defineConfig({
 	retries: 0,
 	// Matches the file-level test.setTimeout(300_000) the suite sets around its Electron boots.
 	timeout: 300_000,
-	reporter: [['line'], ['html', { open: 'never', outputFolder: '../../test-results/pidux-e2e-report' }]],
+	// json as well as line: the CI log is not readable from here without admin scope, so the
+	// run has to leave the verdict somewhere that can be fetched — the artifact step in
+	// .github/workflows/pidux.yml ships this file plus the failure screenshots.
+	reporter: [
+		['line'],
+		['html', { open: 'never', outputFolder: '../../test-results/pidux-e2e-report' }],
+		['json', { outputFile: '../../test-results/pidux-e2e/results.json' }],
+	],
 	use: {
 		screenshot: 'only-on-failure',
 		trace: 'off',
