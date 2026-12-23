@@ -36,7 +36,7 @@
  * the query. It could only ever have skipped. The fixtures below are the ones
  * test/pidux/smoke.sh has been proven against.
  */
-import { test, expect, _electron, type ElectronApplication, type Page } from '@playwright/test';
+import { test, expect, _electron, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import net from 'node:net';
 import http from 'node:http';
@@ -471,6 +471,72 @@ function editorText(window: Page) {
  * only when the suite ran its Electron windows in parallel, which is how "passes alone in
  * 13 s, dies late in a full suite" was really two races with a nice name.
  */
+/**
+ * Put text into a quick input's box and prove it arrived.
+ *
+ * Not `toBeFocused()`: the palette can be perfectly open while the *window* is not the
+ * active one — the previous test's Electron window is still on its way out — and then no
+ * element in the document is `:focus`, so an assertion on focus sits out its whole budget
+ * accusing the widget of something the window manager did. What has to be true is that the
+ * keystrokes reached the box, so that is what gets read back.
+ *
+ * The click is not decoration either. Keystrokes aimed at a window whose focus is in an
+ * editor do not fail loudly — they type into a file — so when the first attempt lands
+ * nowhere the box is clicked before anything else is typed.
+ */
+/**
+ * Bring this window's document into the focus state in which it honours keystrokes.
+ *
+ * A renderer that is not the active window does not process key events at all: Playwright
+ * dispatches them, and the widget never sees them, which reads as "the palette ignored my
+ * typing" when the truth is that the palette is not the front window. Under xvfb the window
+ * manager can still be holding focus for the previous test's Electron window — `close()` is
+ * bounded and then kills, so a neighbour can be on its way out while this one boots.
+ */
+async function bringWindowToFocus(window: Page): Promise<boolean> {
+	for (let attempt = 0; attempt < 4; attempt++) {
+		await window.bringToFront();
+		if (await window.evaluate(() => document.hasFocus()).catch(() => false)) {
+			return true;
+		}
+		await window.evaluate(() => window.focus()).catch(() => undefined);
+		await new Promise<void>(r => setTimeout(r, 250));
+	}
+	return window.evaluate(() => document.hasFocus()).catch(() => false);
+}
+
+async function putIntoQuickInput(box: Locator, window: Page, value: string, what: string): Promise<void> {
+	// No select-all-and-delete: the command palette's ">" prefix is what makes it a command
+	// palette, and clearing the box clears the prefix — after which the widget truthfully
+	// answers "No matching results" for a command that exists, and every later assertion is
+	// arguing with a picker that has already given up. Typing onto what the widget put there
+	// is what a person does and what the widget was built for.
+	let focused = false;
+	for (let attempt = 0; attempt < 3; attempt++) {
+		focused = await bringWindowToFocus(window);
+		// Put the caret in the box the way the widget does when it opens (QuickInput focuses
+		// its own input), then type. Observed without this: `document.hasFocus()` true and
+		// `activeElement` a DIV — the widget's list had taken the caret, and keys aimed at a
+		// list go to the list, leaving the box at ">". A click is kept for the second
+		// attempt because it is what a person does when typing goes nowhere, and it is also
+		// what keeps these keys out of the user's editor, where they would be typed into a
+		// file instead of failing a test.
+		if (attempt === 0) {
+			await box.evaluate((el: HTMLInputElement) => el.focus()).catch(() => undefined);
+		} else {
+			await box.click({ timeout: 5_000 }).catch(() => undefined);
+		}
+		await window.keyboard.type(value);
+		if ((await box.inputValue().catch(() => '')).includes(value)) {
+			return;
+		}
+	}
+	const shown = await box.inputValue().catch(() => '(unreadable)');
+	const active = await window.evaluate(() => document.activeElement?.tagName ?? 'none').catch(() => '?');
+	expect(shown, `${what}: the keystrokes never reached the quick input — the box holds `
+		+ `${JSON.stringify(shown)}, document.hasFocus() was ${focused}, active element <${active}>`).toContain(value);
+}
+
 async function runPaletteCommand(wb: Workbench, command: string): Promise<void> {
 	const quickInput = wb.window.locator('.quick-input-widget');
 	const quickBox = quickInput.locator('.monaco-inputbox input');
@@ -488,9 +554,7 @@ async function runPaletteCommand(wb: Workbench, command: string): Promise<void> 
 		}
 	}
 	await expect(quickInput, 'the command palette never opened').toBeVisible({ timeout: 15_000 });
-	await expect(quickBox, 'the command palette opened without a focused input').toBeFocused({ timeout: 15_000 });
-
-	await wb.window.keyboard.type(command);
+	await putIntoQuickInput(quickBox, wb.window, command, 'the command palette');
 	// `listWidget.ts` marks the focused row aria-selected; Enter belongs to the moment the
 	// filter has landed on the row we asked for. The predicate never throws: a run that
 	// could not say whether the widget was even in the DOM cost an afternoon of guessing
@@ -547,12 +611,7 @@ async function connectDaemonFromPalette(wb: Workbench, a: Server): Promise<void>
 	const quickInput = wb.window.locator('.quick-input-widget');
 	const quickBox = quickInput.locator('.monaco-inputbox input');
 	const answerTheQuestion = async (what: string, value: string) => {
-		await expect(quickBox, `the ${what} question never took focus`).toBeFocused({ timeout: 30_000 });
-		await wb.window.keyboard.type(value);
-		// Read the box back rather than trust the keystrokes: this is where the flow used to
-		// lose characters to a window that was still busy, then answer its own validation
-		// with whatever was left.
-		await expect(quickBox, `the ${what} keystrokes never reached the input`).toHaveValue(value, { timeout: 15_000 });
+		await putIntoQuickInput(quickBox, wb.window, value, `the ${what} question`);
 		await wb.window.keyboard.press('Enter');
 	};
 	await answerTheQuestion('daemon address', a.url.replace(/^https?:\/\//, ''));
