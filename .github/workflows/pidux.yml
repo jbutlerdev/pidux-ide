@@ -175,6 +175,21 @@ jobs:
         # daemon and a scripted agent per test does not fail the same way on every machine.
         run: xvfb-run -a npx playwright test --config test/e2e/playwright.config.ts
 
+      # Without admin scope the CI log is not readable from the outside, so a red panels run
+      # has to leave its evidence where it can be fetched: results.json (which test, which
+      # assertion, the poll's own Received value) and the screenshots the config captures on
+      # failure. Guessing from "Process completed with exit code 1" is how a test failure
+      # gets called a flake.
+      - name: keep the evidence when the panels fail
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: panels-e2e-failure
+          path: |
+            test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
       # The thing a beta tester actually downloads, built in the job that just
       # proved this exact tree boots and drives a real daemon — not in a second
       # job that rebuilds it and could publish bytes no test ever launched.
