@@ -161,6 +161,11 @@ const BRIDGE_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
   // these is what left a component a picture — and the click fell through to the
   // dialog route, where the daemon could never match the id.
   { method: 'GET', path: /^\/api\/sessions\/[^/]+\/components$/ },
+  // What a session is blocked on. Without this the hydrate cannot ask, and a question
+  // that arrives as a `session_ui` frame while nobody is connected stays invisible — the
+  // agent waits for an answer no window can offer. A refusal here is silent: the fold
+  // reads "no dialogs" and the pane agrees.
+  { method: 'GET', path: /^\/api\/sessions\/[^/]+\/dialogs$/ },
   { method: 'POST', path: /^\/api\/sessions\/[^/]+\/component_action$/ },
   // "Is there a newer pidux-ide?" The daemon answers it — it already phones
   // GitHub for its own self-update — so the client gains no destination nobody
@@ -291,4 +296,26 @@ export function normalizeServerEntries(raw: readonly ServerEntryInput[] | undefi
 		});
 	}
 	return out;
+}
+
+/**
+ * The pending-dialog records from one `GET /api/sessions/{id}/dialogs` reply — or
+ * `undefined`, which is not the same answer and must never be folded as if it were.
+ *
+ * `[]` means the daemon was asked and holds nothing, so a question the window still shows
+ * is stale and has to come off. `undefined` means nobody answered: a refused route, a
+ * dead socket, or a daemon older than the route. Treating that as "nothing pending" wipes
+ * every question on screen at the next hydrate, which turns a version skew (an app newer
+ * than its daemon, the normal state of a beta) into an agent blocked on a question no
+ * window will show.
+ */
+export function dialogsFromReply(status: number, body: unknown): Array<Record<string, unknown>> | undefined {
+	if (status < 200 || status >= 300) {
+		return undefined;
+	}
+	if (Array.isArray(body)) {
+		return body as Array<Record<string, unknown>>;
+	}
+	const listed = (body as { dialogs?: unknown } | undefined)?.dialogs;
+	return Array.isArray(listed) ? (listed as Array<Record<string, unknown>>) : undefined;
 }

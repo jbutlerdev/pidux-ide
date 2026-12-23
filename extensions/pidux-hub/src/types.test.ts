@@ -8,7 +8,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { bridgeRequestError, normalizeServerEntries, querySuffix } from './types.js';
+import { bridgeRequestError, normalizeServerEntries, querySuffix, dialogsFromReply } from './types.js';
 
 describe('bridge request whitelist', () => {
 	// pidux._bridge.request signs with the user's bearer token and any extension
@@ -31,6 +31,10 @@ describe('bridge request whitelist', () => {
 		// The transcript the daemon parsed from pi's jsonl. Read-only, and the panels
 		// need it because a hub frame only carries what happened while they were open.
 		['GET', '/api/sessions/s1/messages'],
+		// What the agent is blocked on. A refusal here is silent — the hydrate reads "no
+		// dialogs" and the pane agrees with it — so the question stays invisible and the
+		// agent waits forever for an answer no window can offer.
+		['GET', '/api/sessions/s1/dialogs'],
 		['POST', '/api/sessions/s1/ui'],
 		['POST', '/api/sessions/s1/changes/apply'],
 		['POST', '/api/sessions/s1/changes/reject'],
@@ -145,4 +149,25 @@ describe('normalizeServerEntries — the case a server id can actually travel as
 		assert.deepEqual(normalizeServerEntries([{ id: 'gpu box', baseUrl: 'https://a:8790', token: 't' }]), []);
 		assert.deepEqual(normalizeServerEntries([{ id: 'gpu/box', baseUrl: 'https://a:8790', token: 't' }]), []);
 	});
+});
+
+describe('dialogsFromReply', () => {
+	// `[]` and `undefined` are different answers, and only one of them is safe to fold as
+	// "nothing is waiting": an app newer than its daemon, a refused route or a dead socket
+	// would otherwise clear every blocked-agent question off the screen at the next hydrate.
+	const cases: Array<[string, number, unknown, Array<Record<string, unknown>> | undefined]> = [
+		['the daemon holds two', 200, { dialogs: [{ id: 'a' }, { id: 'b' }] }, [{ id: 'a' }, { id: 'b' }]],
+		['the daemon holds none', 200, { dialogs: [] }, []],
+		['a bare array, the shape other list routes answer with', 200, [{ id: 'a' }], [{ id: 'a' }]],
+		['the route does not exist on an older daemon', 404, { error: '404 page not found' }, undefined],
+		['the token was rotated', 401, { error: 'unauthorized' }, undefined],
+		['the socket never opened', 0, { error: 'fetch failed' }, undefined],
+		['a proxy returned HTML', 200, '<html>Access</html>', undefined],
+		['a body with no dialogs key', 200, {}, undefined],
+	];
+	for (const [what, status, body, want] of cases) {
+		it(`${what} → ${want === undefined ? 'unknown' : `${want.length} row(s)`}`, () => {
+			assert.deepEqual(dialogsFromReply(status, body), want);
+		});
+	}
 });
