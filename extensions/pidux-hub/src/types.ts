@@ -327,3 +327,31 @@ export function dialogsFromReply(status: number, body: unknown): Array<Record<st
 	const listed = (body as { dialogs?: unknown } | undefined)?.dialogs;
 	return Array.isArray(listed) ? (listed as Array<Record<string, unknown>>) : undefined;
 }
+
+/**
+ * What one fleet-wide read (`GET /api/changes`, `/api/components`, `/api/dialogs`) means.
+ *
+ * Three answers, not two. A list is what the daemon holds — including the empty one, which
+ * is a positive statement that closes whatever the pane was showing. `unknown` is nobody
+ * answering: a refused route, a dead socket, a body that is not the envelope. `fallback` is
+ * the one the beta channel actually produces, an app newer than its daemon: the route did
+ * not exist yet, and the person's review queue must not simply vanish because of it.
+ */
+export type BulkRead =
+	| { kind: 'list'; items: unknown[] }
+	| { kind: 'fallback' }
+	| { kind: 'unknown'; status: number };
+
+export function readBulkReply(key: string, status: number, body: unknown): BulkRead {
+	if (status === 404) {
+		return { kind: 'fallback' };
+	}
+	if (status < 200 || status >= 300) {
+		return { kind: 'unknown', status };
+	}
+	if (Array.isArray(body)) {
+		return { kind: 'list', items: body };
+	}
+	const listed = (body as { [k: string]: unknown } | undefined)?.[key];
+	return Array.isArray(listed) ? { kind: 'list', items: listed as unknown[] } : { kind: 'unknown', status };
+}

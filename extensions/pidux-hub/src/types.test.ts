@@ -8,7 +8,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { bridgeRequestError, normalizeServerEntries, querySuffix, dialogsFromReply } from './types.js';
+import { bridgeRequestError, normalizeServerEntries, querySuffix, dialogsFromReply, readBulkReply } from './types.js';
 
 describe('bridge request whitelist', () => {
 	// pidux._bridge.request signs with the user's bearer token and any extension
@@ -174,6 +174,34 @@ describe('dialogsFromReply', () => {
 	for (const [what, status, body, want] of cases) {
 		it(`${what} → ${want === undefined ? 'unknown' : `${want.length} row(s)`}`, () => {
 			assert.deepEqual(dialogsFromReply(status, body), want);
+		});
+	}
+});
+
+describe('readBulkReply — what one fleet-wide read means', () => {
+	// Three answers, and the middle one is the beta channel's everyday case: an app newer
+	// than its daemon. A 404 there is not "the agent has nothing to show you", and treating
+	// it as an empty list empties the review queue for everyone who updates out of order.
+	it('calls a 404 a fallback to the per-session routes, not an empty list', () => {
+		assert.deepEqual(readBulkReply('changes', 404, { error: 'not found' }), { kind: 'fallback' });
+	});
+
+	it('keeps an empty list as a statement from the daemon', () => {
+		assert.deepEqual(readBulkReply('changes', 200, { changes: [] }), { kind: 'list', items: [] });
+	});
+
+	it('reads a bare array as the list too', () => {
+		assert.deepEqual(readBulkReply('components', 200, [{ id: 'c1' }]), { kind: 'list', items: [{ id: 'c1' }] });
+	});
+
+	for (const [what, status, body] of [
+		['a 500', 500, { error: 'boom' }],
+		['a refused request', 0, { error: 'not a route the panels may request' }],
+		['a body with the wrong envelope', 200, { change: [] }],
+	] as Array<[string, number, unknown]>) {
+		it(`says nobody answered for ${what}`, () => {
+			const read = readBulkReply('changes', status, body);
+			assert.equal(read.kind, 'unknown');
 		});
 	}
 });
