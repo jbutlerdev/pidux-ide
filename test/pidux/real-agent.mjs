@@ -47,7 +47,10 @@
 //   PIDUXD_BIN=~/pidux-beta/piduxd-v1.5.83/bin/piduxd-linux-amd64 \
 //   PIDUX_FAKE_PI_BIN=~/pidux-e2e-bin/fakepi \
 //   PIDUX_NO_STAMP=1 xvfb-run -a node test/pidux/packaged-verify.mjs
-import { _electron } from '@playwright/test';
+// In the fork the e2e job already has @playwright/test; on a person's machine this proof
+// should run from a directory of its own, where only playwright-core is installed and no
+// 1.5 GB checkout is required to answer "does the shipped app work here".
+const { _electron } = await import('@playwright/test').catch(() => import('playwright-core'));
 import { spawn, execFileSync } from 'node:child_process';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -86,7 +89,15 @@ const PORT2 = await freePort();
 const TOKEN = 'beta-token';
 const STUB_COMMIT = '0123456789abcdef0123456789abcdef01234567';
 
-const run = fs.mkdtempSync(path.join(HOME, 'pidux-beta-run-'));
+// Every scratch file this script makes — both databases, the user data, the repos — goes
+// under one `work-*` directory inside the beta dir, so "clean up" is one command and not an
+// archaeology exercise across the home directory. Older runs are deleted on the way in: a
+// proof that leaves five gigabytes behind each time is a proof that fills someone's disk.
+for (const stale of fs.readdirSync(BETA).filter(n => n.startsWith('work-'))) {
+	fs.rmSync(path.join(BETA, stale), { recursive: true, force: true });
+}
+const run = fs.mkdtempSync(path.join(BETA, 'work-'));
+const keep = process.env.PIDUX_KEEP === '1';
 const root = path.join(run, 'repo');
 fs.mkdirSync(root, { recursive: true });
 fs.writeFileSync(path.join(root, 'README.md'), '# beta box\n');
@@ -99,21 +110,43 @@ execFileSync('git', ['-c', 'user.email=beta@pidux.local', '-c', 'user.name=pidux
 // fakepi is the scripted agent: it writes the pi-shaped jsonl the daemon ingests,
 // which is the only way a turn can exist in the record without a window open — and
 // sessionsDir must match PI_SESSIONS_DIR below or the pane has nothing to hydrate.
-const FAKE_PI = process.env.PIDUX_REAL_PI_BIN || 'pi';
-if (!fs.existsSync(FAKE_PI)) {
-	throw new Error(`no scripted agent at ${FAKE_PI} — set PIDUX_FAKE_PI_BIN (the e2e job builds one)`);
+const REAL_PI = process.env.PIDUX_REAL_PI_BIN || 'pi';
+if (REAL_PI !== 'pi' && !fs.existsSync(REAL_PI)) {
+	throw new Error(`no pi at ${REAL_PI} — this run needs the machine's own pi (PIDUX_REAL_PI_BIN)`);
 }
 const REPLY = 'the readme line is added and tested';
 fs.mkdirSync(path.join(run, 'pi'), { recursive: true });
 // The real pi, not the scripted one: the daemon launches it with --mode rpc and the
 // session id, and it writes its own jsonl. Nothing here scripts a reply.
-fs.writeFileSync(path.join(run, 'pi', 'fakepi'), `#!/bin/sh\nexec ${FAKE_PI} "$@"\n`);
+fs.writeFileSync(path.join(run, 'pi', 'fakepi'), `#!/bin/sh\nexec ${REAL_PI} "$@"\n`);
 fs.chmodSync(path.join(run, 'pi', 'fakepi'), 0o755);
 fs.writeFileSync(path.join(run, 'pi', 'fakepi.json'), JSON.stringify({
 	promptLog: path.join(run, 'prompts.log'),
 	sessionsDir: path.join(run, 'sessions'),
 	replyText: REPLY,
 }));
+
+// The box's own pi history, bounded. The daemon ingests everything under its sessions dir,
+// and a person's ~/.pi/agent/sessions is a gigabyte and hundreds of files — enough to make
+// the first hydrate the story of the run, and enough to fill a disk when the run is repeated.
+// So the default is a handful of real transcripts, copied: real pi-shaped jsonl, no gigabytes.
+// PIDUX_REAL_SESSIONS=all points the daemon at the real directory instead, which is the scale
+// test and is deliberately opt-in.
+const PI_SESSIONS = path.join(HOME, '.pi', 'agent', 'sessions');
+const sessionsDir = path.join(run, 'sessions');
+fs.mkdirSync(sessionsDir, { recursive: true });
+if (process.env.PIDUX_REAL_SESSIONS === 'all') {
+	console.log('sessions            :', PI_SESSIONS, '(all — the scale test)');
+} else if (fs.existsSync(PI_SESSIONS)) {
+	const limit = Number(process.env.PIDUX_REAL_SESSIONS_N || '3');
+	const files = fs.readdirSync(PI_SESSIONS, { recursive: true })
+		.map(String).filter(f => f.endsWith('.jsonl')).slice(0, limit);
+	for (const f of files) {
+		fs.mkdirSync(path.join(sessionsDir, path.dirname(f)), { recursive: true });
+		fs.copyFileSync(path.join(PI_SESSIONS, f), path.join(sessionsDir, f));
+	}
+	console.log('sessions            :', `${files.length} copied from ${PI_SESSIONS} (PIDUX_REAL_SESSIONS=all for the whole history)`);
+}
 
 const root2 = path.join(run, 'repo2');
 fs.mkdirSync(root2, { recursive: true });
@@ -157,7 +190,7 @@ const daemon = spawn(DAEMON, [], { stdio: ['ignore', dlog1, dlog1],
 		PIDUX_ADDR: `127.0.0.1:${PORT}`,
 		PIDUX_TOKEN: TOKEN,
 		PIDUX_DB: path.join(run, 'pidux.db'),
-		PI_SESSIONS_DIR: path.join(HOME, '.pi', 'agent', 'sessions'),
+		PI_SESSIONS_DIR: sessionsDir,
 		PIDUX_ATTACHMENTS_DIR: path.join(run, 'attachments'),
 		PIDUX_PI_BIN: path.join(run, 'pi', 'fakepi'),
 		XDG_CONFIG_HOME: path.join(run, 'config'),
@@ -177,7 +210,7 @@ const daemon2 = spawn(DAEMON, [], { stdio: ['ignore', dlog2, dlog2],
 		PIDUX_ADDR: `127.0.0.1:${PORT2}`,
 		PIDUX_TOKEN: TOKEN,
 		PIDUX_DB: path.join(run, 'pidux2.db'),
-		PI_SESSIONS_DIR: path.join(HOME, '.pi', 'agent', 'sessions'),
+		PI_SESSIONS_DIR: path.join(run, 'sessions2'),
 		PIDUX_ATTACHMENTS_DIR: path.join(run, 'attachments2'),
 		PIDUX_PI_BIN: path.join(run, 'pi', 'fakepi'),
 		XDG_CONFIG_HOME: path.join(run, 'config'),
@@ -271,8 +304,15 @@ const app = await _electron.launch({
 	executablePath: BIN,
 	cwd: run,
 	args: [
-		'.', wsFile,
+		// Only the workspace file. Passing the folder as well opens a second window, and two
+		// workbenches hydrating the same fleet is twice the work and one of the two is the
+		// window you are not looking at — a trap this harness walked into once already.
+		wsFile,
 		'--no-sandbox', '--disable-gpu', '--disable-workspace-trust',
+		// PIDUX_CDP_PORT=9222 and the run can be profiled from outside with
+		// test/pidux/renderprofile.mjs — a renderer that will not answer to Playwright still
+		// answers to the debugger, and "it is slow" is not a diagnosis.
+		...(process.env.PIDUX_CDP_PORT ? [`--remote-debugging-port=${process.env.PIDUX_CDP_PORT}`] : []),
 		`--user-data-dir=${dataDir}`,
 		'--disable-updates',
 		'--force-prefers-reduced-motion',
@@ -302,7 +342,6 @@ const visible = (selector, timeout = 60000) => win.locator(selector).first().wai
 // The real run: a real daemon, a real pi child, a real model. Nothing here
 // scripts an answer — every line the pane shows came out of the agent.
 // ---------------------------------------------------------------------------
-import { WebSocket } from 'ws';
 const SCREEN = { width: 2256, height: 1504 };
 const SCALE = Number(process.env.PIDUX_SCALE || '2');
 await app.evaluate(({ BrowserWindow }, size) => {
@@ -359,6 +398,21 @@ try {
 	]);
 	console.log('DIAG windows        :', JSON.stringify(wins));
 	console.log('DIAG win state      :', JSON.stringify({ closed: win.isClosed(), url: String(win.url()).slice(0, 60) }));
+	// A renderer that will not answer is only diagnosable from inside it. Ask the same CDP
+	// the debugger would: pause it and print where it is stuck.
+	try {
+		const cdp = await win.context().newCDPSession(win);
+		await cdp.send('Debugger.enable');
+		await cdp.send('Debugger.pause');
+		await sleep(1500);
+		const frames = await cdp.send('Debugger.getCallFrames').catch(() => ({ callFrames: [] }));
+		console.log('DIAG stuck at       :', JSON.stringify((frames.callFrames ?? []).slice(0, 6)
+			.map(f => `${f.functionName || '(anon)'} @ ${String(f.url).split('/').pop()}:${f.lineNumber}`)));
+		await cdp.send('Debugger.resume').catch(() => { });
+		await cdp.detach().catch(() => { });
+	} catch (err) {
+		console.log('DIAG cdp            :', String(err && err.message).slice(0, 120));
+	}
 	const rows = await win.locator('.pidux-row-session').allTextContents();
 	const empties = await win.locator('.pidux-empty').allTextContents();
 	const tabs = await win.locator('.pidux-ws-tab').allTextContents();
@@ -447,7 +501,10 @@ if (!rec.session_file || !fs.existsSync(rec.session_file)) {
 console.log('real agent says     :', `${rec.provider}/${rec.model}`, 'transcript:', rec.session_file.replace(/^.*\/(sessions\/)/, '$1'));
 
 // A second person in the session, so "Who Is Here" is a fact rather than a caption.
-const peer = new WebSocket(`ws://127.0.0.1:${PORT}/ws?token=${encodeURIComponent(TOKEN)}`);
+// Node 22+ ships a WebSocket client; the fork's node_modules also has ws for the extension
+// tests. Either is fine, so the platform goes first and the proof needs no dependencies.
+const WS = globalThis.WebSocket ?? (await import('ws')).default;
+const peer = new WS(`ws://127.0.0.1:${PORT}/ws?token=${encodeURIComponent(TOKEN)}`);
 await new Promise((resolve, reject) => {
 	peer.addEventListener('open', () => resolve(), { once: true });
 	peer.addEventListener('error', e => reject(new Error(`peer socket: ${e}`)), { once: true });
@@ -526,5 +583,6 @@ clearInterval(keepAlive);
 peer.close();
 await app.close().catch(() => { });
 daemon.kill(); daemon2.kill();
-try { fs.rmSync(run, { recursive: true, force: true }); } catch { }
+if (!keep) { fs.rmSync(run, { recursive: true, force: true }); }
+else { console.log('work kept           :', run); }
 console.log('\nDone — real agent, real daemon.');
