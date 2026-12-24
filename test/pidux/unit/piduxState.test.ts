@@ -450,3 +450,50 @@ describe('a pidux.servers id that cannot be a URI authority is refused, not sile
 		assert.equal(parseServers([{ id: 'gpu/box', baseUrl: 'http://h:8790', token: 't' }], m => problems.push(m)).length, 0);
 	});
 });
+
+describe('PiduxState.batch — one repaint for a snapshot that lands at once', () => {
+	// Hydrate is not one frame, it is everything the daemon holds: on a real box the sweep
+	// has adopted the person's whole pi history, so a window used to fold hundreds of
+	// sessions and then a change, a card and a question each, and every one of those folds
+	// asked the panes to repaint the whole strip. Hundreds of repaints of hundreds of rows is
+	// minutes, and the window sits blank the entire time — which is what a real
+	// ~/.pi/agent/sessions measured on real hardware. The snapshot is one event for the user,
+	// so it has to be one repaint.
+	const rows = (n: number) => Array.from({ length: n }, (_, i) => ({
+		id: `s${i}`, name: `session ${i}`, cwd: '/repo', status: 'idle', mode: 'hosted',
+	}));
+
+	it('paints once for three hundred sessions folded together', () => {
+		const { store: s, changes } = store();
+		s.start();
+		changes.length = 0;
+		s.batch(() => {
+			s.ingestRows('lab', wireRows(rows(300)));
+			for (let i = 0; i < 300; i++) {
+				s.ingest('lab', wire({ type: 'proposed_change', session_id: `s${i}`, data: { id: `c${i}`, session_id: `s${i}`, path: 'a.go', op: 'edit', status: 'pending', hunks: [] } }));
+			}
+		});
+		assert.equal(changes.length, 1, 'a whole snapshot arriving is one change of picture, not six hundred');
+		// And the batch must not have swallowed the picture itself.
+		assert.ok(getSession(s.getState(), 'lab', 's299'), 'the last session has to be in there');
+	});
+
+	it('still paints when nothing is batched', () => {
+		const { store: s, changes } = store();
+		s.start();
+		changes.length = 0;
+		s.ingest('lab', wire({ type: 'session', session_id: 'solo', data: { id: 'solo', name: 'solo', cwd: '/r', status: 'idle', mode: 'hosted' } }));
+		assert.equal(changes.length, 1);
+	});
+
+	it('paints once even when batches nest, and not at all when nothing moved', () => {
+		const { store: s, changes } = store();
+		s.start();
+		changes.length = 0;
+		s.batch(() => {
+			s.batch(() => { s.ingest('lab', wire({ type: 'session', session_id: 'inner', data: { id: 'inner', name: 'inner', cwd: '/r', status: 'idle', mode: 'hosted' } })); });
+			s.batch(() => { /* nothing happened in here */ });
+		});
+		assert.equal(changes.length, 1, 'the outer batch waits for the last one to close');
+	});
+});
