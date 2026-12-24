@@ -242,6 +242,20 @@ jobs:
           PIDUX_NO_STAMP: '1'
         run: xvfb-run -a node test/pidux/packaged-verify.mjs
 
+      # The gate blocks the publish, so a red here is the release stopping. It has to arrive
+      # with the frame it saw, not only the sentence it printed — the packaged path is the one
+      # no dev-built test exercises, and a screenshot is the difference between a bug report
+      # and a guess.
+      - name: keep the evidence when the installed app fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-verify-failure
+          path: |
+            dist/fail-*.png
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: check the installed app and the release agree on the build
         if: github.event_name == 'push'
         # The notice is a comparison between two identities: what the running app says

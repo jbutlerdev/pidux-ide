@@ -276,7 +276,21 @@ await check('the pidux panel draws the session (fleet rail)', async () => {
 	}
 	await visible('.pidux-row-session', 90000);
 	if (!(await win.locator('.pidux-row-session', { hasText: 'beta run' }).first().isVisible().catch(() => false))) {
-		throw new Error('the session the daemon has is not a row in the pane');
+		// A red gate has to arrive with its evidence, because the next person to see it is
+		// reading a CI log, not the window. This is the same sentence the beta tester would
+		// be describing — an empty rail with a daemon that has sessions — and the four things
+		// that distinguish its causes are: what rows exist, what the empty state says, whether
+		// the status cluster thinks the servers are connected, and what the renderer logged.
+		const rows = await win.locator('.pidux-row-session').allTextContents();
+		const empties = await win.locator('.pidux-empty').allTextContents();
+		const tabs = await win.locator('.pidux-ws-tab').allTextContents();
+		const status = (await win.locator('.statusbar').innerText().catch(() => '(no status bar)')).replace(/\s+/g, ' ');
+		const listed = await call('GET', '/api/sessions');
+		throw new Error(`the session the daemon has is not a row in the pane — `
+			+ `rows=${JSON.stringify(rows.slice(0, 6))}, empty=${JSON.stringify(empties)}, `
+			+ `tabs=${JSON.stringify(tabs)}, status="${status.slice(0, 160)}", `
+			+ `daemon says ${JSON.stringify((listed.json.sessions ?? listed.json).slice?.(0, 3)?.map(s => s.name))}, `
+			+ `console ${JSON.stringify(noise.slice(-6))}`);
 	}
 });
 await check('the workspace tab strip says which folder the panel is about', async () => {
