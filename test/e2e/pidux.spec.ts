@@ -485,61 +485,63 @@ function editorText(window: Page) {
  * nowhere the box is clicked before anything else is typed.
  */
 /**
- * Bring this window's document into the focus state in which it honours keystrokes.
+ * Put text into a quick input's box and prove it arrived.
  *
- * A renderer that is not the active window does not process key events at all: Playwright
- * dispatches them, and the widget never sees them, which reads as "the palette ignored my
- * typing" when the truth is that the palette is not the front window. Under xvfb the window
- * manager can still be holding focus for the previous test's Electron window — `close()` is
- * bounded and then kills, so a neighbour can be on its way out while this one boots.
+ * `fill`, not `keyboard.type`. This file already fills the other quick inputs it drives (the
+ * "request changes" question does), and typing at this one had become a study in focus: the
+ * widget's list can hold the caret (`activeElement` a DIV) while `document.hasFocus()` says
+ * true, and then `keyboard.type` dispatches into something that is not the filter box, so the
+ * box keeps its ">" and the palette answers "No matching results" for a command that exists.
+ * Clicking the box and refocusing did not make the keys land either — measured over a full
+ * suite, the same frame: `hasFocus() true, active element <DIV>`.
+ *
+ * `fill` writes the value and fires the input event the widget filters on, which is the fact
+ * under test: the palette is being asked to find `text`. Callers pass the widget's own prefix
+ * (">" for the command palette), because wiping it really does produce "No matching results".
  */
-async function bringWindowToFocus(window: Page): Promise<boolean> {
-	for (let attempt = 0; attempt < 4; attempt++) {
-		await window.bringToFront();
-		if (await window.evaluate(() => document.hasFocus()).catch(() => false)) {
-			return true;
+/**
+ * The quick input that is actually on screen, or a sentence saying what is not.
+ *
+ * `.quick-input-widget` is one element that is shown and hidden, and a picker opened with its
+ * input suppressed answers to the same two selectors as the command palette. Filling that one
+ * waits out its budget on "element is not visible" and reads as typing that never arrived.
+ * So the box is chosen by visibility, and if nothing qualifies the DOM is described rather
+ * than a bare timeout being handed to whoever comes next.
+ */
+async function visibleQuickInputBox(window: Page, timeoutMs: number): Promise<Locator> {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		const widgets = window.locator('.quick-input-widget');
+		const count = await widgets.count().catch(() => 0);
+		for (let i = 0; i < count; i++) {
+			const box = widgets.nth(i).locator('.monaco-inputbox input');
+			if (await box.isVisible().catch(() => false)) {
+				return box;
+			}
 		}
-		await window.evaluate(() => window.focus()).catch(() => undefined);
-		await new Promise<void>(r => setTimeout(r, 250));
+		if (Date.now() > deadline) {
+			break;
+		}
+		await new Promise<void>(r => setTimeout(r, 100));
 	}
-	return window.evaluate(() => document.hasFocus()).catch(() => false);
+	const dump = await window.evaluate(() => Array.from(document.querySelectorAll('.quick-input-widget')).map(w => {
+		const input = w.querySelector('.monaco-inputbox input') as HTMLInputElement | null;
+		return `display=${getComputedStyle(w).display} label=${w.getAttribute('aria-label') ?? '-'}`
+			+ ` input=${input ? getComputedStyle(input).display : 'absent'}`;
+	}).join(' | ') || '(no .quick-input-widget in the DOM)');
+	throw new Error(`no visible quick input to type into — on screen: ${dump}`);
 }
 
-async function putIntoQuickInput(box: Locator, window: Page, value: string, what: string): Promise<void> {
-	// No select-all-and-delete: the command palette's ">" prefix is what makes it a command
-	// palette, and clearing the box clears the prefix — after which the widget truthfully
-	// answers "No matching results" for a command that exists, and every later assertion is
-	// arguing with a picker that has already given up. Typing onto what the widget put there
-	// is what a person does and what the widget was built for.
-	let focused = false;
-	for (let attempt = 0; attempt < 3; attempt++) {
-		focused = await bringWindowToFocus(window);
-		// Put the caret in the box the way the widget does when it opens (QuickInput focuses
-		// its own input), then type. Observed without this: `document.hasFocus()` true and
-		// `activeElement` a DIV — the widget's list had taken the caret, and keys aimed at a
-		// list go to the list, leaving the box at ">". A click is kept for the second
-		// attempt because it is what a person does when typing goes nowhere, and it is also
-		// what keeps these keys out of the user's editor, where they would be typed into a
-		// file instead of failing a test.
-		if (attempt === 0) {
-			await box.evaluate((el: HTMLInputElement) => el.focus()).catch(() => undefined);
-		} else {
-			await box.click({ timeout: 5_000 }).catch(() => undefined);
-		}
-		await window.keyboard.type(value);
-		if ((await box.inputValue().catch(() => '')).includes(value)) {
-			return;
-		}
-	}
+async function putIntoQuickInput(window: Page, value: string, what: string): Promise<void> {
+	await window.bringToFront();
+	const box = await visibleQuickInputBox(window, 15_000);
+	await box.fill(value, { timeout: 15_000 });
 	const shown = await box.inputValue().catch(() => '(unreadable)');
-	const active = await window.evaluate(() => document.activeElement?.tagName ?? 'none').catch(() => '?');
-	expect(shown, `${what}: the keystrokes never reached the quick input — the box holds `
-		+ `${JSON.stringify(shown)}, document.hasFocus() was ${focused}, active element <${active}>`).toContain(value);
+	expect(shown, `${what}: the quick input never took the text — the box holds ${JSON.stringify(shown)}`).toContain(value.replace(/^>/, ''));
 }
 
 async function runPaletteCommand(wb: Workbench, command: string): Promise<void> {
 	const quickInput = wb.window.locator('.quick-input-widget');
-	const quickBox = quickInput.locator('.monaco-inputbox input');
 
 	await wb.window.keyboard.press('Control+Shift+p');
 	if (!await quickInput.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false)) {
@@ -554,7 +556,17 @@ async function runPaletteCommand(wb: Workbench, command: string): Promise<void> 
 		}
 	}
 	await expect(quickInput, 'the command palette never opened').toBeVisible({ timeout: 15_000 });
-	await putIntoQuickInput(quickBox, wb.window, command, 'the command palette');
+	// A palette that came up with its input suppressed is closed and summoned again before
+	// this gives up — which is what a person does when the shortcut lands somewhere odd.
+	for (let attempt = 0; attempt < 2; attempt++) {
+		const typed = await putIntoQuickInput(wb.window, `>${command}`, 'the command palette').then(() => true, () => false);
+		if (typed) {
+			break;
+		}
+		await wb.window.keyboard.press('Escape');
+		await wb.window.keyboard.press('Control+Shift+p');
+		await quickInput.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => undefined);
+	}
 	// `listWidget.ts` marks the focused row aria-selected; Enter belongs to the moment the
 	// filter has landed on the row we asked for. The predicate never throws: a run that
 	// could not say whether the widget was even in the DOM cost an afternoon of guessing
@@ -609,9 +621,8 @@ async function connectDaemonFromPalette(wb: Workbench, a: Server): Promise<void>
 	// to choose for everyone else — which is how `127.0.0.1:8891` was being
 	// written as https:// and answered with a pane that could not say why.
 	const quickInput = wb.window.locator('.quick-input-widget');
-	const quickBox = quickInput.locator('.monaco-inputbox input');
 	const answerTheQuestion = async (what: string, value: string) => {
-		await putIntoQuickInput(quickBox, wb.window, value, `the ${what} question`);
+		await putIntoQuickInput(wb.window, value, `the ${what} question`);
 		await wb.window.keyboard.press('Enter');
 	};
 	await answerTheQuestion('daemon address', a.url.replace(/^https?:\/\//, ''));
