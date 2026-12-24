@@ -25,6 +25,7 @@
 import { Emitter, Event } from '../../../../base/common/event.js';
 
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { FAST_HYDRATE_HORIZON_MS, nextHydrateDelay, SLOW_HYDRATE_INTERVAL_MS } from './hydrateLadder.js';
 import { ICommandService, CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
@@ -143,6 +144,8 @@ export class PiduxService extends Disposable implements IPiduxService {
 	private state: PiduxState | undefined;
 	private hydrating: Promise<void> | undefined;
 	private readonly hydrateFailed = new Set<string>();
+	private keepTryingStarted = false;
+	private disposed = false;
 	private resyncing: Promise<void> | undefined;
 	private servers: readonly ServerRef[] = [];
 
@@ -487,19 +490,57 @@ export class PiduxService extends Disposable implements IPiduxService {
 	 * Retrying costs a handful of GETs against a local daemon.
 	 */
 	private async hydrateUntilReady(): Promise<void> {
-		const deadline = Date.now() + 90_000;
-		let wait = 1_000;
-		for (; ;) {
+		const started = Date.now();
+		for (let attempt = 0; !this.disposed; attempt++) {
 			await this.hydrateAll();
 			if (!this.servers.some(s => this.hydrateFailed.has(s.id))) {
 				return;
 			}
-			if (Date.now() + wait > deadline) {
-				return; // already reported as a problem; a fourth try is theatre
+			const wait = nextHydrateDelay(attempt, Date.now() - started);
+			if (Date.now() - started + wait > FAST_HYDRATE_HORIZON_MS) {
+				// Handing the rest to a slow background try rather than stopping. Giving up
+				// at ninety seconds was the release-blocking defect: the pane sat saying
+				// "could not list sessions" about a daemon that was fine, and an idle hosted
+				// session sends no frames, so nothing else ever repainted it — the only way
+				// out was reloading the window. Detached, because a caller of applyServers
+				// must not be held hostage by a daemon that has already refused that long.
+				this.keepHydratingSlowly();
+				return;
 			}
 			await new Promise<void>(r => setTimeout(r, wait));
-			wait = Math.min(wait * 2, 5_000);
 		}
+	}
+
+	override dispose(): void {
+		// The slow ladder holds a timer; without this it would outlive the window it was
+		// started for and hydrate a disposed service.
+		this.disposed = true;
+		super.dispose();
+	}
+
+	/**
+	 * Keep asking the daemon for the list, every half minute, until it answers or the window
+	 * goes away. One loop per window (`keepTryingStarted`), and it stops itself the moment no
+	 * server is in `hydrateFailed` — this is patience, not polling.
+	 */
+	private keepHydratingSlowly(): void {
+		if (this.keepTryingStarted) {
+			return;
+		}
+		this.keepTryingStarted = true;
+		const tick = async () => {
+			if (this.disposed) {
+				return;
+			}
+			await this.hydrateAll();
+			if (this.disposed) {
+				return;
+			}
+			if (this.servers.some(s => this.hydrateFailed.has(s.id))) {
+				setTimeout(tick, SLOW_HYDRATE_INTERVAL_MS);
+			}
+		};
+		setTimeout(tick, SLOW_HYDRATE_INTERVAL_MS);
 	}
 
 	async perform(serverId: string, request: HttpRequest): Promise<PiduxReply> {
