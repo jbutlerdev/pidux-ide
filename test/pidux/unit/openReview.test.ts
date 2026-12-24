@@ -46,7 +46,11 @@ test('an existing file is diffed against the file the daemon serves', () => {
 	assert.equal(got.original, 'pidux://demo/srv/repo/src/app.ts', 'the left side is the real remote file');
 	assert.ok(got.text.includes('the first attempt'), 'the right side is the buffer that would be written');
 	assert.ok(!got.text.includes('\ntwo\n'), 'and it is the applied result, not the proposal text verbatim');
-	assert.equal(got.key, 'c2', 'the key identifies the change, not the path');
+	// The key both keys the virtual document and becomes its basename — and that basename is
+	// what the chat input's chip prints. A bare id made a review of src/app.ts announce
+	// itself to the user as a uuid. The id still leads, so two changes touching the same path
+	// can never share one document.
+	assert.equal(got.key, 'app.ts-c2', 'the key names the file and identifies the change');
 });
 
 test('a file that does not exist yet still gets a review', () => {
@@ -115,7 +119,7 @@ test('the review is recorded while the editor is being shown, not after', async 
 		notificationService: { warn() { }, error() { }, info() { }, notify() { } },
 		commandService: {
 			executeCommand: async () => {
-				changeIdWhileOpening = openReviewForPath('/pidux/c2')?.changeId;
+				changeIdWhileOpening = openReviewForPath('/pidux/app.ts-c2')?.changeId;
 				return undefined;
 			},
 		},
@@ -125,4 +129,15 @@ test('the review is recorded while the editor is being shown, not after', async 
 	assert.equal(opened, true, 'the review opened');
 	assert.equal(changeIdWhileOpening, 'c2',
 		'while the editor was opening, the proposal document already had to know which change it is');
+});
+
+test('a change to a file whose own name ends in -base is still a review target', () => {
+	// The empty left side of a create is recognised by the `-base` suffix on its document
+	// name, and openReviewForPath refuses such a path. Naming the key after the file means a
+	// file called ops/firewall-base must not hand the product a key that reads as a base.
+	const got = proposalDiffRequest('demo', '/srv/repo',
+		change({ id: 'c9', path: 'ops/firewall-base', op: 'create', hunks: [{ id: 0, old_start: 0, old_lines: 0, new_start: 1, new_lines: 1, lines: ['+drop it'] }] }),
+		'', false) as { ok: true; key: string; original: string };
+	assert.ok(got.key.endsWith('-base') === false, `the key must not read as a base document: ${got.key}`);
+	assert.ok(got.original.endsWith('-base'), 'the left side still is one: ' + got.original);
 });

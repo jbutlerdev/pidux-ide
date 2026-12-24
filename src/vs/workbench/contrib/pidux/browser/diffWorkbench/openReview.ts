@@ -108,7 +108,11 @@ export function proposalDiffRequest(serverId: string, cwd: string, change: Propo
 		original: baseExists ? proposedFileUriText(serverId, cwd, change.path) : virtualBaseUriText(`${change.id}`),
 		text: review.result.text,
 		label: `${change.path} (proposed ${change.op})`,
-		key: `${change.id}`,
+		// The id leads so two proposals touching one path never share a document; the file's
+		// name rides along because this string becomes the virtual document's basename, and
+		// that basename is what the chat input's chip shows — an id alone made a review of
+		// notes/from-the-agent.md announce itself to the user as a uuid.
+		key: `${change.path.split('/').pop() || 'file'}-${change.id}`,
 	};
 }
 
