@@ -23,7 +23,10 @@
 //   PIDUXD_BIN=~/pidux-beta/piduxd-v1.5.83/bin/piduxd-linux-amd64 \
 //   PIDUX_FAKE_PI_BIN=~/pidux-e2e-bin/fakepi \
 //   PIDUX_NO_STAMP=1 xvfb-run -a node test/pidux/packaged-verify.mjs
-import { _electron } from '@playwright/test';
+// In the fork the e2e job already has @playwright/test; on a person's machine this proof
+// should run from a directory of its own, where only playwright-core is installed and no
+// 1.5 GB checkout is required to answer "does the shipped app work here".
+const { _electron } = await import('@playwright/test').catch(() => import('playwright-core'));
 import { spawn, execFileSync } from 'node:child_process';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -50,7 +53,13 @@ const PORT2 = 8948;
 const TOKEN = 'beta-token';
 const STUB_COMMIT = '0123456789abcdef0123456789abcdef01234567';
 
-const run = fs.mkdtempSync(path.join(HOME, 'pidux-beta-run-'));
+// One scratch directory, inside the beta dir, cleaned on the way in and on the way out.
+// This harness ran a few dozen times against a laptop and left a directory per run in the
+// home folder until the disk was full — a gate that fills the machine it tests is not a gate.
+for (const stale of fs.readdirSync(BETA).filter(n => n.startsWith('work-'))) {
+	fs.rmSync(path.join(BETA, stale), { recursive: true, force: true });
+}
+const run = fs.mkdtempSync(path.join(BETA, 'work-'));
 const root = path.join(run, 'repo');
 fs.mkdirSync(root, { recursive: true });
 fs.writeFileSync(path.join(root, 'README.md'), '# beta box\n');
@@ -419,5 +428,14 @@ console.log('app      :', BIN);
 console.log('daemon   : /api/update/ide →', JSON.stringify(daemonSays.json));
 for (const [state, name] of results) { console.log(` ${state} ${name}`); }
 const failed = results.filter(r => r[0] === 'FAIL').length;
+// A passing run leaves nothing behind. A failing one keeps its scratch — the database and
+// the user data are the postmortem — and at most one such directory ever exists, because
+// the next run deletes all of them on the way in.
+const du = (p) => { try { return execFileSync('du', ['-sh', p], { encoding: 'utf8' }).split('\t')[0]; } catch { return '?'; } };
+if (failed === 0 && process.env.PIDUX_KEEP !== '1') {
+	fs.rmSync(run, { recursive: true, force: true });
+} else {
+	console.log('work kept  :', run, `(${du(run)})`);
+}
 console.log(`=== ${results.length - failed} passed, ${failed} failed ===`);
 process.exit(failed ? 1 : 0);
