@@ -35,6 +35,12 @@ describe('bridge request whitelist', () => {
 		// dialogs" and the pane agrees with it — so the question stays invisible and the
 		// agent waits forever for an answer no window can offer.
 		['GET', '/api/sessions/s1/dialogs'],
+		// The fleet-wide hydrate routes. Refusing these is not a warning, it is a pane that
+		// says "nothing is waiting to be reviewed" about a daemon holding a dozen proposals,
+		// because the hydrate reads an empty list where a refusal should have been.
+		['GET', '/api/changes'],
+		['GET', '/api/components'],
+		['GET', '/api/dialogs'],
 		['POST', '/api/sessions/s1/ui'],
 		['POST', '/api/sessions/s1/changes/apply'],
 		['POST', '/api/sessions/s1/changes/reject'],

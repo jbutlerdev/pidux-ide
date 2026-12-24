@@ -381,14 +381,18 @@ export class PiduxService extends Disposable implements IPiduxService {
 		if (!state) {
 			return;
 		}
-		for (const srv of state.getServers()) {
+		// Every server at once. The bridge awaits a fetch with a 20 s timeout, so asking in
+		// order meant one half-asleep daemon (a laptop lid, a VPN that accepts the socket and
+		// never answers) cost every later server its panels for 20 s each — and the retry
+		// ladder runs this whole method again every half minute while any server is failed.
+		await Promise.all(state.getServers().map(async (srv) => {
 			try {
 				const reply = await this.commandService.executeCommand<{ sessions?: unknown; components?: unknown; changes?: unknown; dialogs?: unknown; status?: unknown; body?: unknown; link?: unknown }>(BRIDGE_HYDRATE_COMMAND, { serverId: srv.id });
 				const rows = Array.isArray(reply?.sessions) ? reply.sessions as SessionRow[] : undefined;
 				if (!rows) {
 					this.hydrateFailed.add(srv.id);
 					this.problem(`${srv.id}: the extension returned no session rows`);
-					continue;
+					return;
 				}
 				// A 401 (rotated token), a 403 (Cloudflare Access) and a refused or
 				// timed-out request all answer with zero rows, and an empty panel that
@@ -402,7 +406,7 @@ export class PiduxService extends Disposable implements IPiduxService {
 						?? (status === 0 ? 'the pidux extension gave no reason — is it running, and does it know this daemon?' : `HTTP status ${status}`);
 					this.hydrateFailed.add(srv.id);
 					this.problem(`${srv.id}: could not list sessions (${why})`);
-					continue;
+					return;
 				}
 				// Success is the only thing that clears it: a server that answered is
 				// a server the retry ladder must stop chasing.
@@ -466,7 +470,7 @@ export class PiduxService extends Disposable implements IPiduxService {
 				this.hydrateFailed.add(srv.id);
 				this.problem(`${srv.id}: could not list sessions (${err instanceof Error ? err.message : String(err)})`);
 			}
-		}
+		}));
 	}
 
 	/**
