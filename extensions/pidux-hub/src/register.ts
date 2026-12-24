@@ -18,7 +18,7 @@
 import * as vscode from 'vscode';
 import { HubManager, type Server } from './hubManager.js';
 import { registerProposalDiff } from './proposalDiff.js';
-import { normalizeServerEntries, bridgeRequestError, querySuffix, dialogsFromReply } from './types.js';
+import { normalizeServerEntries, bridgeRequestError, querySuffix, readBulkReply } from './types.js';
 import { ideUpdateRequest, updateBody } from './updateCheck.js';
 import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from './vscodeFsProvider.js';
 import { registerPiduxSearch } from './remoteSearch.js';
@@ -254,15 +254,66 @@ export function activate(context: vscode.ExtensionContext): void {
    * `undefined` when nobody answered. The two must stay distinguishable: an empty list is
    * the daemon saying it holds nothing, which closes whatever the pane was showing, while
    * `undefined` means nobody said anything and the screen must be left alone.
+   *
+   * A daemon older than these routes 404s them. That must not cost the person their review
+   * queue, so this falls back to the per-session routes it replaced — the same answers at the
+   * old price, which is what an app running ahead of its daemon deserves.
    */
   const bulkFor = async (serverId: string, path: string, key: string): Promise<unknown[] | undefined> => {
     const res = await performFor(serverId, { method: 'GET', path });
-    if (res.status < 200 || res.status >= 300) {
-      log(`${path}: said ${res.status}`, res.body);
+    const read = readBulkReply(key, res.status, res.body);
+    if (read.kind === 'fallback') {
+      return perSessionFor(serverId, key);
+    }
+    if (read.kind === 'unknown') {
+      log(`${path}: said ${read.status}`, res.body);
       return undefined;
     }
-    const listed = Array.isArray(res.body) ? res.body : (res.body as { [k: string]: unknown } | undefined)?.[key];
-    return Array.isArray(listed) ? listed : undefined;
+    return read.items;
+  };
+
+  /**
+   * The old way: ask every session on its own, only for a daemon with no fleet-wide route.
+   * This is the loop that cost a real box over a thousand requests, so it stays off the fast
+   * path and is never chosen when the daemon can answer in one call.
+   */
+  const perSessionFor = async (serverId: string, key: string): Promise<unknown[] | undefined> => {
+    const listed = await performFor(serverId, { method: 'GET', path: '/api/sessions' });
+    if (!Array.isArray(listed.body)) {
+      return undefined;
+    }
+    const rows = listed.body as Array<{ id?: unknown; mode?: unknown }>;
+    const out: unknown[] = [];
+    for (const row of rows) {
+      if (typeof row?.id !== 'string') {
+        continue;
+      }
+      // Only a hosted session can be blocked on us; an attached one answers its own prompts
+      // in the TUI it was started in.
+      if (key === 'dialogs' && typeof row.mode === 'string' && row.mode !== 'hosted') {
+        continue;
+      }
+      const one = await performFor(serverId, { method: 'GET', path: `/api/sessions/${encodeURIComponent(row.id)}/${key}` });
+      if (one.status === 404) {
+        // The daemon has neither the fleet-wide nor the per-session route for this, so
+        // nobody has answered — and [] here would tell the pane to close a blocked agent's
+        // question off the screen. Refuse to guess.
+        return undefined;
+      }
+      if (one.status < 200 || one.status >= 300) {
+        log(`session ${row.id}: /${key} said ${one.status}`, one.body);
+        continue;
+      }
+      const items = Array.isArray(one.body) ? one.body : (one.body as { [k: string]: unknown } | undefined)?.[key];
+      for (const item of Array.isArray(items) ? items : []) {
+        if (item && typeof item === 'object') {
+          // The per-session routes never had to name their owner; the pane needs it to put
+          // the thing on the right session's strip.
+          out.push({ ...(item as Record<string, unknown>), session_id: row.id });
+        }
+      }
+    }
+    return out;
   };
 
   /**
@@ -395,18 +446,11 @@ export function activate(context: vscode.ExtensionContext): void {
       // A reply can be `undefined` rather than an empty list, and that difference is the
       // point: a route that 404s because the daemon is older than the app must not be
       // reported to the person as "nothing is waiting". See dialogsFromReply.
-      const [changes, components, asked] = await Promise.all([
+      const [changes, components, pending] = await Promise.all([
         bulkFor(serverId, '/api/changes', 'changes'),
         bulkFor(serverId, '/api/components', 'components'),
-        performFor(serverId, { method: 'GET', path: '/api/dialogs' }),
+        bulkFor(serverId, '/api/dialogs', 'dialogs'),
       ]);
-      const pending = dialogsFromReply(asked.status, asked.body);
-      if (pending === undefined) {
-        // A refused route, a dead socket and a daemon older than this route all read as "no
-        // dialogs" unless they are kept apart, and the difference is an idle agent versus one
-        // blocked on a question this window has just decided not to show.
-        log('could not list pending dialogs', asked.body);
-      }
       // Each record is the child's own, id included — that id is what an answer has to echo
       // back — and carries the session_id the daemon stamped on it, because a question or a
       // card with no owner cannot be put on the right strip.
