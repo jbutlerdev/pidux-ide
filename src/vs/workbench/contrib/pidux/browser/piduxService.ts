@@ -411,61 +411,67 @@ export class PiduxService extends Disposable implements IPiduxService {
 				// Success is the only thing that clears it: a server that answered is
 				// a server the retry ladder must stop chasing.
 				this.hydrateFailed.delete(srv.id);
-				state.ingestRows(srv.id, rows);
-				// The link travels with the rows rather than only from the hub's own push.
-				// That push is edge-triggered, so a window whose bridge handler came up
-				// after the last transition never hears the news, and its panels said
-				// "reconnecting" for their whole life over a socket the daemon counted as
-				// connected. Asking is what makes the link level-triggered.
-				const link = reply?.link === 'connected' || reply?.link === 'reconnecting' || reply?.link === 'down'
-					? reply.link
-					: undefined;
-				if (link) {
-					state.link(srv.id, link, { latencyMs: null, error: null });
-				}
-				// The component list is authoritative about absences as well as
-				// presences: a card the agent removed while this window was closed has
-				// to come off, or the pane keeps advertising a choice that no longer
-				// exists — the same lie the review pane tells when it forgets a change.
-				if (Array.isArray(reply?.components)) {
-					const seen = new Map<string, Set<string>>();
-					for (const card of reply!.components as Array<{ session_id?: string; id?: string }>) {
-						if (!card?.session_id || !card.id) {
-							continue;
-						}
-						if (!seen.has(card.session_id)) {
-							seen.set(card.session_id, new Set());
-						}
-						seen.get(card.session_id)!.add(card.id);
-						state.ingest(srv.id, { type: 'component', session_id: card.session_id, data: card } satisfies Partial<HubEvent> as never);
+				// One repaint for the whole snapshot. The folds below are dozens to hundreds of
+				// events on a box that has adopted the person’s pi history, and each of them
+				// used to ask the panes to repaint the entire strip — minutes of a blank pane
+				// on a real ~/.pi/agent/sessions. See PiduxState.batch.
+				state.batch(() => {
+					state.ingestRows(srv.id, rows);
+					// The link travels with the rows rather than only from the hub's own push.
+					// That push is edge-triggered, so a window whose bridge handler came up
+					// after the last transition never hears the news, and its panels said
+					// "reconnecting" for their whole life over a socket the daemon counted as
+					// connected. Asking is what makes the link level-triggered.
+					const link = reply?.link === 'connected' || reply?.link === 'reconnecting' || reply?.link === 'down'
+						? reply.link
+						: undefined;
+					if (link) {
+						state.link(srv.id, link, { latencyMs: null, error: null });
 					}
-					for (const [sessionId, ids] of seen) {
-						const held = state.getState()?.sessions?.[`${srv.id}/${sessionId}`]?.components ?? {};
-						for (const heldId of Object.keys(held)) {
-							if (!ids.has(heldId)) {
-								state.ingest(srv.id, { type: 'component_remove', session_id: sessionId, data: { id: heldId } } satisfies Partial<HubEvent> as never);
+					// The component list is authoritative about absences as well as
+					// presences: a card the agent removed while this window was closed has
+					// to come off, or the pane keeps advertising a choice that no longer
+					// exists — the same lie the review pane tells when it forgets a change.
+					if (Array.isArray(reply?.components)) {
+						const seen = new Map<string, Set<string>>();
+						for (const card of reply!.components as Array<{ session_id?: string; id?: string }>) {
+							if (!card?.session_id || !card.id) {
+								continue;
+							}
+							if (!seen.has(card.session_id)) {
+								seen.set(card.session_id, new Set());
+							}
+							seen.get(card.session_id)!.add(card.id);
+							state.ingest(srv.id, { type: 'component', session_id: card.session_id, data: card } satisfies Partial<HubEvent> as never);
+						}
+						for (const [sessionId, ids] of seen) {
+							const held = state.getState()?.sessions?.[`${srv.id}/${sessionId}`]?.components ?? {};
+							for (const heldId of Object.keys(held)) {
+								if (!ids.has(heldId)) {
+									state.ingest(srv.id, { type: 'component_remove', session_id: sessionId, data: { id: heldId } } satisfies Partial<HubEvent> as never);
+								}
 							}
 						}
 					}
-				}
-				if (Array.isArray(reply?.changes)) {
-					for (const change of reply!.changes as Array<{ session_id?: string; id?: string }>) {
-						if (!change?.session_id || !change.id) {
-							continue;
+					if (Array.isArray(reply?.changes)) {
+						for (const change of reply!.changes as Array<{ session_id?: string; id?: string }>) {
+							if (!change?.session_id || !change.id) {
+								continue;
+							}
+							state.ingest(srv.id, { type: 'proposed_change', session_id: change.session_id, data: change } satisfies Partial<HubEvent> as HubEvent);
 						}
-						state.ingest(srv.id, { type: 'proposed_change', session_id: change.session_id, data: change } satisfies Partial<HubEvent> as HubEvent);
 					}
-				}
-				// Questions the agent is blocked on, folded through the same reducer case the
-				// live `session_ui` frame uses — including the questions that are no longer
-				// pending, which is how an answer given in another window reaches this one. See
-				// missionControl/hydrateDialogs.ts for why this cannot be left to the hub.
-				foldDialogs(
-					Array.isArray(reply?.dialogs) ? reply!.dialogs as DialogRow[] : undefined,
-					state.getState()?.sessions ?? {},
-					`${srv.id}/`,
-					(event) => state.ingest(srv.id, event as never),
-				);
+					// Questions the agent is blocked on, folded through the same reducer case the
+					// live `session_ui` frame uses — including the questions that are no longer
+					// pending, which is how an answer given in another window reaches this one. See
+					// missionControl/hydrateDialogs.ts for why this cannot be left to the hub.
+					foldDialogs(
+						Array.isArray(reply?.dialogs) ? reply!.dialogs as DialogRow[] : undefined,
+						state.getState()?.sessions ?? {},
+						`${srv.id}/`,
+						(event) => state.ingest(srv.id, event as never),
+					);
+				});
 			} catch (err) {
 				this.hydrateFailed.add(srv.id);
 				this.problem(`${srv.id}: could not list sessions (${err instanceof Error ? err.message : String(err)})`);

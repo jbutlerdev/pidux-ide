@@ -114,6 +114,10 @@ export class PiduxState {
 	private readonly onDidChange: () => void;
 	private presenceTimer: unknown = undefined;
 	private disposed = false;
+	// > 0 while a snapshot is landing: the panes are told once at the end, not once per
+	// frame. See batch() for why this exists.
+	private batchDepth = 0;
+	private batchDirty = false;
 
 	constructor(servers: readonly ServerRef[], deps: PiduxStateDeps, onDidChange: () => void) {
 		this.servers = [...servers];
@@ -131,7 +135,7 @@ export class PiduxState {
 		// a presence_state can arrive a second late and a cursor from someone who
 		// left should not stay on screen until it does.
 		this.scheduleEviction();
-		this.onDidChange();
+		this.notify();
 	}
 
 	dispose(): void {
@@ -168,7 +172,7 @@ export class PiduxState {
 		for (const srv of this.servers) {
 			this.state = upsertServer(this.state, srv.id, srv.name ?? srv.id, now);
 		}
-		this.onDidChange();
+		this.notify();
 	}
 
 	/** One hub frame from one server, straight from the extension's socket. */
@@ -177,7 +181,7 @@ export class PiduxState {
 			return; // a bridge payload that is not a frame is a bug upstream, not here
 		}
 		this.state = reduce(this.state, frame, { serverId, now: this.deps.now() });
-		this.onDidChange();
+		this.notify();
 	}
 
 	/**
@@ -202,6 +206,37 @@ export class PiduxState {
 	/** What the extension's socket reports about a server. */
 	link(serverId: string, link: ServerLink, opts?: { latencyMs?: number | null; error?: string | null }): void {
 		this.state = applyServerLink(this.state, serverId, link, this.deps.now(), opts);
+		this.notify();
+	}
+
+	/**
+	 * Fold a whole snapshot without repainting per frame.
+	 *
+	 * Hydrate is not a stream of arrivals, it is everything the daemon already holds landing
+	 * together: on a real box, where the sweep has adopted the person's whole pi history, that
+	 * is hundreds of sessions plus their changes, cards and blocked questions. One repaint per
+	 * fold meant hundreds of full repaints of a strip that itself holds hundreds of rows —
+	 * minutes of a blank pane, measured on real hardware. Batches nest, and only the outermost
+	 * one decides; a batch in which nothing moved says nothing at all.
+	 */
+	batch<T>(work: () => T): T {
+		this.batchDepth++;
+		try {
+			return work();
+		} finally {
+			this.batchDepth--;
+			if (this.batchDepth === 0 && this.batchDirty) {
+				this.batchDirty = false;
+				this.onDidChange();
+			}
+		}
+	}
+
+	private notify(): void {
+		if (this.batchDepth > 0) {
+			this.batchDirty = true;
+			return;
+		}
 		this.onDidChange();
 	}
 
@@ -211,7 +246,7 @@ export class PiduxState {
 		}
 		this.presenceTimer = this.deps.setTimeout(() => {
 			this.state = evictPresence(this.state, this.deps.now());
-			this.onDidChange();
+			this.notify();
 			this.scheduleEviction();
 		}, this.deps.presenceIntervalMs ?? PRESENCE_INTERVAL_MS);
 	}

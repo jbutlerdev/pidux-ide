@@ -356,20 +356,49 @@ async function expectText(text) {
 	}
 }
 await check('the change can be decided from the diff its own hunk', async () => {
+	// The row is found by the file this script seeded, not by "the first one". Which change
+	// is first is the rail's business (it sorts by what needs the person), and a check that
+	// clicks whatever happens to be on top ends up rejecting somebody else's proposal —
+	// which is exactly what it did once the servers started hydrating in parallel.
 	await visible('.pidux-row-change', 60000);
-	await win.locator('.pidux-view-diff').first().click();
+	const row = win.locator('.pidux-row-change', { hasText: 'beta.txt' }).first();
+	await row.waitFor({ state: 'visible', timeout: 60_000 });
+	await row.locator('.pidux-view-diff').first().click();
 	await visible('.part.editor .view-lines', 60000);
 	for (const title of ['Accept hunk', 'Reject change']) {
 		await visible(`.part.editor .gutterItem [aria-label="${title}"]`, 30000);
 	}
-	await win.locator('.part.editor .gutterItem [aria-label="Reject change"]').first().click();
-	const after = await call('GET', `/api/sessions/${sessionId}/changes`);
-	const list = after.json.changes ?? after.json;
-	const mine = list.find(c => c.path === 'beta.txt');
-	if (mine?.status !== 'rejected') {
-		const said = await win.locator('.notification-list-item-message, .monaco-action-bar .action-label').allTextContents().catch(() => []);
-		throw new Error(`rejecting from the diff left the change as ${JSON.stringify(mine)}; the window said ${JSON.stringify(said.slice(-6))}; console ${JSON.stringify(noise.slice(-8))}`);
+	// Two reviews can be open at once, and then "the first gutter button on screen" belongs
+	// to whichever editor happens to be leftmost. Ask for the button in the group whose
+	// active tab is this review — the tab is named for the change (beta.txt-<id>).
+	const pane = win.locator('.editor-group-container', { has: win.locator('.tab.active', { hasText: 'beta.txt' }) }).first();
+	try {
+		await pane.locator('.gutterItem [aria-label="Reject change"]').first().click();
+	} catch (err) {
+		console.log('SHAPE', JSON.stringify(await win.evaluate(() => ({
+			instances: document.querySelectorAll('.editor-instance').length,
+			groups: document.querySelectorAll('.editor-group-container').length,
+			tabs: Array.from(document.querySelectorAll('.tabs-container .tab')).map(t => `${t.className}|${t.textContent?.trim().slice(0, 24)}`),
+		}))));
+		throw new Error(`the reject button was not reachable: ${String(err && err.message).slice(0, 80)}`);
 	}
+	// The click posts; it does not decide synchronously. Reading the daemon once in the
+	// moment after the click asks a still-in-flight request what it did, which reads as a
+	// change that refused to be rejected — the sibling check above polls for exactly this.
+	let mine;
+	for (let i = 0; i < 40; i++) {
+		const after = await call('GET', `/api/sessions/${sessionId}/changes`);
+		const list = after.json.changes ?? after.json ?? [];
+		mine = (Array.isArray(list) ? list : []).find(c => c.path === 'beta.txt');
+		if (mine?.status === 'rejected') {
+			return;
+		}
+		await win.waitForTimeout(500);
+	}
+	const said = await win.locator('.notification-list-item-message, .monaco-action-bar .action-label').allTextContents().catch(() => []);
+	const order = await win.locator('.pidux-row-change').allTextContents().catch(() => []);
+	throw new Error(`rejecting from the diff left the change as ${JSON.stringify(mine)}; rows ${JSON.stringify(order.slice(0, 4).map(t => t.replace(/\s+/g, ' ').slice(0, 40)))}; ` +
+		`the window said ${JSON.stringify(said.slice(-6))}; console ${JSON.stringify(noise.slice(-8))}`);
 });
 await check('the notice tells the tester a different build is published', async () => {
 	await win.keyboard.press('Control+Shift+p');
