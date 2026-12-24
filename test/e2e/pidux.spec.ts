@@ -1445,14 +1445,14 @@ test('requesting changes steers the agent and applies nothing to disk', async ()
 		for (const cls of ['.pidux-apply', '.pidux-reject', '.pidux-steer', '.pidux-ask']) {
 			await expect(wb.window.locator(cls).first()).toBeVisible();
 		}
-		// The verdict has to be readable, not only clickable. A row that says
-		// "edit · 1 hunk · +1/−0" asks the user to accept sight unseen, and you
-		// cannot ask a useful question about a change you cannot see either.
-		await expect(wb.window.locator('.pidux-diff-line').first()).toBeVisible();
-		const diffLines = await wb.window.locator('.pidux-diff-line').allTextContents();
-		expect(diffLines.some(t => t.includes('the first attempt')),
-			`the diff body never reached the pane, which showed: ${JSON.stringify(diffLines)}`).toBe(true);
-		expect(diffLines.some(t => t.trim().startsWith('+')), 'added lines must keep their marker').toBe(true);
+		// The row is a queue, not a review: it names the file and says how big the ask is.
+		// Reproducing the diff in the rail made every row three screens tall and read as
+		// noise; the lines belong in the editor, and the click below is what proves they are
+		// still readable before anyone is asked to accept.
+		const rowText = (await wb.window.locator('.pidux-row-change').first().innerText()).replace(/\s+/g, ' ');
+		expect(rowText, `the row showed: ${rowText}`).toContain('redo.txt');
+		expect(rowText, `the row showed: ${rowText}`).toMatch(/\+\d+\/−\d+/);
+		await expect(wb.window.locator('.pidux-diff-line')).toHaveCount(0);
 
 		// "View" is the difference between a queue and a review. The row can list
 		// lines, but the reading belongs in the editor, where the file the daemon
