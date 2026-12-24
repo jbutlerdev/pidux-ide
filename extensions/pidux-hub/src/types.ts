@@ -166,6 +166,14 @@ const BRIDGE_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
   // agent waits for an answer no window can offer. A refusal here is silent: the fold
   // reads "no dialogs" and the pane agrees.
   { method: 'GET', path: /^\/api\/sessions\/[^/]+\/dialogs$/ },
+  // The fleet-wide versions of the three hydrate reads. They exist because the pane needs
+  // all of it before it can paint, and asking per session costs three requests for every
+  // session the daemon knows — hundreds on a box whose sweep adopted the person's terminal
+  // pi history. Read-only, and no wider than the per-session routes they replace: whoever
+  // can ask for one session's changes can already ask for all of them by enumerating ids.
+  { method: 'GET', path: /^\/api\/changes$/ },
+  { method: 'GET', path: /^\/api\/components$/ },
+  { method: 'GET', path: /^\/api\/dialogs$/ },
   { method: 'POST', path: /^\/api\/sessions\/[^/]+\/component_action$/ },
   // "Is there a newer pidux-ide?" The daemon answers it — it already phones
   // GitHub for its own self-update — so the client gains no destination nobody

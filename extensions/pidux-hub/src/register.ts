@@ -250,6 +250,22 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   /**
+   * One of the daemon's fleet-wide list routes, as the array the panels fold, or
+   * `undefined` when nobody answered. The two must stay distinguishable: an empty list is
+   * the daemon saying it holds nothing, which closes whatever the pane was showing, while
+   * `undefined` means nobody said anything and the screen must be left alone.
+   */
+  const bulkFor = async (serverId: string, path: string, key: string): Promise<unknown[] | undefined> => {
+    const res = await performFor(serverId, { method: 'GET', path });
+    if (res.status < 200 || res.status >= 300) {
+      log(`${path}: said ${res.status}`, res.body);
+      return undefined;
+    }
+    const listed = Array.isArray(res.body) ? res.body : (res.body as { [k: string]: unknown } | undefined)?.[key];
+    return Array.isArray(listed) ? listed : undefined;
+  };
+
+  /**
    * The hub's state in the words the workbench's link model accepts. One place
    * on purpose: the push and the hydrate reply used to word it separately, and
    * two paths that can disagree about "connected" is a panel that flickers.
@@ -360,70 +376,40 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(BRIDGE_HYDRATE, async (args: { serverId?: unknown }) => {
       const serverId = String(args?.serverId ?? '');
       const reply = await performFor(serverId, { method: 'GET', path: '/api/sessions' });
-      // `mode` is read below to decide who can even have a pending dialog; the row is the
-      // daemon's JSON, so the fields this function touches are named rather than widened.
-      const sessions = Array.isArray(reply.body) ? (reply.body as Array<{ id?: unknown; mode?: unknown }>) : [];
-      // Changes come too. The hub has no replay, so a window opened after a turn
-      // happened would show no pending review at all — and "there is nothing to
-      // review" is the most expensive wrong thing a review panel can say.
-      const changes: unknown[] = [];
-      // Components come with them for the same reason. The hub has no backlog, so
-      // a window opened after an agent published a card — or reopened after the
-      // hub evicted it — would show no card at all, and a declarative UI that only
-      // exists if you happened to be watching is not a UI. The list route is what
-      // lets a pane redraw itself, which is the rule protocol-v2 sets for every
-      // list for exactly this reason.
-      const components: Array<Record<string, unknown>> = [];
-      // And so do the questions the agent is blocked on. A `session_ui` frame only
-      // reaches whoever is connected at the instant it is sent, and unlike a cursor or a
-      // delta, this frame has a consequence: the agent does not continue until somebody
-      // answers. Without a record to re-hydrate from, a window that opened after the ask
-      // — or reconnected across it — shows nothing and the session hangs looking idle.
-      const dialogs: Array<Record<string, unknown>> = [];
-      // Set when a session's dialogs could not be read at all. It is the difference
-      // between returning [] (the daemon holds nothing — close what is on screen) and
-      // returning undefined (nobody answered — leave the screen alone). See dialogsFromReply.
-      let dialogsUnknown = false;
-      for (const row of sessions) {
-        if (typeof row?.id !== 'string') {
-          continue;
-        }
-        const listed = await performFor(serverId, { method: 'GET', path: `/api/sessions/${encodeURIComponent(row.id)}/changes` });
-        const list = Array.isArray(listed.body) ? listed.body : (listed.body as { changes?: unknown[] })?.changes ?? [];
-        for (const change of list) {
-          changes.push(change);
-        }
-        const cards = await performFor(serverId, { method: 'GET', path: `/api/sessions/${encodeURIComponent(row.id)}/components` });
-        const published = Array.isArray(cards.body) ? cards.body : (cards.body as { components?: unknown[] })?.components ?? [];
-        for (const card of published) {
-          if (card && typeof card === 'object') {
-            components.push({ ...(card as Record<string, unknown>), session_id: row.id });
-          }
-        }
-        // Attached sessions answer their own dialogs in their TUI, so only hosted ones
-        // are asked — a beta tester's thirty sessions cost thirty requests, not ninety.
-        if (typeof row?.mode === 'string' && row.mode !== 'hosted') {
-          continue;
-        }
-        const asked = await performFor(serverId, { method: 'GET', path: `/api/sessions/${encodeURIComponent(row.id)}/dialogs` });
-        const pending = dialogsFromReply(asked.status, asked.body);
-        if (pending === undefined) {
-          // Say so, and stop claiming to know. A refused route, a dead socket and a
-          // daemon older than this route all read as "no dialogs" unless they are kept
-          // apart, and the difference is an idle agent versus one blocked on a question
-          // this window has just decided not to show.
-          dialogsUnknown = true;
-          log(`session ${row.id}: could not list pending dialogs`, asked.body);
-        } else {
-          for (const dialog of pending) {
-            if (dialog && typeof dialog === 'object') {
-              // The record is the child's own, id included: that id is what the answer has
-              // to echo back, so it travels untouched.
-              dialogs.push({ ...dialog, session_id: row.id });
-            }
-          }
-        }
+      // The row is the daemon's JSON, so the fields this file touches are named rather than
+      // widened.
+      const sessions = Array.isArray(reply.body) ? (reply.body as Array<{ id?: unknown }>) : [];
+      // Changes, cards and blocked questions come too. The hub has no replay, so a window
+      // opened after a turn happened would show no pending review at all — and "there is
+      // nothing to review" is the most expensive wrong thing a review panel can say. A
+      // component delta and a `session_ui` frame both reach only whoever is connected at that
+      // instant, and a declarative UI that only exists if you happened to be watching is not
+      // a UI.
+      //
+      // One request each rather than one per session, and the three at once. The per-session
+      // loop was written for a daemon holding a handful of sessions; on a real person's box
+      // the sweep has adopted every pi session in ~/.pi/agent/sessions as a history row, and
+      // one window's first paint cost three sequential requests for each of 371 of them —
+      // minutes of an empty panel, which is indistinguishable from a broken product.
+      //
+      // A reply can be `undefined` rather than an empty list, and that difference is the
+      // point: a route that 404s because the daemon is older than the app must not be
+      // reported to the person as "nothing is waiting". See dialogsFromReply.
+      const [changes, components, asked] = await Promise.all([
+        bulkFor(serverId, '/api/changes', 'changes'),
+        bulkFor(serverId, '/api/components', 'components'),
+        performFor(serverId, { method: 'GET', path: '/api/dialogs' }),
+      ]);
+      const pending = dialogsFromReply(asked.status, asked.body);
+      if (pending === undefined) {
+        // A refused route, a dead socket and a daemon older than this route all read as "no
+        // dialogs" unless they are kept apart, and the difference is an idle agent versus one
+        // blocked on a question this window has just decided not to show.
+        log('could not list pending dialogs', asked.body);
       }
+      // Each record is the child's own, id included — that id is what an answer has to echo
+      // back — and carries the session_id the daemon stamped on it, because a question or a
+      // card with no owner cannot be put on the right strip.
       // `link` travels with the rows so the link state is level-triggered: the
       // window asks, so it cannot miss the one push that said "connected".
       //
@@ -436,7 +422,7 @@ export function activate(context: vscode.ExtensionContext): void {
         sessions,
         changes,
         components,
-        dialogs: dialogsUnknown ? undefined : dialogs,
+        dialogs: pending === undefined ? undefined : pending,
         status: reply.status,
         body: failed ? (reply.body ?? { error: 'the daemon did not answer' }) : undefined,
         link: bridgeLink(serverId),
