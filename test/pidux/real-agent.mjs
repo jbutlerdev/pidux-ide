@@ -300,6 +300,10 @@ const stamped = JSON.parse(fs.readFileSync(productPath, 'utf8'));
 	console.log('identity stamped    : commit=%s version=%s (by scripts/pidux-build-info.mjs)', String(stamped.commit).slice(0, 9), stamped.version);
 }
 
+// The panel's real ratio is 3:2 at 2256×1504; the grab has to come back that size or the
+// shot proves nothing about what the person actually sees.
+const SCALE = Number(process.env.PIDUX_SCALE || '2');
+
 const app = await _electron.launch({
 	executablePath: BIN,
 	cwd: run,
@@ -309,6 +313,11 @@ const app = await _electron.launch({
 		// window you are not looking at — a trap this harness walked into once already.
 		wsFile,
 		'--no-sandbox', '--disable-gpu', '--disable-workspace-trust',
+		// The screenshot is a framebuffer grab, so the device scale factor has to be a launch
+		// argument and not just an assumption in the setBounds arithmetic below: without it
+		// the window is sized in DIPs, drawn 1:1, and the grab comes back the top-left quarter
+		// of the panel with the rest black.
+		`--force-device-scale-factor=${SCALE}`,
 		// PIDUX_CDP_PORT=9222 and the run can be profiled from outside with
 		// test/pidux/renderprofile.mjs — a renderer that will not answer to Playwright still
 		// answers to the debugger, and "it is slow" is not a diagnosis.
@@ -343,7 +352,6 @@ const visible = (selector, timeout = 60000) => win.locator(selector).first().wai
 // scripts an answer — every line the pane shows came out of the agent.
 // ---------------------------------------------------------------------------
 const SCREEN = { width: 2256, height: 1504 };
-const SCALE = Number(process.env.PIDUX_SCALE || '2');
 await app.evaluate(({ BrowserWindow }, size) => {
 	// No window manager under Xvfb, so sizing the window to the screen IS maximizing it.
 	// setBounds is in DIPs and the device scale factor multiplies them: divide, or the
