@@ -455,12 +455,24 @@ if (process.env.PIDUX_INVOLVED) {
 	// held for a person. (It needs the child to hand its writes to the review gate, which
 	// the real pi does not do yet — running with PIDUX_INVOLVED=1 is the check on that, and
 	// it fails loudly rather than quietly showing an empty queue.)
-	for (let i = 0; i < 150; i++) {
-		const got = await call('GET', `/api/sessions/${sessionId}/changes`);
-		const list = got.json?.changes ?? got.json ?? [];
-		pending = (Array.isArray(list) ? list : []).filter(c => c.status === 'pending');
-		if (pending.length) { break; }
-		await sleep(1000);
+	const askForMark = async (minutes) => {
+		for (let i = 0; i < minutes * 60; i++) {
+			const got = await call('GET', `/api/sessions/${sessionId}/changes`);
+			const list = got.json?.changes ?? got.json ?? [];
+			pending = (Array.isArray(list) ? list : []).filter(c => c.status === 'pending');
+			if (pending.length) { return true; }
+			await sleep(1000);
+		}
+		return false;
+	};
+	if (!(await askForMark(2.5))) {
+		// A real model sometimes answers a request like this with prose — "here is the line I
+		// would add" — and stops. That is not the product failing, and failing the run on it
+		// would teach the next person to ignore this harness. Say the quiet part: ask for the
+		// edit, explicitly, once.
+		console.log('stage               : the agent answered with prose — asking once, plainly');
+		await call('POST', `/api/sessions/${sessionId}/prompt`, { text: 'Make that edit now, with your edit tool, instead of describing it.' });
+		await askForMark(2.5);
 	}
 	if (!pending.length) {
 		const st = await call('GET', `/api/sessions/${sessionId}`);
