@@ -1916,7 +1916,30 @@ test('the Chat view is back, and it is pidux rather than Copilot', async () => {
 		// layout, and then every element inside it exists while being hidden — which
 		// reads as "our surface is not showing" and is nothing of the sort.
 		await revealChatPane(wb.window);
-		await expect(wb.window.getByText(/pidux/i).first()).toBeVisible({ timeout: 20_000 });
+		// Scoped to the pane and filtered to what is on screen. A page-wide
+		// `getByText(/pidux/i).first()` is a lottery: the first match in this product is the
+		// window's own workspace label — "pidux-e2e (Workspace)", in the title bar chrome,
+		// hidden — so the assertion was failing on a name that has nothing to do with the
+		// Chat pane, on a run where the pane itself was fine.
+		const ourWords = wb.window.locator('.part.auxiliarybar').locator('text=/pidux/i');
+		await expect
+			.poll(
+				async () => {
+					const count = await ourWords.count();
+					for (let i = 0; i < count; i++) {
+						if (await ourWords.nth(i).isVisible().catch(() => false)) {
+							return true;
+						}
+					}
+					return false;
+				},
+				{
+					timeout: 20_000,
+					message: `the Chat pane never showed our own words — it holds `
+						+ `${JSON.stringify((await ourWords.allTextContents().catch(() => [])).slice(0, 6))}`,
+				},
+			)
+			.toBe(true);
 
 		// The guard used to pass while "Chat with Copilot" was on screen, because
 		// it looked at the workbench chrome and not at the Chat pane. So: reveal the
