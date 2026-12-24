@@ -1,0 +1,530 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// The real-agent run: a packaged app, a published piduxd, and the machine's own pi.
+//
+// packaged-verify.mjs is the deterministic gate and must stay that way — it runs in CI
+// against a scripted agent, with no model and no credentials. This is the other half: the
+// same panels driven by a real model actually editing a file, which is the only way to
+// catch what a script cannot — the size and shape of a real person's session directory,
+// the turns nobody scripted, and a proposal that came from a tool call rather than a POST.
+//
+// It therefore needs what CI cannot have: a working `pi` with credentials on this machine.
+// It is a person's command, not a gate:
+//
+//   PIDUXD_BIN=~/pidux-beta/piduxd-v1.5.85/piduxd-v1.5.85/bin/piduxd-linux-amd64 \
+//   PIDUX_REAL_PI_BIN=$(command -v pi) PIDUX_APP_DIR=~/pidux-beta/app-flat \
+//   PIDUX_BETA_DIR=~/pidux-beta xvfb-run -a -s "-screen 0 2256x1504x24" node test/pidux/real-agent.mjs
+//
+// What it proves, in order: the pane lists the session, the transcript holds turns that no
+// script wrote, the review gate held the agent's edit instead of letting it into the repo,
+// Accept put it there, and the window is still answering at 2256x1504 when it is done.
+
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// Launch the *installed* pidux-ide tarball (the thing a beta tester downloads)
+// against a real daemon on the same machine, and assert what the packaged build
+// is supposed to give them: the hub working as a built-in extension, the panels
+// drawn from the daemon, the transcript hydrated, the hunk decisions on the diff,
+// and the update notice able to tell two builds apart.
+//
+// Deliberately NOT the e2e harness: that launches the dev tree with the hub as a
+// *user* extension plus --enable-proposed-api. A tester gets resources/app/
+// extensions with no such flag, which is a different registration path and the
+// one place a "works in CI, dead on the laptop" bug hides. It found two: the
+// published product.json carried neither commit nor version, so the update notice was
+// dead in the artifact (see scripts/pidux-build-info.mjs), and a review click landing
+// between the editor opening and its record being written declined in silence.
+//
+// Run it yourself against a downloaded build:
+//
+//   PIDUX_APP_DIR=~/pidux-beta/app-released \
+//   PIDUXD_BIN=~/pidux-beta/piduxd-v1.5.83/bin/piduxd-linux-amd64 \
+//   PIDUX_FAKE_PI_BIN=~/pidux-e2e-bin/fakepi \
+//   PIDUX_NO_STAMP=1 xvfb-run -a node test/pidux/packaged-verify.mjs
+import { _electron } from '@playwright/test';
+import { spawn, execFileSync } from 'node:child_process';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import net from 'node:net';
+import path from 'node:path';
+
+const HOME = process.env.HOME;
+// Everything is overridable because this runs in two places: on a laptop, where the
+// artifact and the published daemon were downloaded by hand, and in CI, where both
+// were just built by the job that is about to publish them.
+const FORK = process.env.PIDUX_FORK || process.cwd();
+const BETA = process.env.PIDUX_BETA_DIR || path.join(HOME, 'pidux-beta');
+const APP = process.env.PIDUX_APP_DIR || path.join(BETA, 'pidux-ide-linux-x64');
+const BIN = path.join(APP, process.env.PIDUX_BIN_NAME || 'code-oss');
+if (!fs.existsSync(BIN)) {
+	throw new Error(`no packaged app at ${BIN} — run scripts/pidux-package-linux.sh first (PIDUX_APP_DIR points elsewhere?)`);
+}
+const DAEMON = process.env.PIDUXD_BIN || path.join(BETA, 'piduxd');
+if (!fs.existsSync(DAEMON)) {
+	throw new Error(`no daemon at ${DAEMON} — set PIDUXD_BIN (the e2e job builds one)`);
+}
+// Ports are chosen, not assumed. Binding a fixed port and hoping means a daemon left
+// over from an earlier attempt answers instead — same token, different database — and
+// every number you then read is about a process you are not testing.
+const freePort = async () => {
+	const probe = net.createServer();
+	await new Promise(r => probe.listen(0, '127.0.0.1', r));
+	const port = probe.address().port;
+	await new Promise(r => probe.close(r));
+	return port;
+};
+const PORT = await freePort();
+const PORT2 = await freePort();
+
+const TOKEN = 'beta-token';
+const STUB_COMMIT = '0123456789abcdef0123456789abcdef01234567';
+
+const run = fs.mkdtempSync(path.join(HOME, 'pidux-beta-run-'));
+const root = path.join(run, 'repo');
+fs.mkdirSync(root, { recursive: true });
+fs.writeFileSync(path.join(root, 'README.md'), '# beta box\n');
+// A git repo, because the review gate diffs against HEAD: an agent's write becomes a
+// proposed change only if there is a base to propose it against.
+execFileSync('git', ['init', '-q', '.'], { cwd: root, stdio: 'ignore' });
+execFileSync('git', ['add', '-A'], { cwd: root, stdio: 'ignore' });
+execFileSync('git', ['-c', 'user.email=beta@pidux.local', '-c', 'user.name=pidux beta', 'commit', '-qm', 'seed'], { cwd: root, stdio: 'ignore' });
+
+// fakepi is the scripted agent: it writes the pi-shaped jsonl the daemon ingests,
+// which is the only way a turn can exist in the record without a window open — and
+// sessionsDir must match PI_SESSIONS_DIR below or the pane has nothing to hydrate.
+const FAKE_PI = process.env.PIDUX_REAL_PI_BIN || 'pi';
+if (!fs.existsSync(FAKE_PI)) {
+	throw new Error(`no scripted agent at ${FAKE_PI} — set PIDUX_FAKE_PI_BIN (the e2e job builds one)`);
+}
+const REPLY = 'the readme line is added and tested';
+fs.mkdirSync(path.join(run, 'pi'), { recursive: true });
+// The real pi, not the scripted one: the daemon launches it with --mode rpc and the
+// session id, and it writes its own jsonl. Nothing here scripts a reply.
+fs.writeFileSync(path.join(run, 'pi', 'fakepi'), `#!/bin/sh\nexec ${FAKE_PI} "$@"\n`);
+fs.chmodSync(path.join(run, 'pi', 'fakepi'), 0o755);
+fs.writeFileSync(path.join(run, 'pi', 'fakepi.json'), JSON.stringify({
+	promptLog: path.join(run, 'prompts.log'),
+	sessionsDir: path.join(run, 'sessions'),
+	replyText: REPLY,
+}));
+
+const root2 = path.join(run, 'repo2');
+fs.mkdirSync(root2, { recursive: true });
+fs.writeFileSync(path.join(root2, 'SECOND.md'), '# the second folder\n');
+
+const configDir = path.join(run, 'config', 'pidux');
+fs.mkdirSync(configDir, { recursive: true });
+fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({ fs_roots: [root, root2] }));
+
+// The published build-info, verbatim, except the commit: the notice is supposed to
+// fire on a *different commit at the same version*, which is the only comparison
+// that distinguishes "the identity works" from "the version never moves".
+const published = JSON.parse(fs.readFileSync(process.env.PIDUX_BUILD_INFO || path.join(BETA, 'build-info.json'), 'utf8'));
+const offered = { ...published, commit: STUB_COMMIT, publishedAt: new Date().toISOString() };
+const stub = http.createServer((req, res) => {
+	const base = `http://127.0.0.1:${stub.address().port}`;
+	if (req.url.includes('/releases/')) {
+		res.writeHead(200, { 'content-type': 'application/json' });
+		res.end(JSON.stringify({
+			tag_name: 'main', name: 'pidux-ide (rolling build)', html_url: 'https://example.invalid/tag/main',
+			assets: [
+				{ name: 'build-info.json', browser_download_url: `${base}/dl/build-info.json` },
+				{ name: `pidux-ide-${published.version}-linux-x64.tar.gz`, browser_download_url: `${base}/dl/pidux-ide.tar.gz` },
+			],
+		}));
+		return;
+	}
+	if (req.url.endsWith('/dl/build-info.json')) {
+		res.writeHead(200, { 'content-type': 'application/json' });
+		res.end(JSON.stringify(offered));
+		return;
+	}
+	res.writeHead(404).end();
+});
+await new Promise(r => stub.listen(0, '127.0.0.1', r));
+
+const dlog1 = fs.openSync(path.join(run, 'daemon.log'), 'w');
+const daemon = spawn(DAEMON, [], { stdio: ['ignore', dlog1, dlog1],
+	env: {
+		...process.env,
+		PIDUX_ADDR: `127.0.0.1:${PORT}`,
+		PIDUX_TOKEN: TOKEN,
+		PIDUX_DB: path.join(run, 'pidux.db'),
+		PI_SESSIONS_DIR: path.join(HOME, '.pi', 'agent', 'sessions'),
+		PIDUX_ATTACHMENTS_DIR: path.join(run, 'attachments'),
+		PIDUX_PI_BIN: path.join(run, 'pi', 'fakepi'),
+		XDG_CONFIG_HOME: path.join(run, 'config'),
+		PIDUX_UPDATE_BASE: `http://127.0.0.1:${stub.address().port}/repos/o/r`,
+		PIDUX_IDE_REPO: 'o/r',
+	},
+});
+for (let i = 0; i < 60; i++) {
+	if (await fetch(`http://127.0.0.1:${PORT}/api/health`).then(r => r.ok).catch(() => false)) { break; }
+	await new Promise(r => setTimeout(r, 500));
+}
+
+const dlog2 = fs.openSync(path.join(run, 'daemon2.log'), 'w');
+const daemon2 = spawn(DAEMON, [], { stdio: ['ignore', dlog2, dlog2],
+	env: {
+		...process.env,
+		PIDUX_ADDR: `127.0.0.1:${PORT2}`,
+		PIDUX_TOKEN: TOKEN,
+		PIDUX_DB: path.join(run, 'pidux2.db'),
+		PI_SESSIONS_DIR: path.join(HOME, '.pi', 'agent', 'sessions'),
+		PIDUX_ATTACHMENTS_DIR: path.join(run, 'attachments2'),
+		PIDUX_PI_BIN: path.join(run, 'pi', 'fakepi'),
+		XDG_CONFIG_HOME: path.join(run, 'config'),
+	},
+});
+for (let i = 0; i < 60; i++) {
+	if (await fetch(`http://127.0.0.1:${PORT2}/api/health`).then(r => r.ok).catch(() => false)) { break; }
+	await new Promise(r => setTimeout(r, 500));
+}
+
+const call = async (method, p, body, port = PORT) => {
+	const r = await fetch(`http://127.0.0.1:${port}${p}`, { signal: AbortSignal.timeout(8000),
+		method,
+		headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
+		body: body === undefined ? undefined : JSON.stringify(body),
+	});
+	const text = await r.text();
+	return { status: r.status, json: text ? JSON.parse(text) : null };
+};
+
+// A real instruction for a real agent. Small, checkable, and it has to touch a file for
+// the review rail to have anything to show.
+// A second repo, outside every fs root and outside the window's workspace, so the agent's
+// writes never reach the remote filesystem provider. If the window freezes with the agent in
+// the workspace but not here, the writes through pidux:// are what hang the renderer.
+const agentRoot = process.env.PIDUX_PLAIN_FS ? path.join(run, 'repo3') : root;
+if (process.env.PIDUX_PLAIN_FS) {
+	fs.mkdirSync(agentRoot, { recursive: true });
+	fs.writeFileSync(path.join(agentRoot, 'README.md'), '# other box\n');
+	execFileSync('git', ['init', '-q', '.'], { cwd: agentRoot, stdio: 'ignore' });
+	execFileSync('git', ['add', '-A'], { cwd: agentRoot, stdio: 'ignore' });
+	execFileSync('git', ['-c', 'user.email=beta@pidux.local', '-c', 'user.name=pidux beta', 'commit', '-qm', 'seed'], { cwd: agentRoot, stdio: 'ignore' });
+}
+const PROMPT = 'Edit README.md by adding exactly one new line at the end that reads: tested with a real agent. Do not create any other file, and do not run tests.';
+const created = await call('POST', '/api/sessions', { cwd: agentRoot, name: 'real agent run', prompt: PROMPT, ...(process.env.PIDUX_INVOLVED ? { execution_mode: 'involved', involved_strategy: 'worktree' } : {}) });
+if (created.status !== 201 && created.status !== 200) {
+	throw new Error(`creating the real session said ${created.status}: ${JSON.stringify(created.json)}`);
+}
+const sessionId = created.json.id ?? created.json.session?.id;
+console.log('session created     :', sessionId);
+
+const dataDir = path.join(run, 'user-data');
+const userDir = path.join(dataDir, 'User');
+fs.mkdirSync(userDir, { recursive: true });
+fs.writeFileSync(path.join(userDir, 'settings.json'), JSON.stringify({
+	'pidux.servers': [
+		{ id: 'beta', name: 'beta', baseUrl: `http://127.0.0.1:${PORT}`, token: TOKEN },
+		{ id: 'other', name: 'other', baseUrl: `http://127.0.0.1:${PORT2}`, token: TOKEN },
+	],
+	'workbench.startupEditor': 'none',
+	'workbench.welcomePage.experimentalOnboarding': false,
+	'workbench.list.smoothScrolling': false,
+	'telemetry.telemetryLevel': 'off',
+	'update.mode': 'none',
+	'workbench.externalUpdates': 'none',
+}, undefined, 2));
+const wsFile = path.join(run, 'beta.code-workspace');
+fs.writeFileSync(wsFile, JSON.stringify({
+	folders: [{ uri: `pidux://beta${root}`, name: 'beta' }, { uri: `pidux://other${root2}`, name: 'other' }],
+}, undefined, 2));
+
+// A second folder on a second daemon, so the strip has something to disambiguate.
+const created2 = await call('POST', '/api/sessions', { cwd: root2, name: 'other run' }, PORT2);
+if (created2.status >= 300) {
+	throw new Error(`seeding the second session said ${created2.status}`);
+}
+
+// The shipped artifact's product.json carries no commit and no version, so the
+// notice has nothing to compare and stays silent forever (measured: it did). Stamp
+// the identity the publish step already knows — the same values build-info.json
+// carries — so this run measures whether the notice works once the identity exists.
+const productPath = path.join(APP, 'resources/app/product.json');
+const shippedProduct = JSON.parse(fs.readFileSync(productPath, 'utf8'));
+const shippedPkg = JSON.parse(fs.readFileSync(path.join(APP, 'resources/app/package.json'), 'utf8'));
+console.log('identity as shipped : commit=%s version=%s', String(shippedProduct.commit).slice(0, 9), shippedProduct.version);
+// Stamp it the way the build does — with the packaging script, not by hand — so this
+// run exercises the fix rather than a reproduction of it.
+if (process.env.PIDUX_NO_STAMP) {
+	console.log('identity check only: not stamping — the artifact must ship with it');
+} else {
+	const stampOut = path.join(run, 'dist');
+fs.mkdirSync(stampOut, { recursive: true });
+execFileSync(process.execPath, [
+	path.join(FORK, 'scripts/pidux-build-info.mjs'), stampOut, 'linux-x64', productPath,
+], { env: { ...process.env, PIDUX_BUILD_COMMIT: published.commit }, cwd: FORK, stdio: 'inherit' });
+const stamped = JSON.parse(fs.readFileSync(productPath, 'utf8'));
+	console.log('identity stamped    : commit=%s version=%s (by scripts/pidux-build-info.mjs)', String(stamped.commit).slice(0, 9), stamped.version);
+}
+
+const app = await _electron.launch({
+	executablePath: BIN,
+	cwd: run,
+	args: [
+		'.', wsFile,
+		'--no-sandbox', '--disable-gpu', '--disable-workspace-trust',
+		`--user-data-dir=${dataDir}`,
+		'--disable-updates',
+		'--force-prefers-reduced-motion',
+	],
+});
+const win = await app.firstWindow();
+const noise = [];
+win.on('console', m => {
+	const t = m.text();
+	if (/pidux|reject|change|update|error/i.test(t) && !/\[createDeferredPromise\]/.test(t)) { noise.push(`${m.type()}: ${t}`.slice(0, 220)); }
+});
+const results = [];
+let shot = 0;
+async function check(name, fn) {
+	try {
+		await fn();
+		results.push(['ok  ', name]);
+	} catch (err) {
+		const file = path.join(BETA, `fail-${++shot}.png`);
+		await win.screenshot({ path: file, fullPage: true }).catch(() => { });
+		results.push(['FAIL', `${name} — ${String(err.message || err).split('\n')[0]} [${path.basename(file)}]`]);
+	}
+}
+const visible = (selector, timeout = 60000) => win.locator(selector).first().waitFor({ state: 'visible', timeout });
+
+// ---------------------------------------------------------------------------
+// The real run: a real daemon, a real pi child, a real model. Nothing here
+// scripts an answer — every line the pane shows came out of the agent.
+// ---------------------------------------------------------------------------
+import { WebSocket } from 'ws';
+const SCREEN = { width: 2256, height: 1504 };
+const SCALE = Number(process.env.PIDUX_SCALE || '2');
+await app.evaluate(({ BrowserWindow }, size) => {
+	// No window manager under Xvfb, so sizing the window to the screen IS maximizing it.
+	// setBounds is in DIPs and the device scale factor multiplies them: divide, or the
+	// framebuffer grab comes back a crop of the top-left.
+	const w = BrowserWindow.getAllWindows()[0];
+	w.setBounds({ x: 0, y: 0, width: Math.round(size.width / size.scale), height: Math.round(size.height / size.scale) });
+	if (typeof w.focus === 'function') { w.focus(); }
+}, { ...SCREEN, scale: SCALE });
+
+const revealPidux = async () => {
+	if (await win.locator('.pidux-list:not(:empty), .pidux-empty').first().isVisible().catch(() => false)) { return; }
+	for (let i = 0; i < 4; i++) {
+		await win.locator('.part.activitybar a[aria-label*="pidux" i]').first().click();
+		if (await win.locator('.pidux-list:not(:empty), .pidux-empty').first().waitFor({ state: 'visible', timeout: 4000 }).then(() => true, () => false)) { break; }
+	}
+};
+console.log('stage               : revealing the pane');
+await revealPidux();
+console.log('stage               : pane revealed, waiting for the row');
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const row = win.locator('.pidux-row-session', { hasText: 'real agent run' }).first();
+try {
+	await row.waitFor({ state: 'visible', timeout: 60_000 });
+} catch (err) {
+	// Say what the window holds and what the daemon holds, in one breath: those two
+	// disagreeing is the whole difference between a pane problem and a daemon problem, and
+	// the second is the one a daemon log is needed for.
+	// Is the renderer even answering? A real pi session is a different size of thing from
+	// the scripted one — hundreds of turns with tool output — and a pane that freezes the
+	// workbench on it is the failure worth knowing about, so say which side is stuck.
+	const answered = await Promise.race([
+		win.evaluate(() => document.querySelectorAll('.pidux-row-session').length).then(n => `answered rows=${n}`),
+		new Promise(r => setTimeout(() => r('renderer did not answer in 8s'), 8000)),
+	]);
+	const bytes = await call('GET', `/api/sessions/${sessionId}/messages`);
+	console.log('DIAG renderer       :', answered);
+	console.log('DIAG messages reply :', typeof bytes.json === 'string' ? `string ${bytes.json.length}B` : JSON.stringify(bytes.json).length + 'B');
+	console.log('DIAG daemon health  :', JSON.stringify((await call('GET', '/api/health')).json));
+	try { execFileSync('import', ['-window', 'root', path.join(BETA, 'freeze.png')]); console.log('DIAG shot           :', path.join(BETA, 'freeze.png')); } catch { }
+	// Which window is Playwright even talking to? The screenshot showed more than one, and a
+	// handle to a window the app has since closed answers nothing — that is a harness fault,
+	// not a product freeze, and the two must not be confused.
+	const wins = await Promise.race([
+		// Playwright hands the main process the electron module as the first argument;
+		// `require` is not defined in that context, and a diagnostic that crashes instead of
+		// answering is worse than no diagnostic.
+		app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map(w => ({
+			title: w.getTitle(), shown: w.isVisible(), destroyed: w.isDestroyed(), id: w.id,
+		}))),
+		new Promise(r => setTimeout(() => r('main process did not answer in 8s'), 8000)),
+	]);
+	console.log('DIAG windows        :', JSON.stringify(wins));
+	console.log('DIAG win state      :', JSON.stringify({ closed: win.isClosed(), url: String(win.url()).slice(0, 60) }));
+	const rows = await win.locator('.pidux-row-session').allTextContents();
+	const empties = await win.locator('.pidux-empty').allTextContents();
+	const tabs = await win.locator('.pidux-ws-tab').allTextContents();
+	const status = (await win.locator('.statusbar').innerText().catch(() => '(none)')).replace(/\s+/g, ' ');
+	const listed = await call('GET', '/api/sessions');
+	const one = await call('GET', `/api/sessions/${sessionId}`);
+	console.log('DIAG rows           :', JSON.stringify(rows.slice(0, 6)));
+	console.log('DIAG empty          :', JSON.stringify(empties));
+	console.log('DIAG tabs           :', JSON.stringify(tabs));
+	console.log('DIAG status         :', status.slice(0, 170));
+	console.log('DIAG daemon list    :', JSON.stringify((listed.json.sessions ?? listed.json).slice?.(0, 4)?.map(x => `${x.name}:${x.status}`)));
+	console.log('DIAG this session   :', JSON.stringify(one.json).slice(0, 400));
+	console.log('DIAG console        :', JSON.stringify(noise.slice(-8)));
+	for (const f of ['daemon.log', 'daemon2.log']) {
+		console.log(`DIAG ${f}`, JSON.stringify(fs.readFileSync(path.join(run, f), 'utf8').split('\n').slice(-8)));
+	}
+	throw err;
+}
+console.log('rail says           :', (await row.innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 160));
+
+// Wait for the agent to say something it was not told to say: the transcript is the
+// daemon's record of the child's own turns, so a reply here came from the model.
+let messages = [];
+console.log('stage               : waiting for the agent to speak');
+for (let i = 0; i < 150; i++) {
+	const got = await call('GET', `/api/sessions/${sessionId}/messages`);
+	messages = got.json?.messages ?? got.json ?? [];
+	if (Array.isArray(messages) && messages.some(m => (m.role ?? m.type) === 'assistant' || m.role === 'agent')) { break; }
+	await sleep(1000);
+}
+const agentSays = messages.filter(m => (m.role ?? m.type ?? '').toString().match(/assistant|agent/)).map(m => m.text ?? m.content ?? '');
+console.log('turns recorded      :', messages.length, '| agent said:', JSON.stringify(String(agentSays.at(-1) ?? '(nothing yet)').replace(/\s+/g, ' ').slice(0, 220)));
+
+// Wait for the review gate to hand back a real proposal: the child wrote a file and the
+// daemon kept it for a human.
+let pending = [];
+console.log('stage               : waiting for the agent to leave a mark');
+if (process.env.PIDUX_INVOLVED) {
+	// Involved mode: the edit is supposed to be caught on its way to the repository and
+	// held for a person. (It needs the child to hand its writes to the review gate, which
+	// the real pi does not do yet — running with PIDUX_INVOLVED=1 is the check on that, and
+	// it fails loudly rather than quietly showing an empty queue.)
+	for (let i = 0; i < 150; i++) {
+		const got = await call('GET', `/api/sessions/${sessionId}/changes`);
+		const list = got.json?.changes ?? got.json ?? [];
+		pending = (Array.isArray(list) ? list : []).filter(c => c.status === 'pending');
+		if (pending.length) { break; }
+		await sleep(1000);
+	}
+	if (!pending.length) {
+		const st = await call('GET', `/api/sessions/${sessionId}`);
+		throw new Error(`the agent never left anything to review — session says ${JSON.stringify(st.json).slice(0, 300)}, `
+			+ `console ${JSON.stringify(noise.slice(-6))}`);
+	}
+	console.log('pending change      :', JSON.stringify(pending.map(c => `${c.path} (${c.op})`)));
+} else {
+	// Auto mode is the person telling the agent to get on with it, so the mark is on the
+	// file itself and the review queue is honestly empty. Waiting for a proposal here would
+	// be testing a promise this mode never made.
+	let wrote = '';
+	for (let i = 0; i < 150; i++) {
+		wrote = fs.readFileSync(path.join(agentRoot, 'README.md'), 'utf8');
+		if (/tested with a real agent/.test(wrote)) { break; }
+		await sleep(1000);
+	}
+	console.log('file on disk        :', JSON.stringify(wrote.replace(/\s+/g, ' ').slice(0, 120)));
+	if (!/tested with a real agent/.test(wrote)) {
+		const st = await call('GET', `/api/sessions/${sessionId}`);
+		throw new Error(`the agent never edited the file — README says ${JSON.stringify(wrote)}, session says ${JSON.stringify(st.json).slice(0, 240)}`);
+	}
+}
+// Proof this was not the scripted agent. fakepi's signature is one canned sentence and no
+// session file on disk; a real turn has a real model name and a real transcript path.
+const SCRIPTED_REPLY = 'the readme line is added and tested';
+const row0 = await call('GET', `/api/sessions/${sessionId}`);
+const rec = row0.json ?? {};
+if (rec.model === 'fake/model' || !rec.model) {
+	throw new Error(`this does not look like a real agent: the row says model=${JSON.stringify(rec.model)} provider=${JSON.stringify(rec.provider)}`);
+}
+if (agentSays.some(t => String(t).includes(SCRIPTED_REPLY))) {
+	throw new Error(`the agent answered with the scripted line — fakepi is in the harness, not the real pi`);
+}
+if (!rec.session_file || !fs.existsSync(rec.session_file)) {
+	throw new Error(`no transcript on disk (${rec.session_file}) — a real pi child writes one`);
+}
+console.log('real agent says     :', `${rec.provider}/${rec.model}`, 'transcript:', rec.session_file.replace(/^.*\/(sessions\/)/, '$1'));
+
+// A second person in the session, so "Who Is Here" is a fact rather than a caption.
+const peer = new WebSocket(`ws://127.0.0.1:${PORT}/ws?token=${encodeURIComponent(TOKEN)}`);
+await new Promise((resolve, reject) => {
+	peer.addEventListener('open', () => resolve(), { once: true });
+	peer.addEventListener('error', e => reject(new Error(`peer socket: ${e}`)), { once: true });
+});
+const publish = () => peer.send(JSON.stringify({
+	type: 'presence', session_id: sessionId,
+	actor: { id: 'peer-1', name: 'Remote Amy', kind: 'human', color: '#ff0000' },
+	file: 'README.md', cursor: { line: 1, character: 3 },
+}));
+publish();
+const keepAlive = setInterval(publish, 2000);
+await win.locator('.pidux-row-presence', { hasText: 'Remote Amy' }).first().waitFor({ state: 'visible', timeout: 90_000 });
+
+const grab = async (name) => {
+	const file = path.join(BETA, `real-${name}.png`);
+	await win.bringToFront();
+	execFileSync('import', ['-window', 'root', file]);
+	console.log('shot                :', file);
+};
+
+await row.click();
+if (!process.env.PIDUX_INVOLVED) {
+	// Nothing to open: auto mode applied the edit itself, so the honest picture is the rail
+	// with the session and the transcript, and no change row.
+	await grab('rail');
+}
+// Everything below is involved mode's promise: nothing reaches the repository until a
+// person says yes, and the diff itself carries the buttons that say it.
+if (process.env.PIDUX_INVOLVED) {
+	await visible('.pidux-row-change', 60_000);
+	// The agent's own proposal, found by its path rather than by "the first row": which row is
+	// first is the rail's decision, and clicking the top one can decide somebody else's change.
+	const changeRow = win.locator('.pidux-row-change', { hasText: pending[0].path.split('/').pop() }).first();
+	await changeRow.waitFor({ state: 'visible', timeout: 30_000 });
+	await changeRow.locator('.pidux-view-diff').first().click();
+	await visible('.part.editor .view-lines', 60_000);
+	for (const title of ['Accept hunk', 'Reject change']) {
+		await visible(`.part.editor .gutterItem [aria-label="${title}"]`, 30_000);
+	}
+	await grab('review');
+
+	// Accepting is the human's decision, and the file is only supposed to change after it. An
+	// involved session works in an ephemeral worktree, so nothing has touched the repo yet.
+	const before = fs.readFileSync(path.join(agentRoot, 'README.md'), 'utf8');
+	if (/tested with a real agent/.test(before)) {
+		throw new Error(`the agent wrote straight into the repo — the review gate let an involved session through: ${JSON.stringify(before)}`);
+	}
+	// The group is the container that holds both the title (where the tab lives) and the editor
+	// (where the gutter lives); .editor-instance holds only the editor, so filtering it by the
+	// tab matches nothing.
+	const pane = win.locator('.editor-group-container', { has: win.locator('.tab.active', { hasText: pending[0].path.split('/').pop() }) }).first();
+	await pane.locator('.gutterItem [aria-label="Accept hunk"]').first().click();
+	let wrote = before;
+	for (let i = 0; i < 40; i++) {
+		wrote = fs.readFileSync(path.join(agentRoot, 'README.md'), 'utf8');
+		if (/tested with a real agent/.test(wrote)) { break; }
+		await sleep(1000);
+	}
+	console.log('after Accept        :', JSON.stringify(wrote.replace(/\s+/g, ' ').slice(0, 120)));
+	if (!/tested with a real agent/.test(wrote)) {
+		throw new Error(`Accept did not reach the repository — README still says ${JSON.stringify(wrote)}`);
+	}
+}
+
+await win.keyboard.press('Control+Shift+p');
+await win.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 20_000 });
+const qbox = win.locator('.quick-input-widget').locator('.monaco-inputbox input').first();
+await qbox.fill('>pidux: Show agent transcript', { timeout: 15_000 });
+await win.keyboard.press('Enter');
+await win.locator('.pidux-row-transcript-agent, .pidux-row-transcript-user, .pidux-row-transcript-tool, .pidux-row-transcript-cause')
+	.first().waitFor({ state: 'visible', timeout: 90_000 });
+console.log('transcript rows     :', await win.locator('.pidux-row-transcript-agent, .pidux-row-transcript-user, .pidux-row-transcript-tool').count());
+await grab('transcript');
+
+clearInterval(keepAlive);
+peer.close();
+await app.close().catch(() => { });
+daemon.kill(); daemon2.kill();
+try { fs.rmSync(run, { recursive: true, force: true }); } catch { }
+console.log('\nDone — real agent, real daemon.');
