@@ -51,10 +51,9 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptorService, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { buildReviewModel } from './diffWorkbench/hunks.js';
-import { diffLinesFor } from './diffWorkbench/diffWorkbenchView.js';
 import { openProposedChange, openReviewForPath, PIDUX_OPEN_REVIEW_COMMAND } from './diffWorkbench/openReview.js';
 import { hunkArgsFrom, reviewChange, HUNK_TOOLBAR_ITEMS, isHunkDecline, type HunkActionArgs, type HunkDecline, type HunkDeclineReason } from './diffWorkbench/hunkActions.js';
-import { diffInserted, diffRemoved, editorErrorForeground, editorWarningForeground } from '../../../../platform/theme/common/colors/editorColors.js';
+import { diffInserted, editorErrorForeground, editorWarningForeground } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { groupByFile } from './presenceOverlay/actorMap.js';
 import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
@@ -98,7 +97,6 @@ export const PIDUX_ASK_COMMAND = 'pidux.change.ask';
  * A sidebar row is not a diff viewer. Past this many lines the pane says how
  * many it left out and points at the file instead of pretending to be complete.
  */
-const DIFF_LINES_CAP = 400;
 export const PIDUX_NEW_SESSION_COMMAND = 'pidux.session.new';
 
 const piduxIcon = registerIcon('pidux-view-icon', Codicon.rocket, localize('piduxViewIcon', 'View icon of the pidux panels.'));
@@ -663,21 +661,11 @@ export class DiffReviewPane extends PiduxPane {
 			line.setAttribute('data-accepted', String(hunk.selected));
 			const head = append(line, $('div.pidux-hunk-head'));
 			head.textContent = `${hunk.selected ? '✓' : '○'} ${hunk.label}`;
-			// The label only says "something changes here". Accepting a change you
-			// cannot read is a coin flip, and the request-for-changes flow needs the
-			// lines on screen too — you comment on a diff, not on a hunk count. The
-			// daemon already computed them, so the frame carries them.
-			const raw = change.hunks[hunk.id] ?? change.hunks[model.hunks.indexOf(hunk)];
-			const shown = diffLinesFor(raw?.lines, DIFF_LINES_CAP);
-			for (const dl of shown.lines) {
-				const row = append(line, $('div.pidux-diff-line'));
-				row.classList.add(`pidux-diff-${dl.kind}`);
-				row.textContent = dl.text;
-			}
-			if (shown.hidden > 0) {
-				const more = append(line, $('div.pidux-diff-more'));
-				more.textContent = `… ${shown.hidden} more line${shown.hidden === 1 ? '' : 's'} — open ${change.path} to read it all`;
-			}
+			// Name and counts, not the diff. The rail is a queue: what you need from it is
+			// which file, how big, and whether you have decided yet. Reproducing the hunk
+			// here stacked three screens of green per row, and a pane you scroll past is a
+			// pane you stop reading. Reading is the editor's job — View opens it, and the
+			// gutter there is where a hunk gets accepted.
 			line.addEventListener('click', () => {
 				// Clicking a hunk makes it the selection if it was the only one, or
 				// toggles it into the set otherwise: accepting one hunk out of five is
@@ -1706,14 +1694,8 @@ registerThemingParticipant((theme, collector) => {
 	const warn = theme.getColor(editorWarningForeground);
 	const bad = theme.getColor(editorErrorForeground);
 	const rules = [
-		// A review you cannot read is a coin flip, so the diff lines get the
-		// editor's own add/remove colours rather than invented ones.
-		`.pidux-diff-line { font-family: var(--monaco-monospace-font); font-size: 12px; white-space: pre-wrap; word-break: break-all; padding: 0 4px; }`,
 		`.pidux-hunk-head { font-family: var(--monaco-monospace-font); font-size: 12px; opacity: .85; }`,
-		`.pidux-diff-add { background: ${theme.getColor(diffInserted)?.toString() ?? 'rgba(78,161,72,.25)'}; }`,
-		`.pidux-diff-del { opacity: .8; background: ${theme.getColor(diffRemoved)?.toString() ?? 'rgba(220,60,60,.22)'}; }`,
-		`.pidux-diff-more { font-size: 11px; opacity: .7; padding: 0 4px; }`,
-		`.pidux-view { font-size: 13px; line-height: 1.35; }`,
+								`.pidux-view { font-size: 13px; line-height: 1.35; }`,
 		`.pidux-list { display: flex; flex-direction: column; }`,
 		`.pidux-row { padding: 7px 10px; border-left: 2px solid transparent; }`,
 		hover ? `.pidux-row:hover { background-color: ${hover}; }` : ``,

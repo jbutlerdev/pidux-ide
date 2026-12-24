@@ -92,28 +92,3 @@ export function buildReview(input: BuildReviewInput): BuiltReview {
 	};
 }
 
-export interface DiffLine {
-	readonly text: string;
-	readonly kind: 'add' | 'del' | 'ctx';
-}
-
-/**
- * The lines of one hunk, as the pane should print them. The daemon already
- * worked them out (protocol-v2 §4 owns the diff), so this only classifies and
- * caps: a regeneration that rewrites 4,000 lines must not be poured into a
- * sidebar. `hidden` is what was left out and must be said out loud — a truncated
- * diff presented as the whole thing is worse than no diff at all.
- */
-export function diffLinesFor(lines: readonly string[] | undefined, cap: number): { lines: DiffLine[]; hidden: number } {
-	const src = lines ?? [];
-	const out: DiffLine[] = [];
-	for (let i = 0; i < src.length; i++) {
-		if (out.length >= cap) {
-			return { lines: out, hidden: src.length - i };
-		}
-		const text = src[i];
-		const marker = text.charAt(0);
-		out.push({ text, kind: marker === '+' ? 'add' : marker === '-' ? 'del' : 'ctx' });
-	}
-	return { lines: out, hidden: 0 };
-}
