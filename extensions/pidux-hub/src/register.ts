@@ -636,6 +636,10 @@ export function activate(context: vscode.ExtensionContext): void {
     said: string,
   ): Promise<ChatTarget | null> => {
     const key = conversationKey(history) || keyFromText(said);
+    // `started` is asked of the turns *before* this one. vscode puts the turn being answered in
+    // `context.history` too, and a first message counted as a conversation already under way is
+    // a chat that can never join the session the person clicked — it gets a fresh agent, or none
+    // at all, which is what the first run of this proof caught.
     const store = context.workspaceState.get<Record<string, ChatTarget>>(CHAT_BINDINGS_KEY, {});
     const remembered = key ? store[key] : undefined;
     const slot = context.workspaceState.get<ChatTarget | undefined>(CHAT_SLOT_KEY, undefined);
@@ -663,7 +667,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const slotAlive = slot ? (await idsOn(slot.serverId)).has(slot.sessionId) : undefined;
 
     const aim = await chatTarget();
-    const started = history.length === 0;
+    const started = history.length === 0; // of the turns *before* this one — see the caller
     const r = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, slot, slotAlive, aim, started });
     const keep = (binding: ChatTarget) => {
       if (key) {
@@ -793,7 +797,12 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       await runChatTurn(
         {
-          target: () => resolveChatTarget(historyOf(chatContext), request.prompt ?? ''),
+          target: () => {
+            const said = request.prompt ?? '';
+            // Everything except the turn being answered — see `started` in resolveChatTarget.
+            const prior = historyOf(chatContext).filter((turn) => String(turn.prompt ?? '') !== said);
+            return resolveChatTarget(prior, said);
+          },
           prompt: (t, text, images) =>
             performFor(t.serverId, {
               method: 'POST',
