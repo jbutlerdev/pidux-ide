@@ -670,8 +670,18 @@ export function activate(context: vscode.ExtensionContext): void {
     const slotAlive = slot && knownForSlot ? knownForSlot.has(slot.sessionId) : undefined;
 
     const aim = await chatTarget();
+    // A clicked rail row is an intention, not a guarantee that anybody is home to answer it: the
+    // sweep adopts every transcript on the box as a `history` row, and a prompt to one is a 409
+    // forever. Aimed at such a row, the chat would sit refusing every message the person types.
+    // When the fleet list says the aimed-at session cannot be prompted, the chat starts its own
+    // agent in the folder instead — which is the outcome the row was clicked to reach.
+    const knownAim = aim ? await idsOn(aim.serverId) : undefined;
+    const aimUsable = aim && knownAim && !knownAim.has(aim.sessionId) ? null : aim;
+    if (aim && !aimUsable) {
+      log(`chat ignores the aimed session ${aim.sessionId}: the daemon holds its record but no process behind it`);
+    }
     const started = history.length === 0; // of the turns *before* this one — see the caller
-    const r = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, slot, slotAlive, aim, started });
+    const r = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, slot, slotAlive, aim: aimUsable, started });
     const keep = async (binding: ChatTarget) => {
       if (key) {
         store[key] = binding;
@@ -704,7 +714,7 @@ export function activate(context: vscode.ExtensionContext): void {
       ? chatFallbackTarget({ scheme: folder.scheme, authority: folder.authority, path: folder.path }, [...servers.keys()])
       : null;
     const cwd = fallback?.cwd;
-    const serverId = aim?.serverId ?? fallback?.serverId ?? '';
+    const serverId = aimUsable?.serverId ?? fallback?.serverId ?? '';
     if (!cwd || !serverId) {
       log(`chat could not start a session: ${r.why} (${cwd ? 'folder ok' : 'no folder opened'}, server ${serverId || 'none'})`);
       void vscode.window.showWarningMessage(cwd
