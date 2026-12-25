@@ -340,6 +340,10 @@ const launchApp = async (why) => {
 			// answers to the debugger, and "it is slow" is not a diagnosis.
 			...(process.env.PIDUX_CDP_PORT ? [`--remote-debugging-port=${process.env.PIDUX_CDP_PORT}`] : []),
 			`--user-data-dir=${dataDir}`,
+			// Pin where the logs go. Without this the proof can only read the *pane* and guess at
+			// what the extension host did with a message — which is how `/history` got blamed twice
+			// for something the input was doing. With it, the handler's own log line is evidence.
+			`--logsPath=${path.join(BETA, 'logs')}`,
 			'--disable-updates',
 			'--force-prefers-reduced-motion',
 		],
@@ -364,6 +368,28 @@ const noise = [];
 await launchApp('boot');
 const results = [];
 let shot = 0;
+function exthostSaid(since = 0) {
+	const root = path.join(BETA, 'logs');
+	if (!fs.existsSync(root)) { return ''; }
+	const files = [];
+	const walk = (dir, depth) => {
+		if (depth > 6) { return; }
+		for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+			const p = path.join(dir, e.name);
+			if (e.isDirectory()) { walk(p, depth + 1); }
+			else if (e.name.includes('pidux')) { files.push(p); }
+		}
+	};
+	walk(root, 0);
+	let out = '';
+	for (const f of files) {
+		try {
+			if (fs.statSync(f).mtimeMs >= since) { out += fs.readFileSync(f, 'utf8'); }
+		} catch { /* a log that moved out from under us is not a product failure */ }
+	}
+	return out;
+}
+
 async function check(name, fn) {
 	try {
 		await fn();
@@ -815,7 +841,31 @@ if (process.env.PIDUX_CHAT !== '0') {
 			await sleep(300);
 		}
 		await win.keyboard.type(text, { delay: 12 });
+		// A typed `/` opens the completion list, and Enter while it is open accepts a completion
+		// rather than sending — which is how `@pidux /history` sat in the box, unanswered-looking,
+		// while everyone blamed the handler. Close the list, then send.
+		if (await win.locator('.suggest-widget').first().isVisible().catch(() => false)) {
+			await win.keyboard.press('Escape');
+			await sleep(150);
+			if (await win.locator('.suggest-widget').first().isVisible().catch(() => false)) {
+				await win.keyboard.press('Escape');
+				await sleep(150);
+			}
+		}
 		await win.keyboard.press('Enter');
+		// And check it actually left the box. A message that never got sent looks exactly like a
+		// command that was ignored, and the second of those is a product bug while this one is the
+		// proof's own problem.
+		let left = false;
+		for (let i = 0; i < 12; i++) {
+			const still = await aux.locator('.chat-input-container').innerText().catch(() => '');
+			left = !still.includes(text.slice(-24));
+			if (left) { break; }
+			await sleep(400);
+		}
+		if (!left) {
+			console.log('typed text stayed in the input', JSON.stringify(text), '— suggest widget was visible:', await win.locator('.suggest-widget').first().isVisible().catch(() => false));
+		}
 	};
 
 	// Counting elements that contain the word counts the person's own message, which the pane
@@ -1122,7 +1172,18 @@ if (process.env.PIDUX_CHAT !== '0') {
 	// "what has this agent said", via F1, and it is the affordance that must work today; rendering
 	// the record back into vscode's Chat pane is the one blocked by gap 16, and is recorded rather
 	// than hidden.
+	// The transcript panel answers "what has the session the rail is pointing at said", which is a
+	// different thing from who the Chat pane is talking to — after a crash the rail has no selection
+	// at all, so the honest step is to click the row first and then ask the panel about it. That is
+	// also the better claim: it proves the row and the transcript agree, not that two panes happen to
+	// show the same default.
 	await clearToasts();
+	const ownRow = win.locator('.pidux-row-session', { hasText: AGENT_RUN }).first();
+	if (!(await ownRow.isVisible().catch(() => false))) {
+		throw new Error(`the conversation's own row (${AGENT_RUN}) is not in the rail after the crash, so the transcript panel has nothing to be aimed at`);
+	}
+	await ownRow.click();
+	await sleep(1500);
 	await win.keyboard.press('Control+Shift+p');
 	await win.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 20_000 });
 	await win.locator('.quick-input-widget').locator('.monaco-inputbox input').first()
@@ -1138,6 +1199,7 @@ if (process.env.PIDUX_CHAT !== '0') {
 		throw new Error('the transcript panel never showed the word the agent was told — the pane that exists to answer "what has this agent said" is not holding the conversation that just happened');
 	}
 	console.log('transcript holds it : the transcript panel shows the answer the agent gave before the window died');
+	const beforeHistory = Date.now() - 2000;
 	await typeIntoChat('@pidux /history');
 	let recovered = false;
 	for (let i = 0; i < 45; i++) {
@@ -1146,8 +1208,13 @@ if (process.env.PIDUX_CHAT !== '0') {
 		await sleep(1000);
 	}
 	if (!recovered) {
-		results.push(['FAIL', 'after a window reload /history did not render the daemon\'s record of the conversation into the Chat pane (requirements gap 16)']);
-		console.log('history in chat     : /history did not bring the record back into the Chat pane (recorded; the transcript panel above does)');
+		const tail = (await aux.innerText().catch(() => '')).replace(/\s+/g, ' ').slice(-300);
+		// The handler logs the command vscode handed it. If that line says `history`, the bug is in
+		// what the handler did with it; if it is missing, vscode never called the participant with a
+		// command and the bug is in the send path. Those are different files to fix.
+		const heard = exthostSaid(beforeHistory).split('\n').filter(l => /chat command|chat \//.test(l)).slice(-4).join(' | ');
+		results.push(['FAIL', `after a window reload /history did not render the daemon's record into the Chat pane (gap 16) — the pane ends: ${JSON.stringify(tail)}; the handler said: ${JSON.stringify(heard)}`]);
+		console.log('history in chat     : /history did not render into the Chat pane. handler said:', JSON.stringify(heard.slice(-260)));
 	} else {
 		console.log('history recovered   : /history rendered the conversation from the daemon into the pane');
 	}
