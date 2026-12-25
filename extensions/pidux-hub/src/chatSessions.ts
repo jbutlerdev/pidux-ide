@@ -84,28 +84,44 @@ export interface BindingInput {
 	readonly binding?: Binding;
 	/** Whether the daemon still knows that session. `undefined` = nobody asked, so trust it. */
 	readonly bindingAlive?: boolean;
+	/**
+	 * What this window's Chat pane was having before — the fallback when a conversation cannot
+	 * name itself. vscode keeps no transcript of a participant's conversation across a window
+	 * reload: the pane comes back blank, `context.history` comes back empty, and a conversation
+	 * identified by its own history is therefore unfindable at the exact moment it needs to be
+	 * found. The slot is what survives that, and it is why reopening the window and typing
+	 * reaches the agent that was answering you rather than a new one with no memory.
+	 */
+	readonly slot?: Binding;
+	/** Same question as `bindingAlive`, asked of the slot. */
+	readonly slotAlive?: boolean;
 	/** The session the pidux panel is aimed at, if the person clicked one. */
 	readonly aim: Binding | null;
 	/**
-	 * Whether this is the conversation's first turn. The distinction cannot be inferred from a
-	 * missing key — the first turn has no history, so its key has to be built from the request
-	 * text, and every conversation has one by then. It has to be *said*: joining the session the
-	 * person aimed at is right the first time and wrong every time after, because after the
-	 * first turn the rail's selection drifting must not move a half-finished chat to another
-	 * agent.
+	 * Whether this is the conversation's first turn. Joining the session the person aimed at is
+	 * right the first time and wrong every time after, where a drifted rail selection must not
+	 * move an ongoing chat to another agent.
 	 */
 	readonly started: boolean;
 }
 
 export function resolveBinding(input: BindingInput): Resolution {
-	if (input.binding) {
-		if (input.bindingAlive === false) {
-			// A conversation whose agent died gets a new one rather than an input box that
-			// swallows every message. It does NOT fall back to the aim: that would move the
-			// person's half-finished chat to an unrelated agent without saying so.
+	// A conversation's own binding is more specific than the workspace slot, so it wins where
+	// both are known. Either one that the daemon no longer recognises is treated as gone: an
+	// input box that swallows messages is worse than a new agent, and neither recovers by
+	// quietly inheriting the rail's selection, which is how a half-finished chat ends up asking
+	// an unrelated agent about its own problem.
+	const remembered = input.binding ?? input.slot;
+	const alive = input.binding ? input.bindingAlive : input.slotAlive;
+	if (remembered) {
+		if (alive === false) {
 			return { kind: 'create', why: 'the session this conversation was having is no longer known to its daemon' };
 		}
-		return { kind: 'bound', binding: input.binding, why: 'this conversation is already having that session' };
+		return {
+			kind: 'bound',
+			binding: remembered,
+			why: input.binding ? 'this conversation is already having that session' : 'the conversation this window had before is still having it',
+		};
 	}
 	if (input.started && input.aim) {
 		return { kind: 'aim', binding: input.aim, why: 'a chat that has not spoken yet joins the session the panel is aimed at' };
@@ -113,4 +129,26 @@ export function resolveBinding(input: BindingInput): Resolution {
 	return input.started
 		? { kind: 'create', why: 'nothing has been said in this conversation yet, and nothing is aimed at' }
 		: { kind: 'create', why: 'this conversation has no session on record, and a chat half way through does not switch agents' };
+}
+
+/** How many conversations one workspace remembers a session for. See {@link pruneBindings}. */
+export const MAX_BINDINGS = 200;
+
+/**
+ * The remembered bindings, capped. Every conversation a person starts adds an entry keyed by
+ * the sentence they opened it with, and nothing ever removes one — so a workspace used daily
+ * for a year would carry every chat it ever had in profile storage. Past the cap the oldest
+ * go: the person comes back to one of those and gets a fresh agent with the old text still on
+ * screen, which is a worse experience than a small file, but only at conversation number 201.
+ */
+export function pruneBindings(store: Record<string, Binding>, max: number = MAX_BINDINGS): Record<string, Binding> {
+	const keys = Object.keys(store);
+	if (keys.length <= max) {
+		return store;
+	}
+	const kept: Record<string, Binding> = {};
+	for (const key of keys.slice(keys.length - max)) {
+		kept[key] = store[key];
+	}
+	return kept;
 }

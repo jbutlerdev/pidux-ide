@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { conversationKey, keyFromText, resolveBinding, type Binding } from './chatSessions.js';
+import { conversationKey, keyFromText, pruneBindings, resolveBinding, MAX_BINDINGS, type Binding } from './chatSessions.js';
 
 // The shape vscode.d.ts declares: a human turn is a ChatRequestTurn (it has `prompt`), an
 // agent turn is a ChatResponseTurn (it has `response`, no prompt, and no role on either).
@@ -52,6 +52,22 @@ test('the first turn has to be nameable from the sentence alone', () => {
 	assert.equal(keyFromText('   '), '');
 });
 
+test('a workspace does not remember every chat it ever had', () => {
+	const store: Record<string, Binding> = {};
+	for (let i = 0; i < MAX_BINDINGS + 40; i++) {
+		store[`k${String(i)}`] = B('beta', `s${String(i)}`);
+	}
+	const kept = pruneBindings(store);
+	assert.equal(Object.keys(kept).length, MAX_BINDINGS);
+	assert.ok(kept['k239'], 'the recent conversations survive');
+	assert.equal(kept['k3'], undefined, 'the oldest are what go');
+});
+
+test('a workspace under the cap is left exactly as it was', () => {
+	const store = { hello: B('beta', 'one') };
+	assert.deepEqual(pruneBindings(store), store, 'no copy, no reordering, nothing to notice');
+});
+
 const B = (serverId: string, sessionId: string): Binding => ({ serverId, sessionId });
 
 test('a remembered conversation keeps its own session, whatever the rail is pointing at', () => {
@@ -86,6 +102,31 @@ test('a first turn joins the session the panel is aimed at', () => {
 test('a first turn with nothing aimed gets its own session', () => {
 	const r = resolveBinding({ aim: null, started: true });
 	assert.equal(r.kind, 'create');
+});
+
+test('a reloaded window goes back to the agent this window was talking to, not to the rail', () => {
+	// The pane comes back blank, so the conversation cannot name itself: the slot is the only
+	// record of who it was talking to. Without it, reopening the window and typing hands you a
+	// fresh agent with no memory — while the old one is still sitting there holding the answer.
+	const before = B('beta', 'was-answering-me');
+	const r = resolveBinding({ slot: before, slotAlive: true, aim: B('beta', 'whatever-the-rail-selects'), started: true });
+	assert.equal(r.kind, 'bound');
+	assert.deepEqual(r.kind === 'bound' ? r.binding : null, before);
+});
+
+test('a conversation binding outranks the workspace slot', () => {
+	const r = resolveBinding({ binding: B('beta', 'mine'), bindingAlive: true, slot: B('beta', 'someone-elses'), slotAlive: true, aim: null, started: false });
+	assert.equal(r.kind === 'bound' ? r.binding.sessionId : '', 'mine');
+});
+
+test('a dead slot does not hand the chat to the rail either', () => {
+	const r = resolveBinding({ slot: B('beta', 'gone'), slotAlive: false, aim: B('beta', 'selected-now'), started: true });
+	assert.equal(r.kind, 'create');
+});
+
+test('an unknown slot is trusted the way an unknown binding is', () => {
+	const r = resolveBinding({ slot: B('beta', 'x'), aim: null, started: true });
+	assert.equal(r.kind, 'bound');
 });
 
 test('a conversation already under way with nothing on record gets its own session', () => {
