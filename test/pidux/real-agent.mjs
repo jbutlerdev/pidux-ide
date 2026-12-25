@@ -617,6 +617,19 @@ const grab = async (name) => {
 	console.log('shot                :', file);
 };
 
+// The update notice is a bottom-right toast and the rail is on the right, so on a fresh profile it
+// sits over the very rows the proof clicks: Playwright waits out its timeout on an element that is
+// visible, enabled and unreachable. A person gets the close button for free; a harness that never
+// reaches for a mouse has to press it.
+const clearToasts = async () => {
+	for (let i = 0; i < 4; i++) {
+		const close = win.locator('.notification-toast .codicon-close, .notifications-toasts .codicon-close').first();
+		if (!(await close.isVisible().catch(() => false))) { return; }
+		await close.click({ timeout: 2000 }).catch(() => {});
+		await win.waitForTimeout(400);
+	}
+};
+await clearToasts();
 await row.click();
 if (!process.env.PIDUX_INVOLVED) {
 	// Nothing to open: auto mode applied the edit itself, so the honest picture is the rail
@@ -771,12 +784,33 @@ if (process.env.PIDUX_CHAT !== '0') {
 		await win.keyboard.press('Enter');
 	};
 
+	// Counting elements that contain the word counts the person's own message, which the pane
+	// renders too — so "the first reply already said it" was true before the agent had spoken, and
+	// any recall answer would have been credited to the conversation that was thrown away. What is
+	// evidence is the word appearing in what came *after* the question.
 	const countText = async (re) => aux.getByText(re).count();
+	// What the agent itself said, read from the daemon's record rather than the screen. The pane
+	// renders the person's question as well as the answer, so a count over the pane reports the
+	// word as present before the agent has spoken — which made an echo indistinguishable from
+	// recall, the exact thing this proof has to keep apart.
+	const agentSaid = async (word) => {
+		const got = await call('GET', `/api/sessions/${sessionId}/messages`);
+		const rows = Array.isArray(got) ? got : (got?.messages ?? []);
+		return rows.filter(m => (m.role ?? m.entry?.message?.role) === 'assistant')
+			.map(m => m.text ?? m.entry?.message?.content ?? '')
+			.filter(t => typeof t === 'string' && t.includes(word)).length;
+	};
+	const countInReplies = async (asked, word) => {
+		const all = (await aux.innerText().catch(() => '')).replace(/\s+/g, ' ');
+		const at = all.lastIndexOf(String(asked).replace(/\s+/g, ' '));
+		const replies = at < 0 ? all : all.slice(at + String(asked).replace(/\s+/g, ' ').length);
+		return (replies.match(new RegExp(word, 'g')) || []).length;
+	};
 
 	// The participant talks to the session the panel is aimed at, so aim it the way a
 	// person would: click the row.
 	const row = win.locator('.pidux-row-session', { hasText: AGENT_RUN }).first();
-	if (await row.isVisible().catch(() => false)) { await row.click(); await sleep(1200); }
+	if (await row.isVisible().catch(() => false)) { await clearToasts(); await row.click(); await sleep(1200); }
 
 	// Which session a turn reached, and in which role, is answered by the daemon rather
 	// than by the screen. A pane that renders the question you just typed looks exactly
@@ -873,11 +907,13 @@ if (process.env.PIDUX_CHAT !== '0') {
 	if (onScreen < 2) {
 		throw new Error(`the daemon has both turns but the Chat pane shows the exchange ${String(onScreen)} time(s) — a conversation with only one half visible is not a chat`);
 	}
-	// Nothing said before the reload may contain the word, or the recall check afterwards cannot
-	// tell a resumed conversation from an agent that simply repeated the instruction back.
-	const echoed = await findRow(WORD, 'assistant');
-	if (echoed) {
-		throw new Error(`the first reply already contained ${JSON.stringify(WORD)} — the agent echoed the instruction, so a recall answer after the reload would prove nothing about which conversation it came from`);
+	// A model that repeats the instruction back is not a defect and refusing the run for it would
+	// just make the proof fragile to phrasing. What has to be impossible is the word appearing in
+	// an assistant message *after* the follow-up question, since the question does not name it — so
+	// the count is taken here and required to move, and an echo in the first turn costs nothing.
+	const echoesBefore = await agentSaid(WORD);
+	if (echoesBefore > 0) {
+		console.log('note              : the first reply repeated the word back; the recall check counts new answers, not existing ones');
 	}
 	console.log('chat answered       : cold send — prompt and reply recorded on the daemon, both in the pane');
 	await grab('chat');
@@ -942,15 +978,16 @@ if (process.env.PIDUX_CHAT !== '0') {
 
 	const beforeFollow = await countText(new RegExp(WORD));
 	await typeIntoChat('What word did I ask you to remember? Reply with just the word.');
-	// The only way an assistant row comes to contain the word is the agent saying it:
-	// nothing else in this run ever puts that token in a reply.
-	let recalled = null;
+	// A NEW assistant message containing the word, counted on the daemon rather than the screen —
+	// the question never names the token, so only the agent's own answer can put it there.
+	let grew = false;
 	for (let i = 0; i < 150; i++) {
-		recalled = await findRow(WORD, 'assistant');
-		if (recalled) { break; }
+		grew = (await agentSaid(WORD)) > echoesBefore;
+		if (grew) { break; }
 		await sleep(1000);
 	}
-	if (!recalled) {
+	const recalled = await findRow(WORD, 'assistant');
+	if (!grew || !recalled) {
 		throw new Error(`after the reload the agent could not say which word it was given — the window reconnected to a session, `
 			+ `just not the one that had been listening, so the chat is not resumable`);
 	}
