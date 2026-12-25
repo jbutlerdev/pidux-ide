@@ -327,6 +327,10 @@ const app = await _electron.launch({
 		'--force-prefers-reduced-motion',
 	],
 });
+const appLog = fs.openSync(path.join(BETA, 'app.log'), 'w');
+app.process()?.stdout?.on('data', (b) => fs.appendFileSync(appLog, b));
+app.process()?.stderr?.on('data', (b) => fs.appendFileSync(appLog, b));
+
 const win = await app.firstWindow();
 const noise = [];
 win.on('console', m => {
@@ -345,7 +349,20 @@ async function check(name, fn) {
 		results.push(['FAIL', `${name} — ${String(err.message || err).split('\n')[0]} [${path.basename(file)}]`]);
 	}
 }
-const visible = (selector, timeout = 60000) => win.locator(selector).first().waitFor({ state: 'visible', timeout });
+const visible = async (selector, timeout = 60_000) => {
+	try {
+		await win.locator(selector).first().waitFor({ state: 'visible', timeout });
+	} catch {
+		// "It never appeared" is worth nothing on its own: whether the daemon has the thing,
+		// and what the pane is showing instead, is what tells a missing frame apart from a
+		// folded state that chose not to paint it.
+		const rail = (await win.locator('.pidux-list').first().innerText().catch(() => '(no rail)'))
+			.replace(/\s+/g, ' ').slice(0, 300);
+		const queue = await call('GET', '/api/changes?limit=50').catch(() => ({ status: 0, json: null }));
+		throw new Error(`${selector} never became visible in ${String(Math.round(timeout / 1000))}s — the rail shows `
+			+ `${JSON.stringify(rail)}; the daemon's queue answers ${queue.status} ${JSON.stringify(queue.json).slice(0, 260)}`);
+	}
+};
 
 // ---------------------------------------------------------------------------
 // The real run: a real daemon, a real pi child, a real model. Nothing here
@@ -598,6 +615,209 @@ await win.locator('.pidux-row-transcript-agent, .pidux-row-transcript-user, .pid
 	.first().waitFor({ state: 'visible', timeout: 90_000 });
 console.log('transcript rows     :', await win.locator('.pidux-row-transcript-agent, .pidux-row-transcript-user, .pidux-row-transcript-tool').count());
 await grab('transcript');
+
+// ---------------------------------------------------------------------------
+// The Chat pane. Everything else here reads the daemon or the DOM of a pane we
+// own; this drives vscode's own chat widget — the surface a person reaches for
+// first, and the one no test in this repo had ever sent a message through. Three
+// claims, in order:
+//
+//   1. typing in Chat reaches the daemon and a real model answers in the pane;
+//   2. the conversation is still on screen after a window reload (durable record);
+//   3. the agent still knows what it was told — a follow-up that only makes sense
+//      against the first turn, answered correctly, means the window came back to
+//      the *same* session. That is the whole meaning of "resumable".
+//
+// Tokens are counted, not matched once: the user's own turn contains the words it
+// asked for, so "is the word on screen" would be answered by the question itself.
+// ---------------------------------------------------------------------------
+if (process.env.PIDUX_CHAT !== '0') {
+	const WORD = `pidux${Math.random().toString(36).slice(2, 8)}`;
+	const ACK = `ready${Math.random().toString(36).slice(2, 6)}`;
+	const aux = win.locator('.part.auxiliarybar');
+
+	const openChat = async () => {
+		if (await aux.locator('.chat-input-container').first().isVisible().catch(() => false)) { return; }
+		await win.keyboard.press('Control+Alt+i');
+		await aux.locator('.chat-input-container').first().waitFor({ state: 'visible', timeout: 20_000 });
+	};
+
+	// Whatever is modal in this window sits on top of the Chat pane, and a person cannot type
+	// into a chat that is behind it — so the thing gets named in the log before it gets closed.
+	const clearModal = async (label) => {
+		const dlg = win.locator('.monaco-dialog-modal-block');
+		if (!(await dlg.first().isVisible().catch(() => false))) { return; }
+		const txt = (await dlg.first().innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 220);
+		console.log(`modal (${label})     :`, JSON.stringify(txt));
+		const primary = dlg.locator('.dialog-buttons .monaco-button').first();
+		if (await primary.isVisible().catch(() => false)) {
+			await primary.click().catch(() => { });
+		} else {
+			await win.keyboard.press('Escape');
+		}
+		await sleep(900);
+	};
+
+	const typeIntoChat = async (text) => {
+		await clearModal('before typing');
+		await aux.locator('.chat-input-container').first().click();
+		// Chat's input is a Monaco editor: keystrokes land wherever the caret actually is,
+		// and a click on the container does not guarantee the editor has it.
+		for (let i = 0; i < 10; i++) {
+			const focused = await win.evaluate(() => {
+				const el = document.activeElement;
+				const box = document.querySelector('.part.auxiliarybar .chat-input-container');
+				return !!el && !!box && (box === el || box.contains(el));
+			});
+			if (focused) { break; }
+			await aux.locator('.chat-input-container .monaco-editor').first().click({ force: true }).catch(() => { });
+			await sleep(300);
+		}
+		await win.keyboard.type(text, { delay: 12 });
+		await win.keyboard.press('Enter');
+	};
+
+	const countText = async (re) => aux.getByText(re).count();
+
+	// The participant talks to the session the panel is aimed at, so aim it the way a
+	// person would: click the row.
+	const row = win.locator('.pidux-row-session', { hasText: 'real agent run' }).first();
+	if (await row.isVisible().catch(() => false)) { await row.click(); await sleep(1200); }
+
+	// Which session a turn reached, and in which role, is answered by the daemon rather
+	// than by the screen. A pane that renders the question you just typed looks exactly
+	// like a pane the agent replied to — an earlier version of this check counted the
+	// occurrences of a token that the request itself contained, and called that a reply.
+	const findRow = async (token, role) => {
+		const list = await call('GET', '/api/sessions?limit=200');
+		const sessions = Array.isArray(list.json?.sessions) ? list.json.sessions : (Array.isArray(list.json) ? list.json : []);
+		for (const s of sessions) {
+			const m = await call('GET', `/api/sessions/${encodeURIComponent(String(s.id))}/messages?limit=300`);
+			const rows = Array.isArray(m.json?.messages) ? m.json.messages : (Array.isArray(m.json) ? m.json : []);
+			for (const r of rows) {
+				const blob = JSON.stringify(r);
+				if (!blob.includes(token)) { continue; }
+				const isAssistant = /"(role|type|who|sender)"\s*:\s*"(assistant|agent|model)"/.test(blob);
+				const isUser = /"(role|type|who|sender)"\s*:\s*"(user|human|you)"/.test(blob);
+				if (role === 'assistant' && !isAssistant) { continue; }
+				if (role === 'user' && !isUser) { continue; }
+				return s;
+			}
+		}
+		return null;
+	};
+
+	const aimed = (await win.locator('.pidux-row-session[data-selected="true"]').first().innerText()
+		.catch(() => '(none)')).replace(/\s+/g, ' ').slice(0, 60);
+	console.log('chat aimed at       :', aimed);
+	await openChat();
+
+	// The cold send is the whole feature as far as a person is concerned: open the window,
+	// type a sentence, get an answer. An earlier version of this proof poked the participant
+	// picker before the first send and then declared chat working — but a pane that only
+	// replies after you have fiddled with its pickers is not one a beta tester can start a
+	// conversation in. So the first message goes out with nothing touched, and the daemon
+	// (not the screen, which will happily show your own message back to you) is the arbiter.
+	const paneDiag = async () => JSON.stringify({
+		toolbars: (await aux.locator('.chat-input-toolbars').first().innerText().catch(() => '(none)'))
+			.replace(/\s+/g, ' ').slice(0, 120),
+		pane: (await aux.innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 260),
+		// A toast is how the extension says "something of mine failed", and it floats over a
+		// different part of the window than the pane being inspected — so without this the one
+		// line that names the cause is exactly the line the diagnostic does not read.
+		toast: (await win.locator('.notification-toast').first().innerText().catch(() => '(none)'))
+			.replace(/\s+/g, ' ').slice(0, 200),
+	});
+
+	console.log('stage               : chat — cold first turn, nothing touched');
+	await typeIntoChat(`Remember this word exactly: ${WORD}. Now reply with exactly: ${ACK}`);
+
+	if (await aux.getByText('Pick a session').first().isVisible().catch(() => false)) {
+		throw new Error('the Chat pane refused to talk to anyone — it only gets a session from a clicked row in the rail, so a fresh window has a Chat pane with nothing to say to');
+	}
+
+	let promptSession = null;
+	let replySession = null;
+	for (let i = 0; i < 150; i++) {
+		promptSession = promptSession ?? await findRow(WORD, 'user');
+		replySession = replySession ?? await findRow(ACK, 'assistant');
+		if (promptSession && replySession) { break; }
+		if (i === 44 && !promptSession && process.env.PIDUX_CHAT_SKIP_COLD !== '1') {
+			// 45s with nothing on the daemon means the request never left the window. Say what
+			// the pane is showing before failing, because every cause of that looks the same
+			// from outside: no model chosen, no participant bound, request silently dropped.
+			throw new Error(`a message typed into a freshly opened Chat pane reached neither the daemon nor an answer — ${await paneDiag()}`);
+		}
+		await sleep(1000);
+	}
+	if (!promptSession) {
+		throw new Error(`the Chat pane showed the message but the daemon never recorded it as a turn — ${await paneDiag()}`);
+	}
+	if (!replySession) {
+		throw new Error(`the agent never answered — the prompt reached ${JSON.stringify(promptSession.name ?? promptSession.id)} but no assistant row mentions ${ACK}, and the pane says ${await paneDiag()}`);
+	}
+	if (String(promptSession.id) !== String(sessionId) || String(replySession.id) !== String(sessionId)) {
+		throw new Error(`the Chat pane talked to the wrong session: the turn went to ${JSON.stringify(promptSession.name ?? promptSession.id)} `
+			+ `while the panel was aimed at ${JSON.stringify(aimed)} / the run under test is ${JSON.stringify(sessionId)}`);
+	}
+	let onScreen = 0;
+	for (let i = 0; i < 30; i++) {
+		onScreen = await countText(new RegExp(ACK));
+		if (onScreen >= 2) { break; }
+		await sleep(1000);
+	}
+	if (onScreen < 2) {
+		throw new Error(`the daemon has both turns but the Chat pane shows the exchange ${String(onScreen)} time(s) — a conversation with only one half visible is not a chat`);
+	}
+	console.log('chat answered       : cold send — prompt and reply recorded on the daemon, both in the pane');
+	await grab('chat');
+
+	console.log('stage               : chat — reloading the window');
+	await win.keyboard.press('Control+Shift+p');
+	await win.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 20_000 });
+	await win.locator('.quick-input-widget').locator('.monaco-inputbox input').first()
+		.fill('>Reload Window', { timeout: 15_000 });
+	await win.keyboard.press('Enter');
+	await win.locator('.pidux-list:not(:empty), .pidux-empty').first().waitFor({ state: 'visible', timeout: 180_000 });
+	await sleep(6000);
+	await clearModal('after reload');
+	await openChat();
+	if ((await countText(new RegExp(WORD))) === 0) {
+		throw new Error('after a window reload the Chat pane had forgotten the conversation — nothing durable is kept, so closing the window ends the chat');
+	}
+	console.log('after reload        : the conversation is still on screen');
+
+	const beforeFollow = await countText(new RegExp(WORD));
+	await typeIntoChat('What word did I ask you to remember? Reply with just the word.');
+	// The only way an assistant row comes to contain the word is the agent saying it:
+	// nothing else in this run ever puts that token in a reply.
+	let recalled = null;
+	for (let i = 0; i < 150; i++) {
+		recalled = await findRow(WORD, 'assistant');
+		if (recalled) { break; }
+		await sleep(1000);
+	}
+	if (!recalled) {
+		throw new Error(`after the reload the agent could not say which word it was given — the window reconnected to a session, `
+			+ `just not the one that had been listening, so the chat is not resumable`);
+	}
+	if (String(recalled.id) !== String(sessionId)) {
+		throw new Error(`after the reload the Chat pane was talking to ${JSON.stringify(recalled.name ?? recalled.id)} instead of the session `
+			+ `that had been given the word (${JSON.stringify(sessionId)}), so a reopened chat is a different conversation`);
+	}
+	let saidOnScreen = 0;
+	for (let i = 0; i < 30; i++) {
+		saidOnScreen = await countText(new RegExp(WORD));
+		if (saidOnScreen > beforeFollow) { break; }
+		await sleep(1000);
+	}
+	if (saidOnScreen <= beforeFollow) {
+		throw new Error(`the reopened chat got an answer from the agent but the Chat pane never showed it (${String(saidOnScreen)} occurrences, `
+			+ `same as before asking), so the reopened pane is a dead input box`);
+	}
+	console.log('resumable           : the agent repeated the word across a window reload (same daemon session)');
+	await grab('chat-resumed');
+}
 
 clearInterval(keepAlive);
 peer.close();

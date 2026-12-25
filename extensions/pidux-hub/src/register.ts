@@ -37,6 +37,7 @@ import {
   type ChatTarget,
   type TranscriptRow,
 } from './chatParticipant.js';
+import { conversationKey, resolveBinding } from './chatSessions.js';
 
 const SCHEME = 'pidux';
 const CONFIG_SECTION = 'pidux';
@@ -79,7 +80,12 @@ export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel('pidux');
   context.subscriptions.push(output);
   const log = (msg: string, err?: unknown) => {
-    output.appendLine(err ? `${msg}: ${err instanceof Error ? err.message : String(err)}` : msg);
+    const line = err ? `${msg}: ${err instanceof Error ? err.message : String(err)}` : msg;
+    output.appendLine(line);
+    // The output channel is invisible to a harness, a CI log and a bug report; the extension
+    // host's console reaches all three, and a silent Chat pane is exactly the case where
+    // "look in the Output panel" is not an answer.
+    console.log(`pidux-hub: ${line}`);
   };
 
   // "View" on a change row: the proposal is shown here, because a text document
@@ -196,7 +202,15 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     });
 
-  /** Perform a builder's request against a configured server, as the daemon answers it. */
+  /**
+   * A request against a configured server, signed with that server's bearer token, and only
+   * for the routes the panels are allowed to ask for.
+   *
+   * The whitelist is not a courtesy: pidux._bridge.request hands this command's caller a
+   * request signed with the user's token, and any extension can executeCommand. Creating a
+   * session is on the list (the daemon owns what `cwd` means); reading one whole session row
+   * is not, so the chat binding asks "is that session still here" of the fleet list instead.
+   */
   const performFor = async (
     serverId: string,
     request: { method: string; path: string; query?: Record<string, string | number>; body?: unknown },
@@ -207,8 +221,6 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     const refused = bridgeRequestError(request);
     if (refused) {
-      // Not a courtesy: this command runs with the user's bearer token and any
-      // extension can call executeCommand. See BRIDGE_ROUTES in types.ts.
       return { status: 0, body: { error: refused } };
     }
     const headers: Record<string, string> = {
@@ -570,6 +582,30 @@ export function activate(context: vscode.ExtensionContext): void {
   };
   context.subscriptions.push(vscode.lm.registerLanguageModelChatProvider(PIDUX_VENDOR, modelProvider));
 
+  /**
+   * Which session a Chat conversation is talking to, remembered across window reloads.
+   *
+   * vscode gives a participant the conversation's history and nothing else — no id — so the
+   * first sentence the person typed is its name (see chatSessions.ts). Come back to a
+   * reloaded window and the same name finds the same daemon session, which is the difference
+   * between a chat that resumes and a pane that restarts the conversation with an agent that
+   * has never heard of you.
+   */
+  const CHAT_BINDINGS_KEY = 'pidux.chat.bindings';
+
+  const chatSessionName = (said: string): string => {
+    const text = said.replace(/\s+/g, ' ').trim();
+    return text ? text.slice(0, 48) : 'chat';
+  };
+
+  /** The conversation as vscode sees it: the only handle a participant gets on its own past. */
+  const historyOf = (c: unknown): readonly { readonly role?: unknown; readonly message?: unknown }[] => {
+    const history = (c as { readonly history?: unknown } | undefined)?.history;
+    return Array.isArray(history)
+      ? history as readonly { readonly role?: unknown; readonly message?: unknown }[]
+      : [];
+  };
+
   const chatTarget = async (): Promise<ChatTarget | null> => {
     try {
       const got: unknown = await vscode.commands.executeCommand('pidux.chat.target');
@@ -579,6 +615,65 @@ export function activate(context: vscode.ExtensionContext): void {
       // No workbench to ask (a unit test, or a window without the contribution).
       return null;
     }
+  };
+
+  const resolveChatTarget = async (
+    history: readonly { readonly role?: unknown; readonly message?: unknown }[],
+    said: string,
+  ): Promise<ChatTarget | null> => {
+    const key = conversationKey(history);
+    const store = context.workspaceState.get<Record<string, ChatTarget>>(CHAT_BINDINGS_KEY, {});
+    const remembered = key ? store[key] : undefined;
+
+    // One list request, and only when a conversation is being resumed. Probing the daemon on
+    // every turn for a session nobody doubts would be worse than trusting the record — which is
+    // what resolveBinding reading `bindingAlive: undefined` as "carry on" is for.
+    let rememberedAlive: boolean | undefined;
+    if (remembered) {
+      const listed = await performFor(remembered.serverId, { method: 'GET', path: '/api/sessions', query: { limit: 500 } });
+      const rows = Array.isArray((listed.body as { sessions?: unknown })?.sessions)
+        ? (listed.body as { sessions: Array<{ id?: unknown }> }).sessions
+        : [];
+      rememberedAlive = rows.some((row) => String(row.id ?? '') === remembered.sessionId);
+    }
+
+    const aim = await chatTarget();
+    const r = resolveBinding({ key, binding: remembered, bindingAlive: rememberedAlive, aim });
+    if (r.kind !== 'create') {
+      if (key && !remembered) {
+        // Written down once, on the turn that proves the conversation exists, so a reload has
+        // something to come back to. A binding already on file is left alone: the conversation
+        // keeps its agent even if the rail's selection has since drifted elsewhere.
+        store[key] = r.binding;
+        void context.workspaceState.update(CHAT_BINDINGS_KEY, store);
+        log(`chat is having ${r.binding.sessionId} on ${r.binding.serverId} — ${r.why}`);
+      }
+      return r.binding;
+    }
+
+    const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const serverId = aim?.serverId ?? (servers.keys().next().value ?? '');
+    if (!cwd || !serverId) {
+      log(`chat could not start a session: ${r.why} (${cwd ? 'folder ok' : 'no folder opened'}, server ${serverId || 'none'})`);
+      return aim;
+    }
+    const made = await performFor(serverId, {
+      method: 'POST',
+      path: '/api/sessions',
+      body: { cwd, name: chatSessionName(said || key.split('\u0000')[1] ?? 'chat') },
+    });
+    const body = made.body as { id?: unknown; session?: { id?: unknown } } | undefined;
+    const created = { serverId, sessionId: String(body?.id ?? body?.session?.id ?? '') };
+    if (made.status < 200 || made.status >= 300 || !created.sessionId) {
+      log(`chat could not start a session (status ${String(made.status)}) — ${r.why}`);
+      return aim;
+    }
+    if (key) {
+      store[key] = created;
+      void context.workspaceState.update(CHAT_BINDINGS_KEY, store);
+    }
+    log(`chat started ${created.sessionId} in ${cwd} — ${r.why}`);
+    return created;
   };
   // `vscode.chat` is missing entirely on a build whose Chat contribution did not
   // load, and a participant that fails to register leaves the user with an empty
@@ -609,7 +704,10 @@ export function activate(context: vscode.ExtensionContext): void {
     return texts;
   };
 
-  const chatParticipant = chatApi?.createChatParticipant('pidux.agent', async (request, _context, stream, token) => {
+  const chatParticipant = chatApi?.createChatParticipant('pidux.agent', async (request, chatContext, stream, token) => {
+      // First line of the handler. A Chat pane that swallows a message is silent about whether
+      // the request ever arrived, and that distinction decides which of the causes it is.
+      log(`chat request: ${request.command ?? 'prompt'}, ${String(request.message?.length ?? 0)} chars, ${String(request.references?.length ?? 0)} references`);
       if (request.command === HISTORY_COMMAND) {
         // pidux: "show me the conversation so far". The daemon holds the only
         // record of it — vscode chat sessions carry no pidux session id, and this
@@ -618,7 +716,7 @@ export function activate(context: vscode.ExtensionContext): void {
         // cannot hand the Chat view a session of its own. The participant is the
         // supported way to put content in that pane, so the daemon's real rows are
         // rendered verbatim rather than a placeholder standing in for them.
-        const target = await chatTarget();
+        const target = await resolveChatTarget(historyOf(chatContext), '');
         if (!target) {
           stream.markdown('Pick a session in the pidux panel first, then ask for its history.');
           return;
@@ -644,7 +742,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       await runChatTurn(
         {
-          target: chatTarget,
+          target: () => resolveChatTarget(historyOf(chatContext), request.message ?? ''),
           prompt: (t, text, images) =>
             performFor(t.serverId, {
               method: 'POST',
@@ -699,6 +797,7 @@ export function activate(context: vscode.ExtensionContext): void {
     });
     chatParticipant.iconPath = new vscode.ThemeIcon('rocket');
   context.subscriptions.push(chatParticipant);
+  log('@pidux participant registered');
   } catch (err) {
     log('chat participant could not be registered', err);
     void vscode.window.showWarningMessage(
