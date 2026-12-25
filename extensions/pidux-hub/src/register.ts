@@ -672,15 +672,18 @@ export function activate(context: vscode.ExtensionContext): void {
     const aim = await chatTarget();
     const started = history.length === 0; // of the turns *before* this one — see the caller
     const r = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, slot, slotAlive, aim, started });
-    const keep = (binding: ChatTarget) => {
+    const keep = async (binding: ChatTarget) => {
       if (key) {
         store[key] = binding;
-        void context.workspaceState.update(CHAT_BINDINGS_KEY, pruneBindings(store));
+        // Awaited rather than fired. A second message that arrives before the record lands reads
+        // "no binding", starts a second agent for the same conversation, and leaves the first one
+        // running with nobody left to reap it.
+        await context.workspaceState.update(CHAT_BINDINGS_KEY, pruneBindings(store));
       }
       if (slot?.sessionId !== binding.sessionId || slot?.serverId !== binding.serverId) {
         // The slot is what a reloaded window comes back to, so it is written whenever the chat
         // moves — and only then, because a storage write on every message buys nothing.
-        void context.workspaceState.update(CHAT_SLOT_KEY, binding);
+        await context.workspaceState.update(CHAT_SLOT_KEY, binding);
       }
     };
 
@@ -688,7 +691,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (key && !remembered) {
         log(`chat is having ${r.binding.sessionId} on ${r.binding.serverId} — ${r.why}`);
       }
-      keep(r.binding);
+      await keep(r.binding);
       return r.binding;
     }
 
@@ -723,7 +726,7 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.window.showWarningMessage(`pidux: the daemon would not start a session for this chat (status ${String(made.status)}).`);
       return null; // as above — an unrelated agent is worse than none
     }
-    keep(created);
+    await keep(created);
     log(`chat started ${created.sessionId} in ${cwd} — ${r.why}`);
     return created;
   };
