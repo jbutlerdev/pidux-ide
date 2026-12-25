@@ -1,7 +1,7 @@
-/*----------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
- *----------------------------------------------------------------------------------------*/
+ *--------------------------------------------------------------------------------------------*/
 
 /**
  * Which agent a Chat conversation is talking to, and how it survives a window reload.
@@ -20,10 +20,15 @@
  * different agent because the rail's selection drifted would be worse than no binding at all.
  */
 
-/** The shape of `context.history` entries this module can see; nothing here imports vscode. */
+/**
+ * The two history entries a participant is given, as `vscode.d.ts` actually declares them:
+ * `ChatRequestTurn` carries a `prompt` and `ChatResponseTurn` carries a `response` array.
+ * Neither has a `role` — that is a workbench-side field — so "is this something the person
+ * said" can only be answered by the presence of the text itself. Asking for a `role` here
+ * would have made every key empty and the whole binding quietly inert.
+ */
 export interface ChatTurnLike {
-	readonly role?: unknown;
-	readonly message?: unknown;
+	readonly prompt?: unknown;
 }
 
 export interface Binding {
@@ -40,15 +45,12 @@ const KEY_MAX = 160;
  */
 export function conversationKey(history: readonly ChatTurnLike[]): string {
 	for (const turn of history) {
-		if (turn.role !== 'user') {
+		if (typeof turn.prompt !== 'string') {
+			// An agent turn has no prompt; a turn whose prompt is not text cannot name a
+			// conversation, and must not become one's permanent identity.
 			continue;
 		}
-		if (typeof turn.message !== 'string') {
-			// A turn that is not text — an attachment, a tool call, whatever the widget grows
-			// next — cannot name a conversation, and must not become its permanent identity.
-			continue;
-		}
-		const text = turn.message.replace(/\s+/g, ' ').trim();
+		const text = turn.prompt.replace(/\s+/g, ' ').trim();
 		if (!text) {
 			continue;
 		}

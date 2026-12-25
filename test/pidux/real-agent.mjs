@@ -356,11 +356,22 @@ const visible = async (selector, timeout = 60_000) => {
 		// "It never appeared" is worth nothing on its own: whether the daemon has the thing,
 		// and what the pane is showing instead, is what tells a missing frame apart from a
 		// folded state that chose not to paint it.
-		const rail = (await win.locator('.pidux-list').first().innerText().catch(() => '(no rail)'))
-			.replace(/\s+/g, ' ').slice(0, 300);
+		// Row by row, not one blob of pane text: "the row is not there" and "the row is there
+		// under a session the pane is not showing" read identically in a blob, and are entirely
+		// different bugs.
+		const rowDump = async (cls) => {
+			const texts = await win.locator(cls).allInnerTexts().catch(() => []);
+			return `${String(texts.length)} ${cls}: ${JSON.stringify(texts.map((t) => t.replace(/\s+/g, ' ').trim().slice(0, 60)))}`;
+		};
+		const rail = [
+			await rowDump('.pidux-row-session'),
+			await rowDump('.pidux-row-change'),
+			await rowDump('.pidux-row-mission'),
+		].join(' | ');
 		const queue = await call('GET', '/api/changes?limit=50').catch(() => ({ status: 0, json: null }));
-		throw new Error(`${selector} never became visible in ${String(Math.round(timeout / 1000))}s — the rail shows `
-			+ `${JSON.stringify(rail)}; the daemon's queue answers ${queue.status} ${JSON.stringify(queue.json).slice(0, 260)}`);
+		throw new Error(`${selector} never became visible in ${String(Math.round(timeout / 1000))}s — ${rail}; `
+			+ `the selected row is ${JSON.stringify((await win.locator('.pidux-row-session[data-selected="true"]').first().innerText().catch(() => '(none)')).replace(/\s+/g, ' ').slice(0, 80))}; `
+			+ `the daemon's queue answers ${queue.status} ${JSON.stringify(queue.json).slice(0, 260)}`);
 	}
 };
 
@@ -785,6 +796,11 @@ if (process.env.PIDUX_CHAT !== '0') {
 	await win.locator('.quick-input-widget').locator('.monaco-inputbox input').first()
 		.fill('>Reload Window', { timeout: 15_000 });
 	await win.keyboard.press('Enter');
+	// The shutdown veto is what was silently eating this reload a moment ago: with a chat
+	// request in flight the window does not reload until the dialog is answered, and the
+	// assertions that followed were looking at the untouched page and calling it durability.
+	await sleep(2000);
+	await clearModal('shutdown veto');
 	await win.locator('.pidux-list:not(:empty), .pidux-empty').first().waitFor({ state: 'visible', timeout: 180_000 });
 	await sleep(6000);
 	const stillNonce = await win.evaluate(() => window.__piduxProofNonce);

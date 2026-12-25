@@ -1,13 +1,15 @@
-/*----------------------------------------------------------------------------------------
+/*---------------------------------------------------------------------------------------------
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
- *----------------------------------------------------------------------------------------*/
+ *--------------------------------------------------------------------------------------------*/
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { conversationKey, resolveBinding, type Binding } from './chatSessions.js';
 
-const user = (message: string) => ({ role: 'user', message });
-const assistant = (message: string) => ({ role: 'assistant', message });
+// The shape vscode.d.ts declares: a human turn is a ChatRequestTurn (it has `prompt`), an
+// agent turn is a ChatResponseTurn (it has `response`, no prompt, and no role on either).
+const user = (prompt: string) => ({ prompt });
+const assistant = (text: string) => ({ response: [{ value: { value: text } }] });
 
 test('conversationKey: nothing has been said, so there is nothing to resume', () => {
 	assert.equal(conversationKey([]), '');
@@ -35,8 +37,8 @@ test('conversationKey: two chats that start with the same 160 characters are sti
 });
 
 test('conversationKey: a turn that is not text does not become the identity', () => {
-	assert.equal(conversationKey([{ role: 'user' }, user('real question')]), `${'real question'.length}\u0000real question`);
-	assert.equal(conversationKey([{ role: 'user', message: 42 }]), '');
+	assert.equal(conversationKey([{}, user('real question')]), `${'real question'.length}\u0000real question`);
+	assert.equal(conversationKey([{ prompt: 42 }]), '');
 });
 
 const B = (serverId: string, sessionId: string): Binding => ({ serverId, sessionId });
