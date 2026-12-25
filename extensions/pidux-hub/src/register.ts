@@ -710,8 +710,6 @@ export function activate(context: vscode.ExtensionContext): void {
     log(`chat started ${created.sessionId} in ${cwd} — ${r.why}`);
     return created;
   };
-    return created;
-  };
   // `vscode.chat` is missing entirely on a build whose Chat contribution did not
   // load, and a participant that fails to register leaves the user with an empty
   // auxiliary bar and no explanation. Both cases say so rather than going quiet.
