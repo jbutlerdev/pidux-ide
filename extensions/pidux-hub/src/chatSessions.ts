@@ -176,3 +176,45 @@ export function chatFallbackTarget(folder: {
 	const serverId = serverKeys[0] ?? '';
 	return cwd && serverId ? { serverId, cwd } : null;
 }
+
+/**
+ * Which of the daemon's sessions a chat could actually speak to — or `undefined`, meaning nobody
+ * answered, which is not the same answer and must not be treated as one.
+ *
+ * Three things this has to get right, each of which was got wrong once:
+ *
+ * `GET /api/sessions` answers with a **bare array** (each row is a `db.Session`, not an
+ * envelope). Reading `body.sessions` off it yields `undefined`, which read as "no sessions" made
+ * every binding look dead, so every message opened a fresh agent and the whole durability feature
+ * was inert while its tests still passed — they were testing the rules, not the wire.
+ *
+ * A non-2xx (a rotated token, Cloudflare Access, a tunnel blip, `status: 0` for unreachable) is
+ * not an empty list either. The difference between "nobody is chatting" and "nobody answered" is
+ * the difference between keeping a conversation's agent and destroying it — and with two daemons
+ * configured, destroying it migrates the conversation to the other machine.
+ *
+ * And `mode` matters: the sweep adopts every transcript in the sessions dir as a `history` row,
+ * the daemon holds its record, and a prompt to one is a 409 forever. Listing it as answerable is
+ * how a chat binds itself to a dead transcript and spends every later message getting refused.
+ */
+export function promptableIds(body: unknown, status: number): Set<string> | undefined {
+	if (status < 200 || status >= 300) {
+		return undefined;
+	}
+	const rows = Array.isArray(body)
+		? body
+		: Array.isArray((body as { sessions?: unknown } | undefined)?.sessions)
+			? (body as { sessions: unknown[] }).sessions
+			: undefined;
+	if (!rows) {
+		return undefined; // a shape nobody understands is not an answer either
+	}
+	const ids = new Set<string>();
+	for (const row of rows) {
+		const r = row as { id?: unknown; mode?: unknown };
+		if (typeof r?.id === 'string' && r.mode === 'hosted') {
+			ids.add(r.id);
+		}
+	}
+	return ids;
+}
