@@ -599,11 +599,9 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   /** The conversation as vscode sees it: the only handle a participant gets on its own past. */
-  const historyOf = (c: unknown): readonly { readonly role?: unknown; readonly message?: unknown }[] => {
+  const historyOf = (c: unknown): readonly { readonly prompt?: unknown }[] => {
     const history = (c as { readonly history?: unknown } | undefined)?.history;
-    return Array.isArray(history)
-      ? history as readonly { readonly role?: unknown; readonly message?: unknown }[]
-      : [];
+    return Array.isArray(history) ? history as readonly { readonly prompt?: unknown }[] : [];
   };
 
   const chatTarget = async (): Promise<ChatTarget | null> => {
@@ -618,7 +616,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const resolveChatTarget = async (
-    history: readonly { readonly role?: unknown; readonly message?: unknown }[],
+    history: readonly { readonly prompt?: unknown }[],
     said: string,
   ): Promise<ChatTarget | null> => {
     const key = conversationKey(history);
@@ -660,7 +658,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const made = await performFor(serverId, {
       method: 'POST',
       path: '/api/sessions',
-      body: { cwd, name: chatSessionName(said || key.split('\u0000')[1] ?? 'chat') },
+      body: { cwd, name: chatSessionName(said || (key.split('\u0000')[1] ?? 'chat')) },
     });
     const body = made.body as { id?: unknown; session?: { id?: unknown } } | undefined;
     const created = { serverId, sessionId: String(body?.id ?? body?.session?.id ?? '') };
@@ -707,7 +705,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const chatParticipant = chatApi?.createChatParticipant('pidux.agent', async (request, chatContext, stream, token) => {
       // First line of the handler. A Chat pane that swallows a message is silent about whether
       // the request ever arrived, and that distinction decides which of the causes it is.
-      log(`chat request: ${request.command ?? 'prompt'}, ${String(request.message?.length ?? 0)} chars, ${String(request.references?.length ?? 0)} references`);
+      log(`chat request: ${request.command ?? 'prompt'}, ${String(request.prompt?.length ?? 0)} chars, ${String(request.references?.length ?? 0)} references`);
       if (request.command === HISTORY_COMMAND) {
         // pidux: "show me the conversation so far". The daemon holds the only
         // record of it — vscode chat sessions carry no pidux session id, and this
@@ -742,7 +740,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       await runChatTurn(
         {
-          target: () => resolveChatTarget(historyOf(chatContext), request.message ?? ''),
+          target: () => resolveChatTarget(historyOf(chatContext), request.prompt ?? ''),
           prompt: (t, text, images) =>
             performFor(t.serverId, {
               method: 'POST',
