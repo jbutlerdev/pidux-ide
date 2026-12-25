@@ -869,6 +869,12 @@ if (process.env.PIDUX_CHAT !== '0') {
 	if (onScreen < 2) {
 		throw new Error(`the daemon has both turns but the Chat pane shows the exchange ${String(onScreen)} time(s) — a conversation with only one half visible is not a chat`);
 	}
+	// Nothing said before the reload may contain the word, or the recall check afterwards cannot
+	// tell a resumed conversation from an agent that simply repeated the instruction back.
+	const echoed = await findRow(WORD, 'assistant');
+	if (echoed) {
+		throw new Error(`the first reply already contained ${JSON.stringify(WORD)} — the agent echoed the instruction, so a recall answer after the reload would prove nothing about which conversation it came from`);
+	}
 	console.log('chat answered       : cold send — prompt and reply recorded on the daemon, both in the pane');
 	await grab('chat');
 
@@ -912,13 +918,23 @@ if (process.env.PIDUX_CHAT !== '0') {
 	// binding the two together, the follow-up would be answered by an unrelated agent — or by
 	// nobody, if that row is a history session with no process behind it — and this line
 	// would fail instead of quietly agreeing.
-	const other = win.locator('.pidux-row-session').filter({ hasText: new RegExp(`^(?!.*${OTHER_RUN}).*$`) }).first();
-	if (await other.isVisible().catch(() => false)) {
-		const label = (await other.innerText().catch(() => '?')).replace(/\s+/g, ' ').slice(0, 40);
-		await other.click();
-		await sleep(1200);
-		console.log('rail moved elsewhere :', JSON.stringify(label), '— the chat must not follow it');
+	const other = win.locator('.pidux-row-session')
+		.filter({ hasText: new RegExp(`^(?!.*(${OTHER_RUN}|${AGENT_RUN})).*$`) })
+		.first();
+	if (!(await other.isVisible().catch(() => false))) {
+		// The step has to happen or the next assertion is worthless: with the rail still aimed
+		// at the conversation's own session, "it kept its agent" is what a do-nothing proof
+		// reports. It passed this way once, agreeing with itself.
+		throw new Error('the rail holds no row that is not this conversation or its sibling, so the chat was never pointed away — proving a resumed chat keeps its agent needs the rail pointed somewhere else');
 	}
+	const label = (await other.innerText().catch(() => '?')).replace(/\s+/g, ' ').slice(0, 40);
+	await other.click();
+	await sleep(1200);
+	const aimedNow = (await win.locator('.pidux-row-session[data-selected="true"]').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
+	if (aimedNow.includes(AGENT_RUN)) {
+		throw new Error(`the rail was not moved — the selected row is still ${JSON.stringify(aimedNow.slice(0, 60))}, so the follow-up would have reached the right agent either way`);
+	}
+	console.log('rail moved elsewhere :', JSON.stringify(label), '— the chat must not follow it');
 
 	const beforeFollow = await countText(new RegExp(WORD));
 	await typeIntoChat('What word did I ask you to remember? Reply with just the word.');
@@ -967,6 +983,36 @@ if (process.env.PIDUX_CHAT !== '0') {
 	} else {
 		console.log('history recovered   : /history rendered the conversation from the daemon into the pane');
 	}
+	// `/new` is the only way out of a remembered agent — the slot is workspace-wide, so a second
+	// Chat tab in the same window inherits the first one's agent by design — and an escape hatch
+	// nobody walks is a rumour. Prove it: after it, the next message is answered by a *different*
+	// session.
+	await typeIntoChat('/new');
+	let sawNewNote = false;
+	for (let i = 0; i < 20; i++) {
+		sawNewNote = (await countText(/fresh agent/i)) > 0;
+		if (sawNewNote) { break; }
+		await sleep(500);
+	}
+	if (!sawNewNote) {
+		results.push(['FAIL', '/new said nothing in the pane, so the only way out of a remembered agent is undiscoverable']);
+	}
+	const NEWWORD = `ziblet${TAG}`;
+	await typeIntoChat(`Say the word ${NEWWORD} and nothing else.`);
+	let fresh = null;
+	for (let i = 0; i < 150; i++) {
+		fresh = await findRow(NEWWORD, 'assistant');
+		if (fresh) { break; }
+		await sleep(1000);
+	}
+	if (!fresh) {
+		throw new Error('after /new the next message got no answer at all — the escape hatch leaves the Chat pane with no agent');
+	}
+	if (String(fresh.id) === String(sessionId)) {
+		throw new Error(`/new did not change the agent: the message after it was answered by ${JSON.stringify(sessionId)} again, so a person cannot leave a remembered conversation`);
+	}
+	console.log('new agent           : /new moved the Chat pane to a different session, and it answered');
+
 	await grab('chat-resumed');
 }
 
