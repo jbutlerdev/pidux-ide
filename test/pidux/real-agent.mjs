@@ -349,6 +349,22 @@ async function check(name, fn) {
 		results.push(['FAIL', `${name} — ${String(err.message || err).split('\n')[0]} [${path.basename(file)}]`]);
 	}
 }
+// The change rows live in the Changes view, which is a tab of its own in the pidux
+// container. A run in which that tab happened not to be the expanded one was reported as
+// "the pane never painted a change the daemon was holding" — it was holding it, behind a
+// collapsed header. Expand it by name rather than by luck.
+const expandPiduxView = async (title) => {
+	const header = win.locator('.pane-header').filter({ hasText: new RegExp(title, 'i') }).first();
+	if (!(await header.isVisible().catch(() => false))) { return false; }
+	const expanded = await header.getAttribute('aria-expanded').catch(() => null);
+	if (expanded === 'false') {
+		await header.click();
+		await sleep(800);
+		return true;
+	}
+	return false;
+};
+
 const visible = async (selector, timeout = 60_000) => {
 	try {
 		await win.locator(selector).first().waitFor({ state: 'visible', timeout });
@@ -582,6 +598,7 @@ if (!process.env.PIDUX_INVOLVED) {
 // Everything below is involved mode's promise: nothing reaches the repository until a
 // person says yes, and the diff itself carries the buttons that say it.
 if (process.env.PIDUX_INVOLVED) {
+	await expandPiduxView('changes');
 	await visible('.pidux-row-change', 60_000);
 	// The agent's own proposal, found by its path rather than by "the first row": which row is
 	// first is the rail's decision, and clicking the top one can decide somebody else's change.
