@@ -59,8 +59,8 @@ test('a workspace does not remember every chat it ever had', () => {
 	}
 	const kept = pruneBindings(store);
 	assert.equal(Object.keys(kept).length, MAX_BINDINGS);
-	assert.ok(kept['k239'], 'the recent conversations survive');
-	assert.equal(kept['k3'], undefined, 'the oldest are what go');
+	assert.ok(kept.k239, 'the recent conversations survive');
+	assert.equal(kept.k3, undefined, 'the oldest are what go');
 });
 
 test('a workspace under the cap is left exactly as it was', () => {
