@@ -32,6 +32,11 @@
         "command": "pidux.showStatus",
         "title": "Show Server Status",
         "category": "pidux"
+      },
+      {
+        "command": "pidux.chat.newAgent",
+        "title": "New Chat Agent",
+        "category": "pidux"
       }
     ],
     "configuration": {

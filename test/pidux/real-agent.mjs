@@ -1118,6 +1118,26 @@ if (process.env.PIDUX_CHAT !== '0') {
 	// record in the pane, and it is a promise in its own right — but ordering it ahead of the
 	// recall question let a weakness in one hide whether the other worked, and the question a
 	// person actually asks a reopened window is "are you still the one who was helping me".
+	// Two claims, because there are two surfaces. The transcript panel is pidux's own and answers
+	// "what has this agent said", via F1, and it is the affordance that must work today; rendering
+	// the record back into vscode's Chat pane is the one blocked by gap 16, and is recorded rather
+	// than hidden.
+	await clearToasts();
+	await win.keyboard.press('Control+Shift+p');
+	await win.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 20_000 });
+	await win.locator('.quick-input-widget').locator('.monaco-inputbox input').first()
+		.fill('>pidux: Show agent transcript', { timeout: 15_000 });
+	await win.keyboard.press('Enter');
+	let inTranscript = 0;
+	for (let i = 0; i < 45; i++) {
+		inTranscript = await win.locator('.pidux-row-transcript-agent', { hasText: WORD }).count();
+		if (inTranscript > 0) { break; }
+		await sleep(1000);
+	}
+	if (inTranscript === 0) {
+		throw new Error('the transcript panel never showed the word the agent was told — the pane that exists to answer "what has this agent said" is not holding the conversation that just happened');
+	}
+	console.log('transcript holds it : the transcript panel shows the answer the agent gave before the window died');
 	await typeIntoChat('@pidux /history');
 	let recovered = false;
 	for (let i = 0; i < 45; i++) {
@@ -1126,8 +1146,8 @@ if (process.env.PIDUX_CHAT !== '0') {
 		await sleep(1000);
 	}
 	if (!recovered) {
-		results.push(['FAIL', 'after a window reload /history did not render the daemon\'s record of the conversation into the pane']);
-		console.log('history             : /history did not bring the record back into the pane (recorded; the conversation itself resumed)');
+		results.push(['FAIL', 'after a window reload /history did not render the daemon\'s record of the conversation into the Chat pane (requirements gap 16)']);
+		console.log('history in chat     : /history did not bring the record back into the Chat pane (recorded; the transcript panel above does)');
 	} else {
 		console.log('history recovered   : /history rendered the conversation from the daemon into the pane');
 	}
@@ -1135,16 +1155,18 @@ if (process.env.PIDUX_CHAT !== '0') {
 	// Chat tab in the same window inherits the first one's agent by design — and an escape hatch
 	// nobody walks is a rumour. Prove it: after it, the next message is answered by a *different*
 	// session.
-	await typeIntoChat('@pidux /new');
-	let sawNewNote = false;
-	for (let i = 0; i < 20; i++) {
-		sawNewNote = (await countText(/fresh agent/i)) > 0;
-		if (sawNewNote) { break; }
-		await sleep(500);
-	}
-	if (!sawNewNote) {
-		results.push(['FAIL', '/new said nothing in the pane, so the only way out of a remembered agent is undiscoverable']);
-	}
+	// The palette, not the slash command: the participant is never handed `request.command` in the
+	// packaged app (requirements gap 16), so `/new` typed into Chat is a rumour. F1 is the route a
+	// person can actually find, and it is the one that has to work. The palette is opened by key and
+	// filled — and the locator is built here rather than reusing `qbox`, which belongs to the window
+	// that existed before the kill.
+	await clearToasts();
+	await win.keyboard.press('Control+Shift+p');
+	await win.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 20_000 });
+	await win.locator('.quick-input-widget').locator('.monaco-inputbox input').first()
+		.fill('>pidux: New Chat Agent', { timeout: 15_000 });
+	await win.keyboard.press('Enter');
+	await win.waitForTimeout(1200);
 	const NEWWORD = `ziblet${TAG}`;
 	await typeIntoChat(`Say the word ${NEWWORD} and nothing else.`);
 	let fresh = null;
