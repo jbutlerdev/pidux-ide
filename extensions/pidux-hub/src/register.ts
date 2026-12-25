@@ -37,7 +37,7 @@ import {
   type ChatTarget,
   type TranscriptRow,
 } from './chatParticipant.js';
-import { chatFallbackTarget, conversationKey, keyFromText, promptableIds, pruneBindings, resolveBinding } from './chatSessions.js';
+import { chatFallbackTarget, conversationKey, keyFromText, newestChatSessionIn, promptableIds, pruneBindings, resolveBinding } from './chatSessions.js';
 
 const SCHEME = 'pidux';
 const CONFIG_SECTION = 'pidux';
@@ -631,6 +631,10 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
+  // Set by `/new`: the person asked for a fresh agent, so the durable slot — "the newest agent
+  // this folder has" — must not silently hand them back the one they just left. Consumed by the
+  // next message, because "fresh" is one message long, not a mode the window lives in.
+  let freshRequested = false;
   const resolveChatTarget = async (
     history: readonly { readonly prompt?: unknown }[],
     said: string,
@@ -640,6 +644,8 @@ export function activate(context: vscode.ExtensionContext): void {
     // `context.history` too, and a first message counted as a conversation already under way is
     // a chat that can never join the session the person clicked — it gets a fresh agent, or none
     // at all, which is what the first run of this proof caught.
+    const fresh = freshRequested;
+    freshRequested = false;
     const store = context.workspaceState.get<Record<string, ChatTarget>>(CHAT_BINDINGS_KEY, {});
     const remembered = key ? store[key] : undefined;
     const slot = context.workspaceState.get<ChatTarget | undefined>(CHAT_SLOT_KEY, undefined);
@@ -662,12 +668,41 @@ export function activate(context: vscode.ExtensionContext): void {
       return known;
     };
 
+    // A pidux workspace folder is `pidux://<server>/<path>`, and its `fsPath` is `/beta/repo`
+    // — a directory on nobody's machine. Asking the daemon there for a new session gets a
+    // refusal, and the empty-state "ask about this workspace" answers with silence, so the
+    // scheme's authority and path are read for what they are.
+    const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+    const fallback = folder
+      ? chatFallbackTarget({ scheme: folder.scheme, authority: folder.authority, path: folder.path }, [...servers.keys()])
+      : null;
+
+    // The window's own note of which agent its Chat pane was having lives in workspace storage,
+    // which vscode writes lazily: a window that is reloaded — or killed, which is what a crash
+    // does — comes back without it. Coming back without it meant starting a *fresh* agent, and the
+    // person watched the conversation they were in stop knowing what they had said, with nothing on
+    // screen saying so. The box already records which agents exist and the directory each was
+    // started in, so that is the durable copy of the fact, and it is consulted when the note is
+    // gone. `/new` is the way out, and it is honoured: see `freshRequested`.
+    const durableSlot = (!slot && !fresh && fallback)
+      ? await (async () => {
+        const listed = await performFor(fallback.serverId, { method: 'GET', path: '/api/sessions' });
+        const rows = Array.isArray(listed.body) ? listed.body : (Array.isArray(listed.body?.sessions) ? listed.body.sessions : undefined);
+        if (listed.status < 200 || listed.status >= 300 || !rows) { return null; }
+        const withServer = rows.map((row: Record<string, unknown>) => ({ ...row, serverId: fallback.serverId }));
+        const found = newestChatSessionIn(withServer, fallback.cwd, fallback.serverId);
+        if (found) { log(`chat returns to ${found.sessionId}: the window had no note of its agent, the daemon does`); }
+        return found;
+      })()
+      : null;
+    const slotNow = slot ?? durableSlot;
+
     // `undefined` from the fleet list means nobody answered, and an unanswered question keeps the
     // binding rather than burying it.
     const knownForRemembered = remembered ? await idsOn(remembered.serverId) : undefined;
     const rememberedAlive = remembered && knownForRemembered ? knownForRemembered.has(remembered.sessionId) : undefined;
-    const knownForSlot = slot ? await idsOn(slot.serverId) : undefined;
-    const slotAlive = slot && knownForSlot ? knownForSlot.has(slot.sessionId) : undefined;
+    const knownForSlot = slotNow ? await idsOn(slotNow.serverId) : undefined;
+    const slotAlive = slotNow && knownForSlot ? knownForSlot.has(slotNow.sessionId) : true;
 
     const aim = await chatTarget();
     // A clicked rail row is an intention, not a guarantee that anybody is home to answer it: the
@@ -681,7 +716,7 @@ export function activate(context: vscode.ExtensionContext): void {
       log(`chat ignores the aimed session ${aim.sessionId}: the daemon holds its record but no process behind it`);
     }
     const started = history.length === 0; // of the turns *before* this one — see the caller
-    const r = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, slot, slotAlive, aim: aimUsable, started });
+    const r = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, slot: fresh ? undefined : slotNow, slotAlive, aim: aimUsable, started });
     const keep = async (binding: ChatTarget) => {
       if (key) {
         store[key] = binding;
@@ -690,7 +725,7 @@ export function activate(context: vscode.ExtensionContext): void {
         // running with nobody left to reap it.
         await context.workspaceState.update(CHAT_BINDINGS_KEY, pruneBindings(store));
       }
-      if (slot?.sessionId !== binding.sessionId || slot?.serverId !== binding.serverId) {
+      if (slotNow?.sessionId !== binding.sessionId || slotNow?.serverId !== binding.serverId) {
         // The slot is what a reloaded window comes back to, so it is written whenever the chat
         // moves — and only then, because a storage write on every message buys nothing.
         await context.workspaceState.update(CHAT_SLOT_KEY, binding);
@@ -705,14 +740,6 @@ export function activate(context: vscode.ExtensionContext): void {
       return r.binding;
     }
 
-    // A pidux workspace folder is `pidux://<server>/<path>`, and its `fsPath` is `/beta/repo`
-    // — a directory on nobody's machine. Asking the daemon there for a new session gets a
-    // refusal, and the empty-state "ask about this workspace" answers with silence, so the
-    // scheme's authority and path are read for what they are.
-    const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
-    const fallback = folder
-      ? chatFallbackTarget({ scheme: folder.scheme, authority: folder.authority, path: folder.path }, [...servers.keys()])
-      : null;
     const cwd = fallback?.cwd;
     const serverId = aimUsable?.serverId ?? fallback?.serverId ?? '';
     if (!cwd || !serverId) {
@@ -817,6 +844,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         void context.workspaceState.update(CHAT_BINDINGS_KEY, kept);
         void context.workspaceState.update(CHAT_SLOT_KEY, undefined);
+        freshRequested = true; // the next message must not be handed back the agent it just left
         log(`chat /new: forgot ${dropping ? 'this conversation and' : ''} the agent this window was having`);
         stream.markdown('Next message goes to a fresh agent in this folder.');
         return;

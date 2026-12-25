@@ -4,7 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chatFallbackTarget, promptableIds, conversationKey, keyFromText, pruneBindings, resolveBinding, MAX_BINDINGS, type Binding } from './chatSessions.js';
+import {
+  chatFallbackTarget,
+  conversationKey,
+  keyFromText,
+  MAX_BINDINGS,
+  newestChatSessionIn,
+  promptableIds,
+  pruneBindings,
+  resolveBinding,
+  type Binding,
+} from './chatSessions.js';
 
 // The shape vscode.d.ts declares: a human turn is a ChatRequestTurn (it has `prompt`), an
 // agent turn is a ChatResponseTurn (it has `response`, no prompt, and no role on either).
@@ -195,4 +205,35 @@ test('an adopted transcript is not somebody you can talk to', () => {
 	const ids = promptableIds([{ id: 'live', mode: 'hosted' }, { id: 'adopted', mode: 'history' }], 200);
 	assert.equal(ids?.has('live'), true);
 	assert.equal(ids?.has('adopted'), false);
+});
+
+// A reloaded (or crashed) window loses its workspace note of which agent the Chat pane was
+// having, and a fresh agent that never heard the earlier turns answers "I don't know what you
+// mean" to a conversation the person is still in. The box records the agents it started and where,
+// so it is the durable copy of that fact — subject to these rules.
+test('the durable slot is the newest agent started in this folder', () => {
+  const rows = [
+    { id: 'old', mode: 'hosted', cwd: '/repo', serverId: 'beta', lastActivity: '2026-12-01T10:00:00Z' },
+    { id: 'new', mode: 'hosted', cwd: '/repo', serverId: 'beta', lastActivity: '2026-12-25T10:00:00Z' },
+  ];
+  assert.deepEqual(newestChatSessionIn(rows, '/repo', 'beta'), { serverId: 'beta', sessionId: 'new' });
+});
+
+test('a transcript with nobody behind it is not somebody to return to', () => {
+  // The sweep adopts every pi transcript on the box as a `history` row. Prompting one is a 409
+  // forever, so "the most recent record in this folder" is not good enough — mode decides.
+  const rows = [
+    { id: 'agent', mode: 'hosted', cwd: '/repo', serverId: 'beta', lastActivity: '2026-12-01T10:00:00Z' },
+    { id: 'adopted', mode: 'history', cwd: '/repo', serverId: 'beta', lastActivity: '2026-12-25T10:00:00Z' },
+  ];
+  assert.deepEqual(newestChatSessionIn(rows, '/repo', 'beta'), { serverId: 'beta', sessionId: 'agent' });
+});
+
+test('another folder, or another box, is another conversation', () => {
+  const rows = [
+    { id: 'elsewhere', mode: 'hosted', cwd: '/other', serverId: 'beta', lastActivity: '2026-12-25T10:00:00Z' },
+    { id: 'other-box', mode: 'hosted', cwd: '/repo', serverId: 'gpu', lastActivity: '2026-12-25T10:00:00Z' },
+  ];
+  assert.equal(newestChatSessionIn(rows, '/repo', 'beta'), null);
+  assert.equal(newestChatSessionIn([], '/repo', 'beta'), null);
 });
