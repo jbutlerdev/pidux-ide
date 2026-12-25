@@ -1078,16 +1078,27 @@ if (process.env.PIDUX_CHAT !== '0') {
 	await launchApp('crash');
 	// The extension has to activate, reconnect and hydrate before any assertion below means
 	// anything: a rail with no rows in it is a window with no box attached, not a lost agent.
-	for (let i = 0; i < 90; i++) {
-		if ((await win.locator('.pidux-row-session').count()) > 0) { break; }
+	// The rows are DOM of the pidux view, and a restored window does not necessarily show it: the
+	// viewlet has to be opened before "how many rows" means anything at all, or the wait reports a
+	// lost connection for a window that simply has the wrong panel up.
+	let rowsAfterCrash = 0;
+	for (let i = 0; i < 30; i++) {
+		await revealPidux().catch(() => { });
+		rowsAfterCrash = await win.locator('.pidux-row-session').count();
+		if (rowsAfterCrash > 0) { break; }
 		await sleep(1000);
 	}
-	if ((await win.locator('.pidux-row-session').count()) === 0) {
-		throw new Error('after the kill the rail never showed a single session — the window came back with no connection to the box, so nothing below this line could have been true');
+	if (rowsAfterCrash === 0) {
+		const seen = JSON.stringify({
+			title: await win.title().catch(() => '?'),
+			empties: (await win.locator('.pidux-empty').allTextContents().catch(() => [])).map(t => t.slice(0, 60)),
+			headers: (await win.locator('.pane-header').allTextContents().catch(() => [])).map(t => t.replace(/\s+/g, ' ').slice(0, 24)),
+			rows: await win.locator('.pidux-row').count().catch(() => -1),
+		});
+		throw new Error(`after the kill the rail never showed a single session — ${seen} — the window came back with no connection to the box, so nothing below this line could have been true`);
 	}
 	await clearToasts();
 	await openChat();
-	await clickChatTab(SESSION);
 	await typeIntoChat('What was the second word I asked you to remember? Reply with just the word.');
 	// Nothing in this message names the token, and the window kept nothing: only the agent that was
 	// told can produce it. A window that came back and asked somebody new gets an honest "which
