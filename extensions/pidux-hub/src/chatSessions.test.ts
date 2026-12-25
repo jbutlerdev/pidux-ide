@@ -213,27 +213,37 @@ test('an adopted transcript is not somebody you can talk to', () => {
 // mean" to a conversation the person is still in. The box records the agents it started and where,
 // so it is the durable copy of that fact — subject to these rules.
 test('the durable slot is the newest agent started in this folder', () => {
+  // The daemon's own list arrives newest-first, which would let a comparator that does nothing
+  // still return the newest row by accident. Both orders are asserted so the comparator has to be
+  // the thing doing the work — the first version of this function compared `lastActivity`, a field
+  // the wire has never carried, so every date parsed to 0 and the test passed on luck.
   const rows = [
-    { id: 'old', mode: 'hosted', cwd: '/repo', serverId: 'beta', lastActivity: '2026-12-01T10:00:00Z' },
-    { id: 'new', mode: 'hosted', cwd: '/repo', serverId: 'beta', lastActivity: '2026-12-25T10:00:00Z' },
+    { id: 'new', mode: 'hosted', cwd: '/repo', serverId: 'beta', last_active_at: '2026-12-25T10:00:00Z' },
+    { id: 'old', mode: 'hosted', cwd: '/repo', serverId: 'beta', last_active_at: '2026-12-01T10:00:00Z' },
   ];
   assert.deepEqual(newestChatSessionIn(rows, '/repo', 'beta'), { serverId: 'beta', sessionId: 'new' });
+  assert.deepEqual(newestChatSessionIn([...rows].reverse(), '/repo', 'beta'), { serverId: 'beta', sessionId: 'new' });
+  // A row with no usable date must not win over one that has it.
+  assert.deepEqual(newestChatSessionIn([
+    { id: 'undated', mode: 'hosted', cwd: '/repo', serverId: 'beta' },
+    { id: 'dated', mode: 'hosted', cwd: '/repo', serverId: 'beta', created_at: '2026-12-01T10:00:00Z' },
+  ], '/repo', 'beta'), { serverId: 'beta', sessionId: 'dated' });
 });
 
 test('a transcript with nobody behind it is not somebody to return to', () => {
   // The sweep adopts every pi transcript on the box as a `history` row. Prompting one is a 409
   // forever, so "the most recent record in this folder" is not good enough — mode decides.
   const rows = [
-    { id: 'agent', mode: 'hosted', cwd: '/repo', serverId: 'beta', lastActivity: '2026-12-01T10:00:00Z' },
-    { id: 'adopted', mode: 'history', cwd: '/repo', serverId: 'beta', lastActivity: '2026-12-25T10:00:00Z' },
+    { id: 'agent', mode: 'hosted', cwd: '/repo', serverId: 'beta', last_active_at: '2026-12-01T10:00:00Z' },
+    { id: 'adopted', mode: 'history', cwd: '/repo', serverId: 'beta', last_active_at: '2026-12-25T10:00:00Z' },
   ];
   assert.deepEqual(newestChatSessionIn(rows, '/repo', 'beta'), { serverId: 'beta', sessionId: 'agent' });
 });
 
 test('another folder, or another box, is another conversation', () => {
   const rows = [
-    { id: 'elsewhere', mode: 'hosted', cwd: '/other', serverId: 'beta', lastActivity: '2026-12-25T10:00:00Z' },
-    { id: 'other-box', mode: 'hosted', cwd: '/repo', serverId: 'gpu', lastActivity: '2026-12-25T10:00:00Z' },
+    { id: 'elsewhere', mode: 'hosted', cwd: '/other', serverId: 'beta', last_active_at: '2026-12-25T10:00:00Z' },
+    { id: 'other-box', mode: 'hosted', cwd: '/repo', serverId: 'gpu', last_active_at: '2026-12-25T10:00:00Z' },
   ];
   assert.equal(newestChatSessionIn(rows, '/repo', 'beta'), null);
   assert.equal(newestChatSessionIn([], '/repo', 'beta'), null);
