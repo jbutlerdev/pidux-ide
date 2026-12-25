@@ -155,7 +155,8 @@
         "isDefault": true,
         "modes": [
           "ask",
-          "agent"
+          "agent",
+          "edit"
         ],
         "commands": [
           {
