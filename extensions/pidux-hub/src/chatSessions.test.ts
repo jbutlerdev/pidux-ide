@@ -255,3 +255,23 @@ test('the box is asked only when nothing better is known', () => {
   // No folder means no directory, so there is nothing to ask about.
   assert.equal(shouldAskTheBox({ ...ok, hasFolder: false }), false);
 });
+
+// `/new` is the only thing a person has to leave an agent, and it arrives looking exactly like a
+// continued conversation: same Chat tab, same remembered binding. If the binding is consulted
+// first, the message after `/new` goes back to the agent that was just dismissed — the proof caught
+// it doing precisely that.
+test('/new outranks the conversation\'s own binding and the window slot', () => {
+  const bound = { serverId: 'beta', sessionId: 'old-agent' };
+  const got = resolveBinding({
+    binding: bound,
+    bindingAlive: true,
+    slot: bound,
+    slotAlive: true,
+    aim: { serverId: 'beta', sessionId: 'clicked' },
+    started: false,
+    fresh: true,
+  });
+  assert.equal(got.kind, 'create');
+  // …and only for that message: the next one, which did not ask, is bound again.
+  assert.equal(resolveBinding({ binding: bound, bindingAlive: true, started: false }).kind, 'bound');
+});

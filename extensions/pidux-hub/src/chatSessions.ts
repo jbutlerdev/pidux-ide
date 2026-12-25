@@ -113,9 +113,19 @@ export interface BindingInput {
 	 * move an ongoing chat to another agent.
 	 */
 	readonly started: boolean;
-}
+
+	/** `/new`: the person asked not to be handed the remembered agent. */
+	readonly fresh?: boolean;}
 
 export function resolveBinding(input: BindingInput): Resolution {
+	// `/new` is a person saying "not this agent", and it has to outrank every remembered answer —
+	// the conversation's own binding included. A new Chat tab and a continued conversation look the
+	// same from where the participant sits, so the remembered key is the only clue, and an escape
+	// hatch that a remembered binding silently beats is not an escape hatch: the message after
+	// `/new` went back to the very agent it had just been told to leave.
+	if (input.fresh) {
+		return { kind: 'create', why: 'the person asked for a fresh agent' };
+	}
 	// A conversation's own binding is more specific than the workspace slot, so it wins where
 	// both are known. Either one that the daemon no longer recognises is treated as gone: an
 	// input box that swallows messages is worse than a new agent, and neither recovers by
