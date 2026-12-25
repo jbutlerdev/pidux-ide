@@ -50,13 +50,28 @@ export function conversationKey(history: readonly ChatTurnLike[]): string {
 			// conversation, and must not become one's permanent identity.
 			continue;
 		}
-		const text = turn.prompt.replace(/\s+/g, ' ').trim();
-		if (!text) {
-			continue;
+		const key = keyFromText(turn.prompt);
+		if (key) {
+			return key;
 		}
-		return `${text.length}\u0000${text.slice(0, KEY_MAX)}`;
 	}
 	return '';
+}
+
+/**
+ * The name a conversation will be remembered by, from its first sentence. Also what the very
+ * first turn has to use: `context.history` is empty while it is being asked, so the request
+ * text is the only copy of the name available. Both paths must produce byte-identical keys.
+ */
+export function keyFromText(text: unknown): string {
+	if (typeof text !== 'string') {
+		return '';
+	}
+	const collapsed = text.replace(/\s+/g, ' ').trim();
+	if (!collapsed) {
+		return '';
+	}
+	return `${collapsed.length}\u0000${collapsed.slice(0, KEY_MAX)}`;
 }
 
 export type Resolution =
@@ -65,13 +80,21 @@ export type Resolution =
 	| { readonly kind: 'create'; readonly why: string };
 
 export interface BindingInput {
-	readonly key: string;
-	/** What is written down for this key, if anything. */
+	/** What is written down for this conversation, if anything. */
 	readonly binding?: Binding;
 	/** Whether the daemon still knows that session. `undefined` = nobody asked, so trust it. */
 	readonly bindingAlive?: boolean;
 	/** The session the pidux panel is aimed at, if the person clicked one. */
 	readonly aim: Binding | null;
+	/**
+	 * Whether this is the conversation's first turn. The distinction cannot be inferred from a
+	 * missing key — the first turn has no history, so its key has to be built from the request
+	 * text, and every conversation has one by then. It has to be *said*: joining the session the
+	 * person aimed at is right the first time and wrong every time after, because after the
+	 * first turn the rail's selection drifting must not move a half-finished chat to another
+	 * agent.
+	 */
+	readonly started: boolean;
 }
 
 export function resolveBinding(input: BindingInput): Resolution {
@@ -84,8 +107,10 @@ export function resolveBinding(input: BindingInput): Resolution {
 		}
 		return { kind: 'bound', binding: input.binding, why: 'this conversation is already having that session' };
 	}
-	if (!input.key && input.aim) {
+	if (input.started && input.aim) {
 		return { kind: 'aim', binding: input.aim, why: 'a chat that has not spoken yet joins the session the panel is aimed at' };
 	}
-	return { kind: 'create', why: 'nothing has been said in this conversation yet' };
+	return input.started
+		? { kind: 'create', why: 'nothing has been said in this conversation yet, and nothing is aimed at' }
+		: { kind: 'create', why: 'this conversation has no session on record, and a chat half way through does not switch agents' };
 }

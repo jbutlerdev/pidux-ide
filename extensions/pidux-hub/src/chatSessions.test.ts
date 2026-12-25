@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { conversationKey, resolveBinding, type Binding } from './chatSessions.js';
+import { conversationKey, keyFromText, resolveBinding, type Binding } from './chatSessions.js';
 
 // The shape vscode.d.ts declares: a human turn is a ChatRequestTurn (it has `prompt`), an
 // agent turn is a ChatResponseTurn (it has `response`, no prompt, and no role on either).
@@ -41,17 +41,28 @@ test('conversationKey: a turn that is not text does not become the identity', ()
 	assert.equal(conversationKey([{ prompt: 42 }]), '');
 });
 
+test('the first turn has to be nameable from the sentence alone', () => {
+	// On the turn that starts a conversation, `context.history` is still empty — the key can
+	// only come from the request text. If the two encodings disagree by a character, the
+	// binding is written under one name and looked up under another, and the reloaded window
+	// starts a brand new agent instead of resuming. That is the exact bug this pins.
+	const said = 'Remember this word exactly: pidux7c3k9x. Now reply with exactly: ready4f2a';
+	assert.equal(keyFromText(said), conversationKey([{ prompt: said }]));
+	assert.equal(keyFromText('   collapse   this   '), keyFromText('collapse this'));
+	assert.equal(keyFromText('   '), '');
+});
+
 const B = (serverId: string, sessionId: string): Binding => ({ serverId, sessionId });
 
 test('a remembered conversation keeps its own session, whatever the rail is pointing at', () => {
 	const mine = B('beta', 'sess-mine');
-	const r = resolveBinding({ key: '5\u0000hello', binding: mine, bindingAlive: true, aim: B('beta', 'sess-other') });
+	const r = resolveBinding({ binding: mine, bindingAlive: true, aim: B('beta', 'sess-other'), started: false });
 	assert.equal(r.kind, 'bound');
 	assert.deepEqual(r.kind === 'bound' ? r.binding : null, mine);
 });
 
 test('a remembered conversation whose session died gets a new one rather than a dead input box', () => {
-	const r = resolveBinding({ key: '5\u0000hello', binding: B('beta', 'gone'), bindingAlive: false, aim: null });
+	const r = resolveBinding({ binding: B('beta', 'gone'), bindingAlive: false, aim: null, started: false });
 	assert.equal(r.kind, 'create');
 	assert.match(r.why, /no longer known|gone|lost/i);
 });
@@ -59,32 +70,39 @@ test('a remembered conversation whose session died gets a new one rather than a 
 test('when nobody asked whether the session is alive, the record is trusted', () => {
 	// A fresh window asks once; a mid-conversation turn should not fan out a daemon request
 	// per keystroke, so "unknown" has to mean "carry on with what is written down".
-	const r = resolveBinding({ key: '5\u0000hello', binding: B('beta', 'x'), aim: null });
+	const r = resolveBinding({ binding: B('beta', 'x'), aim: null, started: false });
 	assert.equal(r.kind, 'bound');
 });
 
-test('a brand-new conversation joins the session the panel is aimed at', () => {
+test('a first turn joins the session the panel is aimed at', () => {
 	// Clicking a running session and then typing at it is the obvious gesture; the binding
 	// then pins it, so reloading does not silently move the chat to another agent.
 	const aimed = B('beta', 'running');
-	const r = resolveBinding({ key: '', aim: aimed });
+	const r = resolveBinding({ aim: aimed, started: true });
 	assert.equal(r.kind, 'aim');
 	assert.deepEqual(r.kind === 'aim' ? r.binding : null, aimed);
 });
 
-test('a brand-new conversation with nothing aimed gets its own session', () => {
-	const r = resolveBinding({ key: '', aim: null });
+test('a first turn with nothing aimed gets its own session', () => {
+	const r = resolveBinding({ aim: null, started: true });
 	assert.equal(r.kind, 'create');
 });
 
+test('a conversation already under way with nothing on record gets its own session', () => {
+	// The rail may be pointing at anything by now. Moving an ongoing chat to it would be the
+	// same switcheroo the binding exists to prevent, just arriving as a recovery.
+	const r = resolveBinding({ binding: undefined, aim: B('beta', 'whatever-is-selected'), started: false });
+	assert.equal(r.kind, 'create', 'it gets a session of its own instead of inheriting the selection');
+});
+
 test('a binding written down for another conversation is not this one', () => {
-	const r = resolveBinding({ key: '5\u0000hello', binding: undefined, aim: null });
+	const r = resolveBinding({ binding: undefined, aim: null, started: false });
 	assert.equal(r.kind, 'create');
 });
 
 test('a binding whose server vanished is not a binding either', () => {
 	// "alive" is decided by asking the server it names, so a server that dropped off the
 	// fleet has to come back as unknown/false rather than be trusted on the strength of a name.
-	const r = resolveBinding({ key: '5\u0000hello', binding: B('stale-box', 'x'), bindingAlive: false, aim: B('beta', 'y') });
+	const r = resolveBinding({ binding: B('stale-box', 'x'), bindingAlive: false, aim: B('beta', 'y'), started: false });
 	assert.equal(r.kind, 'create', 'and it must not fall back to the aim, which would move the conversation to another agent mid-chat');
 });
