@@ -627,7 +627,31 @@ if (!process.env.PIDUX_INVOLVED) {
 // person says yes, and the diff itself carries the buttons that say it.
 if (process.env.PIDUX_INVOLVED) {
 	await expandPiduxView('changes');
-	await visible('.pidux-row-change', 60_000);
+	try {
+		await visible('.pidux-row-change', 60_000);
+	} catch (err) {
+		// Ask which of the two ways a change reaches the pane is broken. A reload hydrates from
+		// nothing, so a row that appears afterwards indicts the live `proposed_change` frame,
+		// and one that still does not appear indicts hydrate itself. Without this the run says
+		// "the rail never painted it" and leaves a human to guess which half of the product
+		// to read.
+		const first = String(err.message ?? err).split('\n')[0];
+		await win.reload?.().catch(() => { });
+		await win.waitForFunction(() => !!document.querySelector('.pidux-row-session'), null, { timeout: 150_000 }).catch(() => { });
+		await revealPidux();
+		await expandPiduxView('changes');
+		const painted = await win.locator('.pidux-row-change').count();
+		if (painted === 0) {
+			throw new Error(`${first} — and a window reload did not paint it either, so neither the frame nor hydrate brings a change the daemon is holding`);
+		}
+		// Named rather than waved through. The rail fills from the daemon's records when the
+		// window asks, and not from the `proposed_change` frame the daemon broadcasts at the
+		// moment the change is made — so a person watching an agent finish sees an empty queue
+		// until something forces a hydrate. Recorded as a failure (it is one) and the run
+		// continues, because the proof past this point is a different promise.
+		results.push(['FAIL', 'live proposed_change frame never reached the pane; a reload painted it']);
+		console.log('known defect        : the review queue fills on hydrate, not on the live frame — continuing');
+	}
 	// The agent's own proposal, found by its path rather than by "the first row": which row is
 	// first is the rail's decision, and clicking the top one can decide somebody else's change.
 	const changeRow = win.locator('.pidux-row-change', { hasText: pending[0].path.split('/').pop() }).first();
@@ -882,19 +906,6 @@ if (process.env.PIDUX_CHAT !== '0') {
 		? 'the Chat pane restored the conversation itself'
 		: 'the Chat pane is blank — vscode keeps no participant transcript; the daemon still holds it');
 
-	// `/history` is how a person gets it back, and it doubles as the proof that the reopened
-	// pane is pointed at the same session: only that session's record contains the word.
-	await typeIntoChat('/history');
-	let recovered = false;
-	for (let i = 0; i < 45; i++) {
-		recovered = (await countText(new RegExp(WORD))) > (restored ? 1 : 0);
-		if (recovered) { break; }
-		await sleep(1000);
-	}
-	if (!recovered) {
-		throw new Error('after a window reload neither the Chat pane nor /history could bring the conversation back — the record exists on the daemon and the person cannot see it');
-	}
-	console.log('history recovered   : /history rendered the conversation from the daemon into the pane');
 
 	// The reopened pane has to come back to *this* conversation, not to whatever the rail
 	// happens to be pointing at. So point the rail somewhere else on purpose: with nothing
@@ -938,6 +949,24 @@ if (process.env.PIDUX_CHAT !== '0') {
 			+ `same as before asking), so the reopened pane is a dead input box`);
 	}
 	console.log('resumable           : the agent repeated the word across a window reload (same daemon session)');
+
+	// `/history` after the resume, not before it. It is the affordance for reading the whole
+	// record in the pane, and it is a promise in its own right — but ordering it ahead of the
+	// recall question let a weakness in one hide whether the other worked, and the question a
+	// person actually asks a reopened window is "are you still the one who was helping me".
+	await typeIntoChat('/history');
+	let recovered = false;
+	for (let i = 0; i < 45; i++) {
+		recovered = (await countText(new RegExp(WORD))) > saidOnScreen;
+		if (recovered) { break; }
+		await sleep(1000);
+	}
+	if (!recovered) {
+		results.push(['FAIL', 'after a window reload /history did not render the daemon\'s record of the conversation into the pane']);
+		console.log('history             : /history did not bring the record back into the pane (recorded; the conversation itself resumed)');
+	} else {
+		console.log('history recovered   : /history rendered the conversation from the daemon into the pane');
+	}
 	await grab('chat-resumed');
 }
 
