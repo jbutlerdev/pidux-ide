@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { conversationKey, keyFromText, pruneBindings, resolveBinding, MAX_BINDINGS, type Binding } from './chatSessions.js';
+import { chatFallbackTarget, conversationKey, keyFromText, pruneBindings, resolveBinding, MAX_BINDINGS, type Binding } from './chatSessions.js';
 
 // The shape vscode.d.ts declares: a human turn is a ChatRequestTurn (it has `prompt`), an
 // agent turn is a ChatResponseTurn (it has `response`, no prompt, and no role on either).
@@ -146,4 +146,22 @@ test('a binding whose server vanished is not a binding either', () => {
 	// fleet has to come back as unknown/false rather than be trusted on the strength of a name.
 	const r = resolveBinding({ binding: B('stale-box', 'x'), bindingAlive: false, aim: B('beta', 'y'), started: false });
 	assert.equal(r.kind, 'create', 'and it must not fall back to the aim, which would move the conversation to another agent mid-chat');
+});
+
+test('a pidux workspace folder names the daemon and the directory it means', () => {
+	// `fsPath` of `pidux://beta/repo` is `/beta/repo` — a path on nobody's machine, which the
+	// daemon refuses, and the empty-state button that says "ask about this workspace" answers
+	// with nothing. The authority is the server; the path is the cwd.
+	const t = chatFallbackTarget({ scheme: 'pidux', authority: 'beta', path: '/home/jbutler/repo' }, ['other']);
+	assert.deepEqual(t, { serverId: 'beta', cwd: '/home/jbutler/repo' });
+});
+
+test('a local folder goes to the only server there is', () => {
+	const t = chatFallbackTarget({ scheme: 'file', authority: '', path: '/home/jbutler/repo' }, ['beta']);
+	assert.deepEqual(t, { serverId: 'beta', cwd: '/home/jbutler/repo' });
+});
+
+test('a folder that names no daemon starts no session', () => {
+	assert.equal(chatFallbackTarget({ scheme: 'pidux', authority: '', path: '/repo' }, ['beta']), null);
+	assert.equal(chatFallbackTarget({ scheme: 'file', authority: '', path: '/repo' }, []), null);
 });

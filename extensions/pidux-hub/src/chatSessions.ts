@@ -152,3 +152,27 @@ export function pruneBindings(store: Record<string, Binding>, max: number = MAX_
 	}
 	return kept;
 }
+
+/**
+ * Where a chat with no session of its own should go: the folder the window has open.
+ *
+ * A pidux workspace folder is a `pidux://<server>/<path>` URI, and asking vscode for its
+ * `fsPath` returns `/beta/repo` — a path on nobody's machine. Handing that to the daemon as the
+ * `cwd` for a new session produces a refusal, and the person who pressed "Ask the pidux agent
+ * about this workspace" is told nothing useful. For that scheme the server is the authority and
+ * the directory is the path, which is what the daemon on the other end means by `cwd`.
+ */
+export function chatFallbackTarget(folder: {
+	readonly scheme: string;
+	readonly authority: string;
+	readonly path: string;
+}, serverKeys: readonly string[]): { readonly serverId: string; readonly cwd: string } | null {
+	if (folder.scheme === 'pidux') {
+		return folder.authority && folder.path
+			? { serverId: folder.authority, cwd: folder.path }
+			: null;
+	}
+	const cwd = folder.scheme === 'file' ? folder.path : '';
+	const serverId = serverKeys[0] ?? '';
+	return cwd && serverId ? { serverId, cwd } : null;
+}

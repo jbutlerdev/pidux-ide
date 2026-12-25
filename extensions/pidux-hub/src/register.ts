@@ -37,7 +37,7 @@ import {
   type ChatTarget,
   type TranscriptRow,
 } from './chatParticipant.js';
-import { conversationKey, keyFromText, pruneBindings, resolveBinding } from './chatSessions.js';
+import { chatFallbackTarget, conversationKey, keyFromText, pruneBindings, resolveBinding } from './chatSessions.js';
 
 const SCHEME = 'pidux';
 const CONFIG_SECTION = 'pidux';
@@ -689,8 +689,16 @@ export function activate(context: vscode.ExtensionContext): void {
       return r.binding;
     }
 
-    const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    const serverId = aim?.serverId ?? (servers.keys().next().value ?? '');
+    // A pidux workspace folder is `pidux://<server>/<path>`, and its `fsPath` is `/beta/repo`
+    // — a directory on nobody's machine. Asking the daemon there for a new session gets a
+    // refusal, and the empty-state "ask about this workspace" answers with silence, so the
+    // scheme's authority and path are read for what they are.
+    const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+    const fallback = folder
+      ? chatFallbackTarget({ scheme: folder.scheme, authority: folder.authority, path: folder.path }, [...servers.keys()])
+      : null;
+    const cwd = fallback?.cwd;
+    const serverId = aim?.serverId ?? fallback?.serverId ?? '';
     if (!cwd || !serverId) {
       log(`chat could not start a session: ${r.why} (${cwd ? 'folder ok' : 'no folder opened'}, server ${serverId || 'none'})`);
       void vscode.window.showWarningMessage(cwd
