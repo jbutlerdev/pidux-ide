@@ -37,7 +37,7 @@ import {
   type ChatTarget,
   type TranscriptRow,
 } from './chatParticipant.js';
-import { conversationKey, resolveBinding } from './chatSessions.js';
+import { conversationKey, keyFromText, resolveBinding } from './chatSessions.js';
 
 const SCHEME = 'pidux';
 const CONFIG_SECTION = 'pidux';
@@ -628,7 +628,10 @@ export function activate(context: vscode.ExtensionContext): void {
     history: readonly { readonly prompt?: unknown }[],
     said: string,
   ): Promise<ChatTarget | null> => {
-    const key = conversationKey(history);
+    // The turn that starts a conversation has no history to name itself with, so its own text
+    // stands in — and both encoders must agree, or the binding is filed under one name and
+    // looked up under another, and a reloaded window quietly starts a new agent.
+    const key = conversationKey(history) || keyFromText(said);
     const store = context.workspaceState.get<Record<string, ChatTarget>>(CHAT_BINDINGS_KEY, {});
     const remembered = key ? store[key] : undefined;
 
@@ -645,7 +648,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     const aim = await chatTarget();
-    const r = resolveBinding({ key, binding: remembered, bindingAlive: rememberedAlive, aim });
+    const r = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, aim, started: history.length === 0 });
     if (r.kind !== 'create') {
       if (key && !remembered) {
         // Written down once, on the turn that proves the conversation exists, so a reload has
