@@ -37,7 +37,7 @@ import {
   type ChatTarget,
   type TranscriptRow,
 } from './chatParticipant.js';
-import { chatFallbackTarget, conversationKey, keyFromText, newestChatSessionIn, promptableIds, pruneBindings, resolveBinding } from './chatSessions.js';
+import { chatFallbackTarget, conversationKey, keyFromText, newestChatSessionIn, promptableIds, pruneBindings, resolveBinding, shouldAskTheBox } from './chatSessions.js';
 
 const SCHEME = 'pidux';
 const CONFIG_SECTION = 'pidux';
@@ -677,32 +677,12 @@ export function activate(context: vscode.ExtensionContext): void {
       ? chatFallbackTarget({ scheme: folder.scheme, authority: folder.authority, path: folder.path }, [...servers.keys()])
       : null;
 
-    // The window's own note of which agent its Chat pane was having lives in workspace storage,
-    // which vscode writes lazily: a window that is reloaded — or killed, which is what a crash
-    // does — comes back without it. Coming back without it meant starting a *fresh* agent, and the
-    // person watched the conversation they were in stop knowing what they had said, with nothing on
-    // screen saying so. The box already records which agents exist and the directory each was
-    // started in, so that is the durable copy of the fact, and it is consulted when the note is
-    // gone. `/new` is the way out, and it is honoured: see `freshRequested`.
-    const durableSlot = (!slot && !fresh && fallback)
-      ? await (async () => {
-        const listed = await performFor(fallback.serverId, { method: 'GET', path: '/api/sessions' });
-        const rows = Array.isArray(listed.body) ? listed.body : (Array.isArray(listed.body?.sessions) ? listed.body.sessions : undefined);
-        if (listed.status < 200 || listed.status >= 300 || !rows) { return null; }
-        const withServer = rows.map((row: Record<string, unknown>) => ({ ...row, serverId: fallback.serverId }));
-        const found = newestChatSessionIn(withServer, fallback.cwd, fallback.serverId);
-        if (found) { log(`chat returns to ${found.sessionId}: the window had no note of its agent, the daemon does`); }
-        return found;
-      })()
-      : null;
-    const slotNow = slot ?? durableSlot;
-
     // `undefined` from the fleet list means nobody answered, and an unanswered question keeps the
     // binding rather than burying it.
     const knownForRemembered = remembered ? await idsOn(remembered.serverId) : undefined;
     const rememberedAlive = remembered && knownForRemembered ? knownForRemembered.has(remembered.sessionId) : undefined;
-    const knownForSlot = slotNow ? await idsOn(slotNow.serverId) : undefined;
-    const slotAlive = slotNow && knownForSlot ? knownForSlot.has(slotNow.sessionId) : true;
+    const knownForSlot = slot ? await idsOn(slot.serverId) : undefined;
+    const slotAlive = slot && knownForSlot ? knownForSlot.has(slot.sessionId) : undefined;
 
     const aim = await chatTarget();
     // A clicked rail row is an intention, not a guarantee that anybody is home to answer it: the
@@ -716,7 +696,29 @@ export function activate(context: vscode.ExtensionContext): void {
       log(`chat ignores the aimed session ${aim.sessionId}: the daemon holds its record but no process behind it`);
     }
     const started = history.length === 0; // of the turns *before* this one — see the caller
-    const r = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, slot: fresh ? undefined : slotNow, slotAlive, aim: aimUsable, started });
+    const r0 = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, slot: fresh ? undefined : slot, slotAlive, aim: aimUsable, started });
+
+    // The window's own note of which agent its Chat pane was having lives in workspace storage,
+    // which vscode writes lazily: a window that is reloaded — or killed, which is what a crash
+    // does — comes back without it. Coming back without it meant starting a *fresh* agent, and the
+    // person watched the conversation they were in stop knowing what they had said, with nothing on
+    // screen saying so. The box already records which agents exist and the directory each was
+    // started in, so that is the durable copy of the fact, and it is consulted only when the note
+    // is missing AND nothing better has been decided: an aimed-at row that can answer is what the
+    // person is looking at and outranks this, and `/new` is the exit, honoured once.
+    let r = r0;
+    if (shouldAskTheBox({ kind: r0.kind, fresh, hasSlot: !!slot, hasFolder: !!(fallback?.cwd && fallback?.serverId) })) {
+      const listed = await performFor(fallback.serverId, { method: 'GET', path: '/api/sessions' });
+      const rows = Array.isArray(listed.body) ? listed.body : (Array.isArray(listed.body?.sessions) ? listed.body.sessions : undefined);
+      if (listed.status >= 200 && listed.status < 300 && rows) {
+        const withServer = rows.map((row: Record<string, unknown>) => ({ ...row, serverId: fallback.serverId }));
+        const durable = newestChatSessionIn(withServer, fallback.cwd, fallback.serverId);
+        if (durable) {
+          log(`chat returns to ${durable.sessionId}: the window had no note of its agent, the daemon does`);
+          r = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, slot: durable, slotAlive: true, aim: aimUsable, started });
+        }
+      }
+    }
     const keep = async (binding: ChatTarget) => {
       if (key) {
         store[key] = binding;
@@ -725,7 +727,7 @@ export function activate(context: vscode.ExtensionContext): void {
         // running with nobody left to reap it.
         await context.workspaceState.update(CHAT_BINDINGS_KEY, pruneBindings(store));
       }
-      if (slotNow?.sessionId !== binding.sessionId || slotNow?.serverId !== binding.serverId) {
+      if (slot?.sessionId !== binding.sessionId || slot?.serverId !== binding.serverId) {
         // The slot is what a reloaded window comes back to, so it is written whenever the chat
         // moves — and only then, because a storage write on every message buys nothing.
         await context.workspaceState.update(CHAT_SLOT_KEY, binding);
@@ -741,7 +743,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     const cwd = fallback?.cwd;
-    const serverId = aimUsable?.serverId ?? fallback?.serverId ?? '';
+    const serverId = fallback?.serverId ?? '';
     if (!cwd || !serverId) {
       log(`chat could not start a session: ${r.why} (${cwd ? 'folder ok' : 'no folder opened'}, server ${serverId || 'none'})`);
       void vscode.window.showWarningMessage(cwd

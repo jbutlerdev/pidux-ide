@@ -1052,6 +1052,17 @@ if (process.env.PIDUX_CHAT !== '0') {
 	if (String(fresh.id) === String(sessionId)) {
 		throw new Error(`/new did not change the agent: the message after it was answered by ${JSON.stringify(sessionId)} again, so a person cannot leave a remembered conversation`);
 	}
+	// Moving to a different id is not the same as moving to somebody who was not in the room. The
+	// old agent knows the word; the new one was not there for it, and must not produce it. A row
+	// adopted from a transcript can satisfy the id check while being the same conversation.
+	const freshMsgs = await call('GET', `/api/sessions/${fresh.id}/messages`);
+	const freshRows = Array.isArray(freshMsgs) ? freshMsgs : (freshMsgs?.messages ?? []);
+	const remembers = freshRows.filter(m => (m.role ?? m.entry?.message?.role) === 'assistant')
+		.map(m => m.text ?? m.entry?.message?.content ?? '')
+		.filter(tx => typeof tx === 'string' && tx.includes(WORD)).length;
+	if (remembers > 0) {
+		throw new Error(`/new moved to ${String(fresh.id)}, which already knows the word from the previous conversation — the Chat pane changed the label of the same agent rather than the agent`);
+	}
 	console.log('new agent           : /new moved the Chat pane to a different session, and it answered');
 
 	await grab('chat-resumed');

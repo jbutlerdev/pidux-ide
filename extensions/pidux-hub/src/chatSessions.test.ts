@@ -13,6 +13,7 @@ import {
   promptableIds,
   pruneBindings,
   resolveBinding,
+  shouldAskTheBox,
   type Binding,
 } from './chatSessions.js';
 
@@ -236,4 +237,21 @@ test('another folder, or another box, is another conversation', () => {
   ];
   assert.equal(newestChatSessionIn(rows, '/repo', 'beta'), null);
   assert.equal(newestChatSessionIn([], '/repo', 'beta'), null);
+});
+
+// The durable slot is a guess about which agent a folder was having, so the rule for consulting it
+// is the rule that stops a guess from outranking something better. These four cases are the
+// difference between "the reopened window finds its agent" and "a follow-up question wanders off to
+// an unrelated agent" — a failure this file exists to prevent, which the wiring once shipped.
+test('the box is asked only when nothing better is known', () => {
+  const ok = { kind: 'create' as const, fresh: false, hasSlot: false, hasFolder: true };
+  assert.equal(shouldAskTheBox(ok), true);
+  // The person clicked a row that can answer: that is what they are looking at.
+  assert.equal(shouldAskTheBox({ ...ok, kind: 'aim' }), false);
+  assert.equal(shouldAskTheBox({ ...ok, kind: 'bound' }), false);
+  // `/new` asked for a different agent; the window's own note is more specific than a guess.
+  assert.equal(shouldAskTheBox({ ...ok, fresh: true }), false);
+  assert.equal(shouldAskTheBox({ ...ok, hasSlot: true }), false);
+  // No folder means no directory, so there is nothing to ask about.
+  assert.equal(shouldAskTheBox({ ...ok, hasFolder: false }), false);
 });
