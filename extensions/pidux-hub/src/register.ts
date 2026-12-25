@@ -37,7 +37,7 @@ import {
   type ChatTarget,
   type TranscriptRow,
 } from './chatParticipant.js';
-import { chatFallbackTarget, conversationKey, keyFromText, pruneBindings, resolveBinding } from './chatSessions.js';
+import { chatFallbackTarget, conversationKey, keyFromText, promptableIds, pruneBindings, resolveBinding } from './chatSessions.js';
 
 const SCHEME = 'pidux';
 const CONFIG_SECTION = 'pidux';
@@ -647,24 +647,27 @@ export function activate(context: vscode.ExtensionContext): void {
     // One fleet list per server, asked once per turn, answers "is that session still here"
     // for both records at once. The alternative — a request per session per keystroke — is how
     // the panels used to hydrate, and it is the price nobody should pay for a doubt.
-    const fleets = new Map<string, Promise<Set<string>>>();
-    const idsOn = (serverId: string): Promise<Set<string>> => {
+    const fleets = new Map<string, Promise<Set<string> | undefined>>();
+    const idsOn = (serverId: string): Promise<Set<string> | undefined> => {
       let known = fleets.get(serverId);
       if (!known) {
         known = (async () => {
-          const listed = await performFor(serverId, { method: 'GET', path: '/api/sessions', query: { limit: 500 } });
-          const rows = Array.isArray((listed.body as { sessions?: unknown })?.sessions)
-            ? (listed.body as { sessions: Array<{ id?: unknown }> }).sessions
-            : [];
-          return new Set(rows.map((row) => String(row.id ?? '')));
+          const listed = await performFor(serverId, { method: 'GET', path: '/api/sessions' });
+          // The shape, the status and the mode all matter and all were ignored once. See
+          // promptableIds: a reply read wrongly is a conversation whose agent is declared dead.
+          return promptableIds(listed.body, listed.status);
         })();
         fleets.set(serverId, known);
       }
       return known;
     };
 
-    const rememberedAlive = remembered ? (await idsOn(remembered.serverId)).has(remembered.sessionId) : undefined;
-    const slotAlive = slot ? (await idsOn(slot.serverId)).has(slot.sessionId) : undefined;
+    // `undefined` from the fleet list means nobody answered, and an unanswered question keeps the
+    // binding rather than burying it.
+    const knownForRemembered = remembered ? await idsOn(remembered.serverId) : undefined;
+    const rememberedAlive = remembered && knownForRemembered ? knownForRemembered.has(remembered.sessionId) : undefined;
+    const knownForSlot = slot ? await idsOn(slot.serverId) : undefined;
+    const slotAlive = slot && knownForSlot ? knownForSlot.has(slot.sessionId) : undefined;
 
     const aim = await chatTarget();
     const started = history.length === 0; // of the turns *before* this one — see the caller
@@ -704,7 +707,9 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.window.showWarningMessage(cwd
         ? 'pidux: no daemon is connected, so this chat has nowhere to run.'
         : 'pidux: open a folder before starting a chat — the agent needs a directory to work in.');
-      return aim;
+      // Not `aim`: that is the row the rail happens to be pointing at, and sending a chat's
+      // half-finished question to an unrelated agent is the failure this file exists to prevent.
+      return null;
     }
     const made = await performFor(serverId, {
       method: 'POST',
@@ -716,7 +721,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (made.status < 200 || made.status >= 300 || !created.sessionId) {
       log(`chat could not start a session (status ${String(made.status)}) — ${r.why}`);
       void vscode.window.showWarningMessage(`pidux: the daemon would not start a session for this chat (status ${String(made.status)}).`);
-      return aim;
+      return null; // as above — an unrelated agent is worse than none
     }
     keep(created);
     log(`chat started ${created.sessionId} in ${cwd} — ${r.why}`);

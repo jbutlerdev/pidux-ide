@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chatFallbackTarget, conversationKey, keyFromText, pruneBindings, resolveBinding, MAX_BINDINGS, type Binding } from './chatSessions.js';
+import { chatFallbackTarget, promptableIds, conversationKey, keyFromText, pruneBindings, resolveBinding, MAX_BINDINGS, type Binding } from './chatSessions.js';
 
 // The shape vscode.d.ts declares: a human turn is a ChatRequestTurn (it has `prompt`), an
 // agent turn is a ChatResponseTurn (it has `response`, no prompt, and no role on either).
@@ -164,4 +164,35 @@ test('a local folder goes to the only server there is', () => {
 test('a folder that names no daemon starts no session', () => {
 	assert.equal(chatFallbackTarget({ scheme: 'pidux', authority: '', path: '/repo' }, ['beta']), null);
 	assert.equal(chatFallbackTarget({ scheme: 'file', authority: '', path: '/repo' }, []), null);
+});
+
+// The probe that decides whether a chat keeps its agent is the one piece of this feature that
+// talks to the daemon, and it is where the feature died: `GET /api/sessions` answers with a bare
+// array, the probe read `body.sessions`, and every binding was judged dead on every message.
+test('the fleet list is read as the bare array the daemon actually sends', () => {
+	const ids = promptableIds([{ id: 'a', mode: 'hosted' }, { id: 'b', mode: 'hosted' }], 200);
+	assert.ok(ids);
+	assert.equal(ids.has('a') && ids.has('b'), true);
+});
+
+test('an envelope is tolerated rather than trusted away', () => {
+	const ids = promptableIds({ sessions: [{ id: 'a', mode: 'hosted' }] }, 200);
+	assert.ok(ids?.has('a'));
+});
+
+test('an unanswered read is nobody at home, not an empty room', () => {
+	// A tunnel blip that reads as "your agent is gone" throws away a live conversation — and
+	// with two daemons configured, it hands the conversation to the other machine.
+	assert.equal(promptableIds([], 0), undefined);
+	assert.equal(promptableIds([], 401), undefined);
+	assert.equal(promptableIds(undefined, 503), undefined);
+	assert.equal(promptableIds('not rows', 200), undefined);
+});
+
+test('an adopted transcript is not somebody you can talk to', () => {
+	// The sweep adopts every pi transcript as a `history` row. It has a record and no process:
+	// a prompt to it is a 409 forever, so a chat must never be bound to one.
+	const ids = promptableIds([{ id: 'live', mode: 'hosted' }, { id: 'adopted', mode: 'history' }], 200);
+	assert.equal(ids?.has('live'), true);
+	assert.equal(ids?.has('adopted'), false);
 });
