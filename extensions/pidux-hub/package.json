@@ -160,6 +160,14 @@
           {
             "name": "auto",
             "description": "Switch this session back to auto mode: pi edits files directly"
+          },
+          {
+            "name": "history",
+            "description": "Show the conversation the daemon recorded for this session, including turns from before this window was open"
+          },
+          {
+            "name": "new",
+            "description": "Talk to a fresh agent instead of the one this window has been having"
           }
         ]
       }

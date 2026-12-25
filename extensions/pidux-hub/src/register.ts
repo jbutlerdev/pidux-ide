@@ -31,13 +31,13 @@ import {
   providerResponseParts,
 } from './modelProvider.js';
 import {
-  assistantRowsFromRows, assistantRowFrom, historyLinesFrom, historyWindow, HISTORY_COMMAND, imagesFromRequest,
+  assistantRowsFromRows, assistantRowFrom, historyLinesFrom, historyWindow, HISTORY_COMMAND, NEW_COMMAND, imagesFromRequest,
   runChatTurn,
   waitForReply,
   type ChatTarget,
   type TranscriptRow,
 } from './chatParticipant.js';
-import { conversationKey, keyFromText, resolveBinding } from './chatSessions.js';
+import { conversationKey, keyFromText, pruneBindings, resolveBinding } from './chatSessions.js';
 
 const SCHEME = 'pidux';
 const CONFIG_SECTION = 'pidux';
@@ -601,6 +601,13 @@ export function activate(context: vscode.ExtensionContext): void {
    * has never heard of you.
    */
   const CHAT_BINDINGS_KEY = 'pidux.chat.bindings';
+  /**
+   * What this window's Chat pane is having, remembered on its own. A conversation is usually
+   * found by the sentence it opened with; after a window reload vscode hands the participant an
+   * empty history, so there is no sentence to ask about and the slot is the only thing that can
+   * return the person to the agent they were talking to.
+   */
+  const CHAT_SLOT_KEY = 'pidux.chat.slot';
 
   const chatSessionName = (said: string): string => {
     const text = said.replace(/\s+/g, ' ').trim();
@@ -628,36 +635,53 @@ export function activate(context: vscode.ExtensionContext): void {
     history: readonly { readonly prompt?: unknown }[],
     said: string,
   ): Promise<ChatTarget | null> => {
-    // The turn that starts a conversation has no history to name itself with, so its own text
-    // stands in — and both encoders must agree, or the binding is filed under one name and
-    // looked up under another, and a reloaded window quietly starts a new agent.
     const key = conversationKey(history) || keyFromText(said);
     const store = context.workspaceState.get<Record<string, ChatTarget>>(CHAT_BINDINGS_KEY, {});
     const remembered = key ? store[key] : undefined;
+    const slot = context.workspaceState.get<ChatTarget | undefined>(CHAT_SLOT_KEY, undefined);
 
-    // One list request, and only when a conversation is being resumed. Probing the daemon on
-    // every turn for a session nobody doubts would be worse than trusting the record — which is
-    // what resolveBinding reading `bindingAlive: undefined` as "carry on" is for.
-    let rememberedAlive: boolean | undefined;
-    if (remembered) {
-      const listed = await performFor(remembered.serverId, { method: 'GET', path: '/api/sessions', query: { limit: 500 } });
-      const rows = Array.isArray((listed.body as { sessions?: unknown })?.sessions)
-        ? (listed.body as { sessions: Array<{ id?: unknown }> }).sessions
-        : [];
-      rememberedAlive = rows.some((row) => String(row.id ?? '') === remembered.sessionId);
-    }
+    // One fleet list per server, asked once per turn, answers "is that session still here"
+    // for both records at once. The alternative — a request per session per keystroke — is how
+    // the panels used to hydrate, and it is the price nobody should pay for a doubt.
+    const fleets = new Map<string, Promise<Set<string>>>();
+    const idsOn = (serverId: string): Promise<Set<string>> => {
+      let known = fleets.get(serverId);
+      if (!known) {
+        known = (async () => {
+          const listed = await performFor(serverId, { method: 'GET', path: '/api/sessions', query: { limit: 500 } });
+          const rows = Array.isArray((listed.body as { sessions?: unknown })?.sessions)
+            ? (listed.body as { sessions: Array<{ id?: unknown }> }).sessions
+            : [];
+          return new Set(rows.map((row) => String(row.id ?? '')));
+        })();
+        fleets.set(serverId, known);
+      }
+      return known;
+    };
+
+    const rememberedAlive = remembered ? (await idsOn(remembered.serverId)).has(remembered.sessionId) : undefined;
+    const slotAlive = slot ? (await idsOn(slot.serverId)).has(slot.sessionId) : undefined;
 
     const aim = await chatTarget();
-    const r = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, aim, started: history.length === 0 });
+    const started = history.length === 0;
+    const r = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, slot, slotAlive, aim, started });
+    const keep = (binding: ChatTarget) => {
+      if (key) {
+        store[key] = binding;
+        void context.workspaceState.update(CHAT_BINDINGS_KEY, pruneBindings(store));
+      }
+      if (slot?.sessionId !== binding.sessionId || slot?.serverId !== binding.serverId) {
+        // The slot is what a reloaded window comes back to, so it is written whenever the chat
+        // moves — and only then, because a storage write on every message buys nothing.
+        void context.workspaceState.update(CHAT_SLOT_KEY, binding);
+      }
+    };
+
     if (r.kind !== 'create') {
       if (key && !remembered) {
-        // Written down once, on the turn that proves the conversation exists, so a reload has
-        // something to come back to. A binding already on file is left alone: the conversation
-        // keeps its agent even if the rail's selection has since drifted elsewhere.
-        store[key] = r.binding;
-        void context.workspaceState.update(CHAT_BINDINGS_KEY, store);
         log(`chat is having ${r.binding.sessionId} on ${r.binding.serverId} — ${r.why}`);
       }
+      keep(r.binding);
       return r.binding;
     }
 
@@ -665,9 +689,6 @@ export function activate(context: vscode.ExtensionContext): void {
     const serverId = aim?.serverId ?? (servers.keys().next().value ?? '');
     if (!cwd || !serverId) {
       log(`chat could not start a session: ${r.why} (${cwd ? 'folder ok' : 'no folder opened'}, server ${serverId || 'none'})`);
-      // The pane will say "pick a session", which is not what happened and is not something
-      // the person can act on: an agent needs a directory to work in, so say that instead of
-      // sending them looking for a row that was never going to appear.
       void vscode.window.showWarningMessage(cwd
         ? 'pidux: no daemon is connected, so this chat has nowhere to run.'
         : 'pidux: open a folder before starting a chat — the agent needs a directory to work in.');
@@ -685,11 +706,10 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.window.showWarningMessage(`pidux: the daemon would not start a session for this chat (status ${String(made.status)}).`);
       return aim;
     }
-    if (key) {
-      store[key] = created;
-      void context.workspaceState.update(CHAT_BINDINGS_KEY, store);
-    }
+    keep(created);
     log(`chat started ${created.sessionId} in ${cwd} — ${r.why}`);
+    return created;
+  };
     return created;
   };
   // `vscode.chat` is missing entirely on a build whose Chat contribution did not
@@ -755,6 +775,22 @@ export function activate(context: vscode.ExtensionContext): void {
         for (const line of shown) {
           stream.markdown(line.who === 'you' ? `**you** ${line.text}` : `**agent** ${line.text}`);
         }
+        return;
+      }
+      if (request.command === NEW_COMMAND) {
+        // The only way a person can say "not this agent", since a new Chat tab looks exactly
+        // like a reloaded one from where the participant sits: both arrive with no history.
+        const dropping = conversationKey(historyOf(chatContext)) || keyFromText(request.prompt ?? '');
+        const kept: Record<string, ChatTarget> = {};
+        for (const [existing, value] of Object.entries(context.workspaceState.get<Record<string, ChatTarget>>(CHAT_BINDINGS_KEY, {}))) {
+          if (existing !== dropping) {
+            kept[existing] = value;
+          }
+        }
+        void context.workspaceState.update(CHAT_BINDINGS_KEY, kept);
+        void context.workspaceState.update(CHAT_SLOT_KEY, undefined);
+        log(`chat /new: forgot ${dropping ? 'this conversation and' : ''} the agent this window was having`);
+        stream.markdown('Next message goes to a fresh agent in this folder.');
         return;
       }
       await runChatTurn(

@@ -381,6 +381,9 @@ function parseMaybeJson(value: unknown): Record<string, unknown> | undefined {
 /** The conversation so far, as the daemon recorded it. */
 export const HISTORY_COMMAND = 'history';
 
+/** `/new`: this window's Chat pane goes to a different agent on its next message. */
+export const NEW_COMMAND = 'new';
+
 export interface HistoryLine {
 	readonly who: 'you' | 'agent';
 	readonly text: string;
