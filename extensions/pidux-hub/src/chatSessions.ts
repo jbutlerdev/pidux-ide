@@ -257,3 +257,25 @@ export function newestChatSessionIn(
   }
   return best ? { serverId, sessionId: best.id } : null;
 }
+
+/**
+ * Should the window ask the box which agent this folder was having?
+ *
+ * The durable slot is a guess — "the newest agent started in this directory" — and a guess must
+ * not outrank something better. A row the person clicked and that can answer is what they are
+ * looking at: letting the guess win sent a follow-up question to an unrelated agent, which is the
+ * exact failure this file exists to prevent, and a mid-conversation message could be dragged off
+ * its own agent when the rail drifted. `/new` asked for a new agent, so it does not get the old
+ * one back. And with no folder open there is no directory to ask about.
+ */
+export function shouldAskTheBox(input: {
+  kind: Resolution['kind'];
+  fresh: boolean;
+  hasSlot: boolean;
+  hasFolder: boolean;
+}): boolean {
+  if (input.kind !== 'create') { return false; } // bound or aimed: something better is already decided
+  if (input.fresh) { return false; }             // `/new` asked for somebody else
+  if (input.hasSlot) { return false; }            // the window's own note is the more specific record
+  return input.hasFolder;                         // no folder, no directory to ask about
+}
