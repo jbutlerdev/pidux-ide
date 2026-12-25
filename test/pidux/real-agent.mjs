@@ -623,9 +623,22 @@ const grab = async (name) => {
 // reaches for a mouse has to press it.
 const clearToasts = async () => {
 	for (let i = 0; i < 4; i++) {
-		const close = win.locator('.notification-toast .codicon-close, .notifications-toasts .codicon-close').first();
+		// The notice the proof provokes (the run stamps the app with the placeholder commit so the
+		// update notice must fire) carries its own answer, and it is the one worth pressing: it is
+		// the affordance a person is offered, and using it proves the dismissal works instead of
+		// merely getting it out of the way.
+		const dismiss = win.getByRole('button', { name: /tell me about this build again/i }).first();
+		if (await dismiss.isVisible().catch(() => false)) {
+			await dismiss.click({ timeout: 2000 }).catch(() => {});
+			await win.waitForTimeout(400);
+			continue;
+		}
+		const close = win.locator('.notifications-toasts .codicon-close').first();
 		if (!(await close.isVisible().catch(() => false))) { return; }
-		await close.click({ timeout: 2000 }).catch(() => {});
+		// vscode's toast toolbar is hover-rendered (`custom-hover`), so the icon can report itself
+		// visible while a click on it is intercepted by the message body.
+		await close.hover({ timeout: 1500 }).catch(() => {});
+		await close.click({ timeout: 2000, force: true }).catch(() => {});
 		await win.waitForTimeout(400);
 	}
 };
@@ -766,6 +779,10 @@ if (process.env.PIDUX_CHAT !== '0') {
 	};
 
 	const typeIntoChat = async (text) => {
+		// The notifications stack sits bottom-right, which is where Chat's input and its send
+		// button are: an undismissed toast makes every one of these clicks time out on an element
+		// that is visible, enabled and unreachable.
+		await clearToasts();
 		await clearModal('before typing');
 		await aux.locator('.chat-input-container').first().click();
 		// Chat's input is a Monaco editor: keystrokes land wherever the caret actually is,
@@ -793,13 +810,25 @@ if (process.env.PIDUX_CHAT !== '0') {
 	// renders the person's question as well as the answer, so a count over the pane reports the
 	// word as present before the agent has spoken — which made an echo indistinguishable from
 	// recall, the exact thing this proof has to keep apart.
-	const agentSaid = async (word) => {
-		const got = await call('GET', `/api/sessions/${sessionId}/messages`);
-		const rows = Array.isArray(got) ? got : (got?.messages ?? []);
-		return rows.filter(m => (m.role ?? m.entry?.message?.role) === 'assistant')
-			.map(m => m.text ?? m.entry?.message?.content ?? '')
-			.filter(t => typeof t === 'string' && t.includes(word)).length;
+	const assistantRows = async (id) => {
+		// `call` answers {status, json}; reading it as though it were the array itself yields no
+		// rows and no error — which is how a proof reports "the agent never answered" about a turn
+		// whose reply the daemon is holding right there. And a read that failed is not an empty
+		// transcript either: that distinction has now cost the same bug twice.
+		const got = await call('GET', `/api/sessions/${id}/messages`);
+		if (got.status < 200 || got.status >= 300) {
+			throw new Error(`the daemon refused the transcript of ${String(id)} (status ${String(got.status)}) — an unreadable record is not an empty one`);
+		}
+		const body = got.json;
+		const rows = Array.isArray(body) ? body : (Array.isArray(body?.messages) ? body.messages : undefined);
+		if (!rows) {
+			throw new Error(`the daemon's transcript reply for ${String(id)} is a shape the proof cannot read — neither a bare array nor {messages: []}`);
+		}
+		return rows.filter(m => (m.role ?? m.entry?.message?.role) === 'assistant');
 	};
+	const agentSaid = async (word) => (await assistantRows(sessionId))
+		.map(m => m.text ?? m.entry?.message?.content ?? '')
+		.filter(t => typeof t === 'string' && t.includes(word)).length;
 	const countInReplies = async (asked, word) => {
 		const all = (await aux.innerText().catch(() => '')).replace(/\s+/g, ' ');
 		const at = all.lastIndexOf(String(asked).replace(/\s+/g, ' '));
@@ -1011,7 +1040,7 @@ if (process.env.PIDUX_CHAT !== '0') {
 	// record in the pane, and it is a promise in its own right — but ordering it ahead of the
 	// recall question let a weakness in one hide whether the other worked, and the question a
 	// person actually asks a reopened window is "are you still the one who was helping me".
-	await typeIntoChat('/history');
+	await typeIntoChat('@pidux /history');
 	let recovered = false;
 	for (let i = 0; i < 45; i++) {
 		recovered = (await countText(new RegExp(WORD))) > saidOnScreen;
@@ -1028,7 +1057,7 @@ if (process.env.PIDUX_CHAT !== '0') {
 	// Chat tab in the same window inherits the first one's agent by design — and an escape hatch
 	// nobody walks is a rumour. Prove it: after it, the next message is answered by a *different*
 	// session.
-	await typeIntoChat('/new');
+	await typeIntoChat('@pidux /new');
 	let sawNewNote = false;
 	for (let i = 0; i < 20; i++) {
 		sawNewNote = (await countText(/fresh agent/i)) > 0;
@@ -1055,11 +1084,9 @@ if (process.env.PIDUX_CHAT !== '0') {
 	// Moving to a different id is not the same as moving to somebody who was not in the room. The
 	// old agent knows the word; the new one was not there for it, and must not produce it. A row
 	// adopted from a transcript can satisfy the id check while being the same conversation.
-	const freshMsgs = await call('GET', `/api/sessions/${fresh.id}/messages`);
-	const freshRows = Array.isArray(freshMsgs) ? freshMsgs : (freshMsgs?.messages ?? []);
-	const remembers = freshRows.filter(m => (m.role ?? m.entry?.message?.role) === 'assistant')
+	const remembers = (await assistantRows(fresh.id))
 		.map(m => m.text ?? m.entry?.message?.content ?? '')
-		.filter(tx => typeof tx === 'string' && tx.includes(WORD)).length;
+		.filter(t => typeof t === 'string' && t.includes(WORD)).length;
 	if (remembers > 0) {
 		throw new Error(`/new moved to ${String(fresh.id)}, which already knows the word from the previous conversation — the Chat pane changed the label of the same agent rather than the agent`);
 	}
