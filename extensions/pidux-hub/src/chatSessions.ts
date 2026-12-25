@@ -41,8 +41,9 @@ export interface FleetSessionRow {
   readonly mode?: string;
   readonly cwd?: string;
   readonly serverId?: string;
-  readonly lastActivity?: string;
-  readonly created?: string;
+  /** The names the daemon actually marshals (`db.Session`): `created_at`, `last_active_at`. */
+  readonly created_at?: string;
+  readonly last_active_at?: string;
 }
 
 
@@ -271,7 +272,10 @@ export function newestChatSessionIn(
     if (typeof row?.id !== 'string' || row.mode !== 'hosted') { continue; }
     if (row.serverId !== serverId) { continue; }
     if (row.cwd !== cwd) { continue; }
-    const at = Date.parse(String(row.lastActivity ?? row.created ?? '')) || 0;
+    // The names come from the wire, not from a name this file would prefer: reading a reply
+    // wrongly is how every one of these dates became 0 and "newest" silently meant "whichever row
+    // the daemon happened to send first".
+    const at = Date.parse(String(row.last_active_at ?? row.created_at ?? '')) || 0;
     if (!best || at > best.at) { best = { id: row.id, at }; }
   }
   return best ? { serverId, sessionId: best.id } : null;

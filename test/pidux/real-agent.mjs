@@ -313,39 +313,55 @@ const stamped = JSON.parse(fs.readFileSync(productPath, 'utf8'));
 // shot proves nothing about what the person actually sees.
 const SCALE = Number(process.env.PIDUX_SCALE || '2');
 
-const app = await _electron.launch({
-	executablePath: BIN,
-	cwd: run,
-	args: [
-		// Only the workspace file. Passing the folder as well opens a second window, and two
-		// workbenches hydrating the same fleet is twice the work and one of the two is the
-		// window you are not looking at — a trap this harness walked into once already.
-		wsFile,
-		'--no-sandbox', '--disable-gpu', '--disable-workspace-trust',
-		// The screenshot is a framebuffer grab, so the device scale factor has to be a launch
-		// argument and not just an assumption in the setBounds arithmetic below: without it
-		// the window is sized in DIPs, drawn 1:1, and the grab comes back the top-left quarter
-		// of the panel with the rest black.
-		`--force-device-scale-factor=${SCALE}`,
-		// PIDUX_CDP_PORT=9222 and the run can be profiled from outside with
-		// test/pidux/renderprofile.mjs — a renderer that will not answer to Playwright still
-		// answers to the debugger, and "it is slow" is not a diagnosis.
-		...(process.env.PIDUX_CDP_PORT ? [`--remote-debugging-port=${process.env.PIDUX_CDP_PORT}`] : []),
-		`--user-data-dir=${dataDir}`,
-		'--disable-updates',
-		'--force-prefers-reduced-motion',
-	],
-});
-const appLog = fs.openSync(path.join(BETA, 'app.log'), 'w');
-app.process()?.stdout?.on('data', (b) => fs.appendFileSync(appLog, b));
-app.process()?.stderr?.on('data', (b) => fs.appendFileSync(appLog, b));
-
-const win = await app.firstWindow();
+// One launch, two uses: the run's window, and the window that comes back after the process is
+// killed. A window reload cannot stand in for a crash — the process stays alive and vscode's
+// storage service keeps workspace state in memory across one — so a reload can never show the
+// window losing its note of which agent the Chat pane was having. That loss is what the
+// daemon-derived answer exists for, and it needed a window that really lost it.
+let app;
+let win;
+const launchApp = async (why) => {
+	app = await _electron.launch({
+		executablePath: BIN,
+		cwd: run,
+		args: [
+			// Only the workspace file. Passing the folder as well opens a second window, and two
+			// workbenches hydrating the same fleet is twice the work and one of the two is the
+			// window you are not looking at — a trap this harness walked into once already.
+			wsFile,
+			'--no-sandbox', '--disable-gpu', '--disable-workspace-trust',
+			// The screenshot is a framebuffer grab, so the device scale factor has to be a launch
+			// argument and not just an assumption in the setBounds arithmetic below: without it
+			// the window is sized in DIPs, drawn 1:1, and the grab comes back the top-left quarter
+			// of the panel with the rest black.
+			`--force-device-scale-factor=${SCALE}`,
+			// PIDUX_CDP_PORT=9222 and the run can be profiled from outside with
+			// test/pidux/renderprofile.mjs — a renderer that will not answer to Playwright still
+			// answers to the debugger, and "it is slow" is not a diagnosis.
+			...(process.env.PIDUX_CDP_PORT ? [`--remote-debugging-port=${process.env.PIDUX_CDP_PORT}`] : []),
+			`--user-data-dir=${dataDir}`,
+			'--disable-updates',
+			'--force-prefers-reduced-motion',
+		],
+	});
+	const log = fs.openSync(path.join(BETA, `app-${why}.log`), 'a');
+	app.process()?.stdout?.on('data', (b) => fs.appendFileSync(log, b));
+	app.process()?.stderr?.on('data', (b) => fs.appendFileSync(log, b));
+	win = await app.firstWindow();
+		// A locator is bound to the page it was made from, so it has to be made again for the new window:
+		// one held over from a killed window keeps answering about a page that no longer exists, and does
+		// so with the confidence of a passing assertion.
+		aux = win.locator('.part.auxiliarybar');
+	win.on('console', m => {
+		const t = m.text();
+		if (/pidux|reject|change|update|error/i.test(t) && !/\[createDeferredPromise\]/.test(t)) { noise.push(`${m.type()}: ${t}`.slice(0, 220)); }
+	});
+	return win;
+};
+// Declared beside the window because a relaunch replaces it; see launchApp.
+let aux;
 const noise = [];
-win.on('console', m => {
-	const t = m.text();
-	if (/pidux|reject|change|update|error/i.test(t) && !/\[createDeferredPromise\]/.test(t)) { noise.push(`${m.type()}: ${t}`.slice(0, 220)); }
-});
+await launchApp('boot');
 const results = [];
 let shot = 0;
 async function check(name, fn) {
@@ -740,7 +756,8 @@ await grab('transcript');
 if (process.env.PIDUX_CHAT !== '0') {
 	const WORD = `pidux${Math.random().toString(36).slice(2, 8)}`;
 	const ACK = `ready${Math.random().toString(36).slice(2, 6)}`;
-	const aux = win.locator('.part.auxiliarybar');
+	// `aux` comes from launchApp: the crash below replaces the window, and a locator left bound to
+	// the dead page would keep reporting the state of a window that no longer exists.
 
 	const openChat = async () => {
 		if (await aux.locator('.chat-input-container').first().isVisible().catch(() => false)) { return; }
@@ -1036,6 +1053,56 @@ if (process.env.PIDUX_CHAT !== '0') {
 	}
 	console.log('resumable           : the agent repeated the word across a window reload (same daemon session)');
 
+	// A reload is not a crash. The process stays alive, vscode's storage service holds workspace
+	// state in memory across one, and so the reload above can only ever prove that the window's own
+	// note survives — never the case that note is missing, which is what the daemon-derived answer
+	// exists for. Kill the window the way a crash does (no flush, no shutdown veto, no
+	// onWillShutdown) and come back to the same workspace, and let the answer be the agent's rather
+	// than a file's.
+	const WORD2 = `quux${TAG}b`;
+	const ACK2 = `ready2${TAG}`;
+	await typeIntoChat(`Remember a second word exactly: ${WORD2}. Now reply with exactly: ${ACK2}`);
+	let acked2 = false;
+	for (let i = 0; i < 150; i++) {
+		acked2 = (await agentSaid(ACK2)) > 0;
+		if (acked2) { break; }
+		await sleep(1000);
+	}
+	if (!acked2) {
+		throw new Error('the agent never acknowledged the second word, so the crash step below would ask it about something it was never told');
+	}
+	console.log('stage               : chat — killing the window the way a crash does');
+	const saidWord2Before = await agentSaid(WORD2);
+	app.process()?.kill('SIGKILL');
+	await sleep(2500);
+	await launchApp('crash');
+	// The extension has to activate, reconnect and hydrate before any assertion below means
+	// anything: a rail with no rows in it is a window with no box attached, not a lost agent.
+	for (let i = 0; i < 90; i++) {
+		if ((await win.locator('.pidux-row-session').count()) > 0) { break; }
+		await sleep(1000);
+	}
+	if ((await win.locator('.pidux-row-session').count()) === 0) {
+		throw new Error('after the kill the rail never showed a single session — the window came back with no connection to the box, so nothing below this line could have been true');
+	}
+	await clearToasts();
+	await openChat();
+	await clickChatTab(SESSION);
+	await typeIntoChat('What was the second word I asked you to remember? Reply with just the word.');
+	// Nothing in this message names the token, and the window kept nothing: only the agent that was
+	// told can produce it. A window that came back and asked somebody new gets an honest "which
+	// word?" — which on screen is indistinguishable from a broken recovery, so the record decides.
+	let grew2 = false;
+	for (let i = 0; i < 150; i++) {
+		grew2 = (await agentSaid(WORD2)) > saidWord2Before;
+		if (grew2) { break; }
+		await sleep(1000);
+	}
+	if (!grew2) {
+		throw new Error(`after the window was killed, the follow-up drew no answer from ${String(sessionId)} — the reopened window started somebody new rather than asking the box who this folder's agent was, so a crash loses the conversation`);
+	}
+	console.log('after a crash       : the window kept nothing and the same agent still had the word (the box answered who it was)');
+
 	// `/history` after the resume, not before it. It is the affordance for reading the whole
 	// record in the pane, and it is a promise in its own right — but ordering it ahead of the
 	// recall question let a weakness in one hide whether the other worked, and the question a
@@ -1101,4 +1168,17 @@ await app.close().catch(() => { });
 daemon.kill(); daemon2.kill();
 if (!keep) { fs.rmSync(run, { recursive: true, force: true }); }
 else { console.log('work kept           :', run); }
-console.log('\nDone — real agent, real daemon.');
+// A recorded FAIL that changes nothing is a way of lying with better handwriting: both
+// `/history` and the `/new` note were pushed into `results` as FAIL and the run still printed
+// "Done" and exited 0, so the only person who would ever notice was one reading every line.
+const failed = results.filter(r => r[0] === 'FAIL');
+if (results.length) {
+	console.log('\nresults:');
+	for (const [state, name] of results) { console.log(`  ${state}  ${name}`); }
+}
+if (failed.length) {
+	console.log(`\n${String(failed.length)} of ${String(results.length)} checks FAILED — real agent, real daemon.`);
+	process.exitCode = 1;
+} else {
+	console.log(`\nDone — real agent, real daemon. ${String(results.length)} checks, none failed.`);
+}

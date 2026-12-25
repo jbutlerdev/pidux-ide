@@ -631,21 +631,26 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
-  // Set by `/new`: the person asked for a fresh agent, so the durable slot — "the newest agent
-  // this folder has" — must not silently hand them back the one they just left. Consumed by the
-  // next message, because "fresh" is one message long, not a mode the window lives in.
-  let freshRequested = false;
+  // Set by `/new`, and owned by the conversation that asked for it. A bare boolean was spent by
+  // whoever typed next: a second Chat tab's message could swallow the ask, and reading the
+  // transcript (`/history`) could spend it, so `/new` followed by `/history` handed the person back
+  // the very agent they had fled — permanently, because the read also re-persisted the binding.
+  // It expires, because a `/new` typed in a tab that has not spoken yet has no key to match, and a
+  // stale ask should die rather than ambush some later message with an agent it never chose.
+  let freshAsk: { readonly key: string; readonly at: number } | undefined;
   const resolveChatTarget = async (
     history: readonly { readonly prompt?: unknown }[],
     said: string,
+    opts?: { readonly record?: boolean; readonly consumeFresh?: boolean },
   ): Promise<ChatTarget | null> => {
     const key = conversationKey(history) || keyFromText(said);
+    const fresh = opts?.consumeFresh !== false && !!freshAsk && freshAsk.key === key
+      && Date.now() - freshAsk.at <= 60_000;
+    if (fresh) { freshAsk = undefined; }
     // `started` is asked of the turns *before* this one. vscode puts the turn being answered in
     // `context.history` too, and a first message counted as a conversation already under way is
     // a chat that can never join the session the person clicked — it gets a fresh agent, or none
     // at all, which is what the first run of this proof caught.
-    const fresh = freshRequested;
-    freshRequested = false;
     const store = context.workspaceState.get<Record<string, ChatTarget>>(CHAT_BINDINGS_KEY, {});
     const remembered = key ? store[key] : undefined;
     const slot = context.workspaceState.get<ChatTarget | undefined>(CHAT_SLOT_KEY, undefined);
@@ -718,6 +723,9 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }
     const keep = async (binding: ChatTarget) => {
+      // A read of the transcript is not a turn: it has no business rewriting who the conversation is
+      // having, which is how a `/history` could put a fled agent back in the binding.
+      if (opts?.record === false) { return; }
       if (key) {
         store[key] = binding;
         // Awaited rather than fired. A second message that arrives before the record lands reads
@@ -808,7 +816,7 @@ export function activate(context: vscode.ExtensionContext): void {
         // cannot hand the Chat view a session of its own. The participant is the
         // supported way to put content in that pane, so the daemon's real rows are
         // rendered verbatim rather than a placeholder standing in for them.
-        const target = await resolveChatTarget(historyOf(chatContext), '');
+        const target = await resolveChatTarget(historyOf(chatContext), '', { record: false, consumeFresh: false });
         if (!target) {
           stream.markdown('Pick a session in the pidux panel first, then ask for its history.');
           return;
@@ -844,7 +852,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         void context.workspaceState.update(CHAT_BINDINGS_KEY, kept);
         void context.workspaceState.update(CHAT_SLOT_KEY, undefined);
-        freshRequested = true; // the next message must not be handed back the agent it just left
+        freshAsk = { key: dropping ?? '', at: Date.now() }; // the next message must not be handed back the agent it just left
         log(`chat /new: forgot ${dropping ? 'this conversation and' : ''} the agent this window was having`);
         stream.markdown('Next message goes to a fresh agent in this folder.');
         return;
