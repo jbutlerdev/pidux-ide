@@ -816,6 +816,10 @@ if (process.env.PIDUX_CHAT !== '0') {
 		toolbars: (await aux.locator('.chat-input-toolbars').first().innerText().catch(() => '(none)'))
 			.replace(/\s+/g, ' ').slice(0, 120),
 		pane: (await aux.innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 260),
+		// The answer is at the *bottom* of the pane, and slicing the top gave a diagnosis that
+		// always ended mid-word in the user's own message — which is exactly where it could not
+		// tell "the agent said nothing" from "the agent named the reason".
+		answer: (await aux.innerText().catch(() => '')).replace(/\s+/g, ' ').slice(-620),
 		// A toast is how the extension says "something of mine failed", and it floats over a
 		// different part of the window than the pane being inspected — so without this the one
 		// line that names the cause is exactly the line the diagnostic does not read.
