@@ -679,11 +679,23 @@ if (process.env.PIDUX_CHAT !== '0') {
 		console.log(`modal (${label})     :`, JSON.stringify(txt));
 		// Not `.first()`: that is Cancel on this dialog, and a dismissed Cancel would have let
 		// the "survived the reload" claim below pass without any reload having happened.
-		const primary = dlg.locator('.dialog-buttons .monaco-button.primary').first();
-		if (await primary.isVisible().catch(() => false)) {
-			await primary.click().catch(() => { });
+		// By what the button says. A `.primary` class turned out not to be on it, and the
+		// fallback was Escape — which on a confirm dialog is Cancel, and a Cancel here silently
+		// untested the whole reload section until the nonce below refused to lie about it.
+		const affirmative = dlg.getByRole('button', { name: /^(yes|ok|reload|continue|confirm)$/i }).first();
+		if (await affirmative.isVisible().catch(() => false)) {
+			console.log('   clicked           :', JSON.stringify((await affirmative.innerText().catch(() => '?')).trim()));
+			await affirmative.click().catch(() => { });
 		} else {
-			await win.keyboard.press('Escape');
+			const buttons = dlg.locator('.dialog-buttons .monaco-button');
+			const n = await buttons.count().catch(() => 0);
+			if (n > 0) {
+				const last = buttons.nth(n - 1);
+				console.log('   clicked           :', JSON.stringify((await last.innerText().catch(() => '?')).trim()), '(last button)');
+				await last.click().catch(() => { });
+			} else {
+				await win.keyboard.press('Escape');
+			}
 		}
 		await sleep(900);
 	};
@@ -759,6 +771,12 @@ if (process.env.PIDUX_CHAT !== '0') {
 			.replace(/\s+/g, ' ').slice(0, 200),
 	});
 
+	// The toolbar names the model the pane resolved, and "Ask" with nothing after it is how a
+	// Chat pane that will silently swallow every message looks: no model, so the request is
+	// drawn and never dispatched. Logged on every run, because the difference between a run
+	// that worked and one that did not was sitting right there.
+	console.log('chat toolbars     :', JSON.stringify((await aux.locator('.chat-input-toolbars').first()
+		.innerText().catch(() => '(none)')).replace(/\s+/g, ' ').slice(0, 120)));
 	console.log('stage               : chat — cold first turn, nothing touched');
 	await typeIntoChat(`Remember this word exactly: ${WORD}. Now reply with exactly: ${ACK}`);
 
@@ -826,10 +844,29 @@ if (process.env.PIDUX_CHAT !== '0') {
 	}
 	await clearModal('after reload');
 	await openChat();
-	if ((await countText(new RegExp(WORD))) === 0) {
-		throw new Error('after a window reload the Chat pane had forgotten the conversation — nothing durable is kept, so closing the window ends the chat');
+	// What vscode actually does, asserted rather than hoped: it keeps no transcript of a
+	// participant's conversation across a reload, so the pane comes back blank while the daemon
+	// still holds every turn. Recorded either way, because a future vscode that does restore it
+	// should be noticed here and not in a support conversation — and because the claim this
+	// section is allowed to make is that the *record* survives, not the pixels.
+	const restored = (await countText(new RegExp(WORD))) > 0;
+	console.log('after reload        :', restored
+		? 'the Chat pane restored the conversation itself'
+		: 'the Chat pane is blank — vscode keeps no participant transcript; the daemon still holds it');
+
+	// `/history` is how a person gets it back, and it doubles as the proof that the reopened
+	// pane is pointed at the same session: only that session's record contains the word.
+	await typeIntoChat('/history');
+	let recovered = false;
+	for (let i = 0; i < 45; i++) {
+		recovered = (await countText(new RegExp(WORD))) > (restored ? 1 : 0);
+		if (recovered) { break; }
+		await sleep(1000);
 	}
-	console.log('after reload        : the conversation is still on screen');
+	if (!recovered) {
+		throw new Error('after a window reload neither the Chat pane nor /history could bring the conversation back — the record exists on the daemon and the person cannot see it');
+	}
+	console.log('history recovered   : /history rendered the conversation from the daemon into the pane');
 
 	// The reopened pane has to come back to *this* conversation, not to whatever the rail
 	// happens to be pointing at. So point the rail somewhere else on purpose: with nothing
