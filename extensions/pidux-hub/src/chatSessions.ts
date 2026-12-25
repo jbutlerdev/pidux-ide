@@ -36,6 +36,16 @@ export interface Binding {
 	readonly sessionId: string;
 }
 
+export interface FleetSessionRow {
+  readonly id?: string;
+  readonly mode?: string;
+  readonly cwd?: string;
+  readonly serverId?: string;
+  readonly lastActivity?: string;
+  readonly created?: string;
+}
+
+
 /** Storage keys stay short enough to be readable in a profile dump. */
 const KEY_MAX = 160;
 
@@ -197,9 +207,9 @@ export function chatFallbackTarget(folder: {
  * the daemon holds its record, and a prompt to one is a 409 forever. Listing it as answerable is
  * how a chat binds itself to a dead transcript and spends every later message getting refused.
  */
-export function promptableIds(body: unknown, status: number): Set<string> | undefined {
+export function fleetRows(body: unknown, status: number): FleetSessionRow[] | undefined {
 	if (status < 200 || status >= 300) {
-		return undefined;
+		return undefined; // unreachable, timed out, refused: nobody answered
 	}
 	const rows = Array.isArray(body)
 		? body
@@ -209,9 +219,16 @@ export function promptableIds(body: unknown, status: number): Set<string> | unde
 	if (!rows) {
 		return undefined; // a shape nobody understands is not an answer either
 	}
+	return rows as FleetSessionRow[];
+}
+
+export function promptableIds(body: unknown, status: number): Set<string> | undefined {
+	const rows = fleetRows(body, status);
+	if (!rows) {
+		return undefined;
+	}
 	const ids = new Set<string>();
-	for (const row of rows) {
-		const r = row as { id?: unknown; mode?: unknown };
+	for (const r of rows) {
 		if (typeof r?.id === 'string' && r.mode === 'hosted') {
 			ids.add(r.id);
 		}
@@ -233,20 +250,12 @@ export function promptableIds(body: unknown, status: number): Set<string> | unde
  * Only `hosted` rows qualify (a `history` row is a transcript with nobody behind it, and a prompt
  * to it 409s forever), and only ones on the server the folder lives on.
  */
-export interface FleetSessionRow {
-  readonly id?: string;
-  readonly mode?: string;
-  readonly cwd?: string;
-  readonly serverId?: string;
-  readonly lastActivity?: string;
-  readonly created?: string;
-}
 
 export function newestChatSessionIn(
   rows: readonly FleetSessionRow[],
   cwd: string,
   serverId: string,
-): ChatTarget | null {
+): Binding | null {
   let best: { id: string; at: number } | null = null;
   for (const row of rows) {
     if (typeof row?.id !== 'string' || row.mode !== 'hosted') { continue; }

@@ -37,7 +37,7 @@ import {
   type ChatTarget,
   type TranscriptRow,
 } from './chatParticipant.js';
-import { chatFallbackTarget, conversationKey, keyFromText, newestChatSessionIn, promptableIds, pruneBindings, resolveBinding, shouldAskTheBox } from './chatSessions.js';
+import { chatFallbackTarget, conversationKey, keyFromText, fleetRows, newestChatSessionIn, promptableIds, pruneBindings, resolveBinding, shouldAskTheBox } from './chatSessions.js';
 
 const SCHEME = 'pidux';
 const CONFIG_SECTION = 'pidux';
@@ -707,16 +707,14 @@ export function activate(context: vscode.ExtensionContext): void {
     // is missing AND nothing better has been decided: an aimed-at row that can answer is what the
     // person is looking at and outranks this, and `/new` is the exit, honoured once.
     let r = r0;
-    if (shouldAskTheBox({ kind: r0.kind, fresh, hasSlot: !!slot, hasFolder: !!(fallback?.cwd && fallback?.serverId) })) {
-      const listed = await performFor(fallback.serverId, { method: 'GET', path: '/api/sessions' });
-      const rows = Array.isArray(listed.body) ? listed.body : (Array.isArray(listed.body?.sessions) ? listed.body.sessions : undefined);
-      if (listed.status >= 200 && listed.status < 300 && rows) {
-        const withServer = rows.map((row: Record<string, unknown>) => ({ ...row, serverId: fallback.serverId }));
-        const durable = newestChatSessionIn(withServer, fallback.cwd, fallback.serverId);
-        if (durable) {
-          log(`chat returns to ${durable.sessionId}: the window had no note of its agent, the daemon does`);
-          r = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, slot: durable, slotAlive: true, aim: aimUsable, started });
-        }
+    const box = fallback; // narrowed once: the folder's box is the only one a chat may start an agent on
+    if (box && shouldAskTheBox({ kind: r0.kind, fresh, hasSlot: !!slot, hasFolder: true })) {
+      const listed = await performFor(box.serverId, { method: 'GET', path: '/api/sessions' });
+      const rows = fleetRows(listed.body, listed.status);
+      const durable = rows ? newestChatSessionIn(rows, box.cwd, box.serverId) : null;
+      if (durable) {
+        log(`chat returns to ${durable.sessionId}: the window had no note of its agent, the daemon does`);
+        r = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, slot: durable, slotAlive: true, aim: aimUsable, started });
       }
     }
     const keep = async (binding: ChatTarget) => {
