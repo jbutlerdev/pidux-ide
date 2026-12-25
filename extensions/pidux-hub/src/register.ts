@@ -696,7 +696,7 @@ export function activate(context: vscode.ExtensionContext): void {
       log(`chat ignores the aimed session ${aim.sessionId}: the daemon holds its record but no process behind it`);
     }
     const started = history.length === 0; // of the turns *before* this one — see the caller
-    const r0 = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, slot: fresh ? undefined : slot, slotAlive, aim: aimUsable, started });
+    const r0 = resolveBinding({ binding: remembered, bindingAlive: rememberedAlive, slot: fresh ? undefined : slot, slotAlive, aim: aimUsable, started, fresh });
 
     // The window's own note of which agent its Chat pane was having lives in workspace storage,
     // which vscode writes lazily: a window that is reloaded — or killed, which is what a crash
