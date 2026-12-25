@@ -218,3 +218,42 @@ export function promptableIds(body: unknown, status: number): Set<string> | unde
 	}
 	return ids;
 }
+
+/**
+ * The newest agent the chat started in this folder, from the fleet list.
+ *
+ * The workspace-level slot is the precise answer to "which agent was this window's Chat pane
+ * having", and it is kept in workspace storage — which is written lazily and lost when the window
+ * dies instead of closing. A reopened window that cannot find it would start a *fresh* agent that
+ * never heard the earlier turns, and the person would watch the conversation they were in forget
+ * them, with nothing on screen to say so. The daemon already knows which agents exist and where
+ * they were started, so it is the durable copy of that fact: ask it for the most recent one in
+ * this folder rather than trusting a local note that may never have landed.
+ *
+ * Only `hosted` rows qualify (a `history` row is a transcript with nobody behind it, and a prompt
+ * to it 409s forever), and only ones on the server the folder lives on.
+ */
+export interface FleetSessionRow {
+  readonly id?: string;
+  readonly mode?: string;
+  readonly cwd?: string;
+  readonly serverId?: string;
+  readonly lastActivity?: string;
+  readonly created?: string;
+}
+
+export function newestChatSessionIn(
+  rows: readonly FleetSessionRow[],
+  cwd: string,
+  serverId: string,
+): ChatTarget | null {
+  let best: { id: string; at: number } | null = null;
+  for (const row of rows) {
+    if (typeof row?.id !== 'string' || row.mode !== 'hosted') { continue; }
+    if (row.serverId !== serverId) { continue; }
+    if (row.cwd !== cwd) { continue; }
+    const at = Date.parse(String(row.lastActivity ?? row.created ?? '')) || 0;
+    if (!best || at > best.at) { best = { id: row.id, at }; }
+  }
+  return best ? { serverId, sessionId: best.id } : null;
+}
