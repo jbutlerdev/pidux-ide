@@ -30,20 +30,24 @@ export async function confirmSessionShutdown(dialogService: IDialogService, reas
 	let detail: string;
 	switch (reason) {
 		case ShutdownReason.CLOSE:
-			message = localize('closeTheWindow.message', "A session is in progress. Are you sure you want to close the window?");
-			detail = localize('closeTheWindow.detail', "The session will stop if you close the window.");
+			// "A session is in progress" was true upstream and is a lie here: in pidux a session is
+			// a run on the daemon, and closing a window stops none of them. What is actually in
+			// flight is a chat request in this window, and saying so is the difference between a
+			// person pressing Enter and a person afraid to reload.
+			message = localize('closeTheWindow.message', "A chat request is still running. Are you sure you want to close the window?");
+			detail = localize('closeTheWindow.detail', "That request will be abandoned. Runs the agent is doing on a pidux daemon keep going.");
 			break;
 		case ShutdownReason.LOAD:
-			message = localize('changeWorkspace.message', "A session is in progress. Are you sure you want to change the workspace?");
-			detail = localize('changeWorkspace.detail', "The session will stop if you change the workspace.");
+			message = localize('changeWorkspace.message', "A chat request is still running. Are you sure you want to change the workspace?");
+			detail = localize('changeWorkspace.detail', "That request will be abandoned. Runs the agent is doing on a pidux daemon keep going.");
 			break;
 		case ShutdownReason.RELOAD:
-			message = localize('reloadTheWindow.message', "A session is in progress. Are you sure you want to reload the window?");
-			detail = localize('reloadTheWindow.detail', "The session will stop if you reload the window.");
+			message = localize('reloadTheWindow.message', "A chat request is still running. Are you sure you want to reload the window?");
+			detail = localize('reloadTheWindow.detail', "That request will be abandoned. Runs the agent is doing on a pidux daemon keep going.");
 			break;
 		default:
-			message = isMacintosh ? localize('quit.message', "A session is in progress. Are you sure you want to quit?") : localize('exit.message', "A session is in progress. Are you sure you want to exit?");
-			detail = isMacintosh ? localize('quit.detail', "The session will stop if you quit.") : localize('exit.detail', "The session will stop if you exit.");
+			message = isMacintosh ? localize('quit.message', "A chat request is still running. Are you sure you want to quit?") : localize('exit.message', "A chat request is still running. Are you sure you want to exit?");
+			detail = isMacintosh ? localize('quit.detail', "That request will be abandoned. Runs the agent is doing on a pidux daemon keep going.") : localize('exit.detail', "That request will be abandoned. Runs the agent is doing on a pidux daemon keep going.");
 			break;
 	}
 
