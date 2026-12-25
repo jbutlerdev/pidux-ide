@@ -662,6 +662,12 @@ export function activate(context: vscode.ExtensionContext): void {
     const serverId = aim?.serverId ?? (servers.keys().next().value ?? '');
     if (!cwd || !serverId) {
       log(`chat could not start a session: ${r.why} (${cwd ? 'folder ok' : 'no folder opened'}, server ${serverId || 'none'})`);
+      // The pane will say "pick a session", which is not what happened and is not something
+      // the person can act on: an agent needs a directory to work in, so say that instead of
+      // sending them looking for a row that was never going to appear.
+      void vscode.window.showWarningMessage(cwd
+        ? 'pidux: no daemon is connected, so this chat has nowhere to run.'
+        : 'pidux: open a folder before starting a chat — the agent needs a directory to work in.');
       return aim;
     }
     const made = await performFor(serverId, {
@@ -673,6 +679,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const created = { serverId, sessionId: String(body?.id ?? body?.session?.id ?? '') };
     if (made.status < 200 || made.status >= 300 || !created.sessionId) {
       log(`chat could not start a session (status ${String(made.status)}) — ${r.why}`);
+      void vscode.window.showWarningMessage(`pidux: the daemon would not start a session for this chat (status ${String(made.status)}).`);
       return aim;
     }
     if (key) {
