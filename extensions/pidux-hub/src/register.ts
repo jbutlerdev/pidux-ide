@@ -564,8 +564,16 @@ export function activate(context: vscode.ExtensionContext): void {
   // the one entry the picker needs. It answers no tokens (./modelProvider.ts
   // explains why that is the whole point), so the daemon session stays the only
   // thing that can produce an answer.
+  const modelsChanged = new vscode.EventEmitter<void>();
   const modelProvider: vscode.LanguageModelChatProvider = {
     provideLanguageModelChatInformation: () => [piduxModelInformation()],
+    // The Chat widget asks for the list once and keeps the answer. A window whose Chat view
+    // was built before this extension activated therefore holds an empty list forever, and a
+    // pane with no model draws the person's request and never dispatches it — a chat that
+    // silently ignores them, with nothing in the window to say why. Announcing the list after
+    // registration is what closes that race; which side of it a given window lands on is why
+    // the same build answered in one run and swallowed the message in the next.
+    onDidChangeLanguageModelChatInformation: modelsChanged.event,
     provideLanguageModelChatResponse: async () => {
       // No tokens, on purpose — see ./modelProvider.ts: the daemon session is the
       // only thing in this product that answers. Must still be a Thenable<void>.
@@ -580,7 +588,8 @@ export function activate(context: vscode.ExtensionContext): void {
     },    provideTokenCount: (_model, text) =>
       Promise.resolve(approximateTokens(typeof text === 'string' ? text : JSON.stringify(text))),
   };
-  context.subscriptions.push(vscode.lm.registerLanguageModelChatProvider(PIDUX_VENDOR, modelProvider));
+  context.subscriptions.push(vscode.lm.registerLanguageModelChatProvider(PIDUX_VENDOR, modelProvider), modelsChanged);
+  modelsChanged.fire();
 
   /**
    * Which session a Chat conversation is talking to, remembered across window reloads.
