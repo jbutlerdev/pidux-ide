@@ -509,6 +509,24 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       renderStatus();
     }),
+    vscode.commands.registerCommand('pidux.chat.newAgent', async () => {
+      // "Talk to somebody else" has to be findable in F1. It also exists as a Chat slash command,
+      // but that route is broken (requirements gap 16 — the participant is never handed
+      // `request.command` in the packaged app), and without this command a person who is stuck in a
+      // remembered conversation has no way out that they can discover: the pane keeps answering
+      // with the agent it already chose, however many messages they send.
+      const key = lastConversationKey;
+      if (key) {
+        const store = { ...context.workspaceState.get<Record<string, ChatTarget>>(CHAT_BINDINGS_KEY, {}) };
+        delete store[key];
+        await context.workspaceState.update(CHAT_BINDINGS_KEY, store);
+      }
+      await context.workspaceState.update(CHAT_SLOT_KEY, undefined);
+      freshAsk = { key: key ?? '', at: Date.now() };
+      log(`chat /new via the palette: forgot ${key ? 'this conversation and' : ''} the agent this window was having`);
+      await vscode.commands.executeCommand('workbench.action.chat.focusInput');
+      return key !== undefined;
+    }),
     vscode.commands.registerCommand('pidux.showStatus', async () => {
       const picked = await vscode.window.showInformationMessage(
         `pidux: ${[...servers.values()].map((s) => `${s.name} (${hub?.getState(s.id) ?? 'idle'})`).join(', ') || 'no servers configured'}`,
@@ -638,12 +656,17 @@ export function activate(context: vscode.ExtensionContext): void {
   // It expires, because a `/new` typed in a tab that has not spoken yet has no key to match, and a
   // stale ask should die rather than ambush some later message with an agent it never chose.
   let freshAsk: { readonly key: string; readonly at: number } | undefined;
+  // The conversation this window's Chat pane last sent a message in. The palette's "New Chat Agent"
+  // has to know which conversation to stop remembering, and a command invoked from F1 is given no
+  // chat context to read — the participant is the only thing that ever sees one.
+  let lastConversationKey: string | undefined;
   const resolveChatTarget = async (
     history: readonly { readonly prompt?: unknown }[],
     said: string,
     opts?: { readonly record?: boolean; readonly consumeFresh?: boolean },
   ): Promise<ChatTarget | null> => {
     const key = conversationKey(history) || keyFromText(said);
+    if (opts?.record !== false) { lastConversationKey = key; }
     const fresh = opts?.consumeFresh !== false && !!freshAsk && freshAsk.key === key
       && Date.now() - freshAsk.at <= 60_000;
     if (fresh) { freshAsk = undefined; }
