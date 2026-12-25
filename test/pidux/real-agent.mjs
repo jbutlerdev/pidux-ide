@@ -236,6 +236,15 @@ const call = async (method, p, body, port = PORT) => {
 // A second repo, outside every fs root and outside the window's workspace, so the agent's
 // writes never reach the remote filesystem provider. If the window freezes with the agent in
 // the workspace but not here, the writes through pidux:// are what hang the renderer.
+// Every name the rail is searched by carries this run's id. Rows are matched by text, and the
+// daemon adopts every transcript it finds in the sessions dir as a row of its own — so on a
+// box that has run this test before, `real agent run` names two rows and `.first()` silently
+// picks the one from a previous run, which is how a proof ended up reviewing someone else's
+// session and a Chat pane ended up asking an unrelated agent to remember a word.
+const TAG = path.basename(run).replace('work-', '');
+const AGENT_RUN = `real agent run ${TAG}`;
+const OTHER_RUN = `other run ${TAG}`;
+
 const agentRoot = process.env.PIDUX_PLAIN_FS ? path.join(run, 'repo3') : root;
 if (process.env.PIDUX_PLAIN_FS) {
 	fs.mkdirSync(agentRoot, { recursive: true });
@@ -245,7 +254,7 @@ if (process.env.PIDUX_PLAIN_FS) {
 	execFileSync('git', ['-c', 'user.email=beta@pidux.local', '-c', 'user.name=pidux beta', 'commit', '-qm', 'seed'], { cwd: agentRoot, stdio: 'ignore' });
 }
 const PROMPT = 'Edit README.md by adding exactly one new line at the end that reads: tested with a real agent. Do not create any other file, and do not run tests.';
-const created = await call('POST', '/api/sessions', { cwd: agentRoot, name: 'real agent run', prompt: PROMPT, ...(process.env.PIDUX_INVOLVED ? { execution_mode: 'involved', involved_strategy: 'worktree' } : {}) });
+const created = await call('POST', '/api/sessions', { cwd: agentRoot, name: AGENT_RUN, prompt: PROMPT, ...(process.env.PIDUX_INVOLVED ? { execution_mode: 'involved', involved_strategy: 'worktree' } : {}) });
 if (created.status !== 201 && created.status !== 200) {
 	throw new Error(`creating the real session said ${created.status}: ${JSON.stringify(created.json)}`);
 }
@@ -273,7 +282,7 @@ fs.writeFileSync(wsFile, JSON.stringify({
 }, undefined, 2));
 
 // A second folder on a second daemon, so the strip has something to disambiguate.
-const created2 = await call('POST', '/api/sessions', { cwd: root2, name: 'other run' }, PORT2);
+const created2 = await call('POST', '/api/sessions', { cwd: root2, name: OTHER_RUN }, PORT2);
 if (created2.status >= 300) {
 	throw new Error(`seeding the second session said ${created2.status}`);
 }
@@ -354,18 +363,29 @@ async function check(name, fn) {
 // "the pane never painted a change the daemon was holding" — it was holding it, behind a
 // collapsed header. Expand it by name rather than by luck.
 const expandPiduxView = async (title) => {
+	await revealPidux();
 	const header = win.locator('.pane-header').filter({ hasText: new RegExp(title, 'i') }).first();
-	if (!(await header.isVisible().catch(() => false))) { return false; }
-	const expanded = await header.getAttribute('aria-expanded').catch(() => null);
-	if (expanded === 'false') {
-		await header.click();
-		await sleep(800);
-		return true;
+	if (!(await header.isVisible().catch(() => false))) {
+		const seen = await win.locator('.pane-header').allTextContents().catch(() => []);
+		throw new Error(`there is no visible "${title}" view header — the headers the window reports are ${JSON.stringify(seen)}`);
 	}
-	return false;
+	for (let i = 0; i < 6; i++) {
+		const expanded = await header.getAttribute('aria-expanded').catch(() => null);
+		if (expanded !== 'false') { return true; }
+		await header.click();
+		await sleep(600);
+	}
+	throw new Error(`the "${title}" view would not open: its header still reports aria-expanded=false`);
 };
 
 const visible = async (selector, timeout = 60_000) => {
+	// The auxiliary bar holds the pidux views and the Chat view, and shows one at a time. A run
+	// that had been looking at pidux's rows can find Chat in front of them by the time it looks
+	// again — nothing "disappeared", the pane was simply never the visible one — so asking
+	// whether a pidux row exists always starts by asking for the pane that holds it.
+	if (selector.startsWith('.pidux-')) {
+		await revealPidux();
+	}
 	try {
 		await win.locator(selector).first().waitFor({ state: 'visible', timeout });
 	} catch {
@@ -384,9 +404,17 @@ const visible = async (selector, timeout = 60_000) => {
 			await rowDump('.pidux-row-change'),
 			await rowDump('.pidux-row-mission'),
 		].join(' | ');
+		// Which headers exist and which say they are folded, plus the pixels. Three of these
+		// failures were argued from row counts alone; the pane's own account of itself settles it.
+		const headers = await win.locator('.pane-header').evaluateAll((els) => els.map((el) => ({
+			t: (el.textContent || '').trim().slice(0, 28),
+			e: el.getAttribute('aria-expanded'),
+		}))).catch(() => []);
+		await win.screenshot({ path: path.join(BETA, `missing-${String(Date.now())}.png`), fullPage: true }).catch(() => { });
 		const queue = await call('GET', '/api/changes?limit=50').catch(() => ({ status: 0, json: null }));
 		throw new Error(`${selector} never became visible in ${String(Math.round(timeout / 1000))}s — ${rail}; `
 			+ `the selected row is ${JSON.stringify((await win.locator('.pidux-row-session[data-selected="true"]').first().innerText().catch(() => '(none)')).replace(/\s+/g, ' ').slice(0, 80))}; `
+			+ `the headers are ${JSON.stringify(headers)}; `
 			+ `the daemon's queue answers ${queue.status} ${JSON.stringify(queue.json).slice(0, 260)}`);
 	}
 };
@@ -417,7 +445,7 @@ await revealPidux();
 console.log('stage               : pane revealed, waiting for the row');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const row = win.locator('.pidux-row-session', { hasText: 'real agent run' }).first();
+const row = win.locator('.pidux-row-session', { hasText: AGENT_RUN }).first();
 try {
 	await row.waitFor({ state: 'visible', timeout: 60_000 });
 } catch (err) {
@@ -723,7 +751,7 @@ if (process.env.PIDUX_CHAT !== '0') {
 
 	// The participant talks to the session the panel is aimed at, so aim it the way a
 	// person would: click the row.
-	const row = win.locator('.pidux-row-session', { hasText: 'real agent run' }).first();
+	const row = win.locator('.pidux-row-session', { hasText: AGENT_RUN }).first();
 	if (await row.isVisible().catch(() => false)) { await row.click(); await sleep(1200); }
 
 	// Which session a turn reached, and in which role, is answered by the daemon rather
@@ -873,7 +901,7 @@ if (process.env.PIDUX_CHAT !== '0') {
 	// binding the two together, the follow-up would be answered by an unrelated agent — or by
 	// nobody, if that row is a history session with no process behind it — and this line
 	// would fail instead of quietly agreeing.
-	const other = win.locator('.pidux-row-session').filter({ hasText: /^((?!real agent run).)*$/ }).first();
+	const other = win.locator('.pidux-row-session').filter({ hasText: new RegExp(`^(?!.*${OTHER_RUN}).*$`) }).first();
 	if (await other.isVisible().catch(() => false)) {
 		const label = (await other.innerText().catch(() => '?')).replace(/\s+/g, ' ').slice(0, 40);
 		await other.click();
