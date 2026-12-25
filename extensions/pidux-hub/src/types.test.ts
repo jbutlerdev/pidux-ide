@@ -58,6 +58,10 @@ describe('bridge request whitelist', () => {
 	}
 
 	const refused: Array<[unknown, unknown, RegExp, string]> = [
+		['GET', '/api/sessions/abc', /not a route the panels may request/,
+			'the panels ask for changes, messages and dialogs, not a whole session row'],
+		['DELETE', '/api/sessions/abc', /not a route the panels may request/, 'deleting a run'],
+
 		['GET', '/etc/passwd', /refusing to fetch/, 'absolute path outside the API'],
 		['GET', 'https://evil.example/api/sessions', /refusing to fetch/, 'absolute URL that would leak the token'],
 		['GET', '/api/sessions/../secrets', /not a route/, 'traversal inside /api/'],

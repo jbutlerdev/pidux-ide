@@ -1,0 +1,89 @@
+/*----------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *----------------------------------------------------------------------------------------*/
+
+/**
+ * Which agent a Chat conversation is talking to, and how it survives a window reload.
+ *
+ * vscode owns the Chat widget and hands a participant only `request` and `context.history`
+ * — there is no session identifier an extension can hang its own state on, and this build
+ * declares the proposed session-provider API without ever wiring it into the extension host.
+ * So a conversation is identified by the one thing that is stable and unique about it across
+ * a reload: the first sentence the person typed. That is the key; the value is a daemon
+ * session. Written down in workspace state, it means closing the window and coming back
+ * returns you to the same agent, with its memory intact, instead of a fresh conversation
+ * that quietly asks somebody else.
+ *
+ * The panel's aim (the row clicked in the rail) is used once, for a conversation that has not
+ * spoken yet. After that the binding wins: silently moving a half-finished conversation to a
+ * different agent because the rail's selection drifted would be worse than no binding at all.
+ */
+
+/** The shape of `context.history` entries this module can see; nothing here imports vscode. */
+export interface ChatTurnLike {
+	readonly role?: unknown;
+	readonly message?: unknown;
+}
+
+export interface Binding {
+	readonly serverId: string;
+	readonly sessionId: string;
+}
+
+/** Storage keys stay short enough to be readable in a profile dump. */
+const KEY_MAX = 160;
+
+/**
+ * The conversation's name: its first human sentence, collapsed and truncated, with the full
+ * length in front so two chats sharing a 160-character prefix cannot collide.
+ */
+export function conversationKey(history: readonly ChatTurnLike[]): string {
+	for (const turn of history) {
+		if (turn.role !== 'user') {
+			continue;
+		}
+		if (typeof turn.message !== 'string') {
+			// A turn that is not text — an attachment, a tool call, whatever the widget grows
+			// next — cannot name a conversation, and must not become its permanent identity.
+			continue;
+		}
+		const text = turn.message.replace(/\s+/g, ' ').trim();
+		if (!text) {
+			continue;
+		}
+		return `${text.length}\u0000${text.slice(0, KEY_MAX)}`;
+	}
+	return '';
+}
+
+export type Resolution =
+	| { readonly kind: 'bound'; readonly binding: Binding; readonly why: string }
+	| { readonly kind: 'aim'; readonly binding: Binding; readonly why: string }
+	| { readonly kind: 'create'; readonly why: string };
+
+export interface BindingInput {
+	readonly key: string;
+	/** What is written down for this key, if anything. */
+	readonly binding?: Binding;
+	/** Whether the daemon still knows that session. `undefined` = nobody asked, so trust it. */
+	readonly bindingAlive?: boolean;
+	/** The session the pidux panel is aimed at, if the person clicked one. */
+	readonly aim: Binding | null;
+}
+
+export function resolveBinding(input: BindingInput): Resolution {
+	if (input.binding) {
+		if (input.bindingAlive === false) {
+			// A conversation whose agent died gets a new one rather than an input box that
+			// swallows every message. It does NOT fall back to the aim: that would move the
+			// person's half-finished chat to an unrelated agent without saying so.
+			return { kind: 'create', why: 'the session this conversation was having is no longer known to its daemon' };
+		}
+		return { kind: 'bound', binding: input.binding, why: 'this conversation is already having that session' };
+	}
+	if (!input.key && input.aim) {
+		return { kind: 'aim', binding: input.aim, why: 'a chat that has not spoken yet joins the session the panel is aimed at' };
+	}
+	return { kind: 'create', why: 'nothing has been said in this conversation yet' };
+}
