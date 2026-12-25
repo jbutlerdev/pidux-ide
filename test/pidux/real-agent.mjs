@@ -649,7 +649,9 @@ if (process.env.PIDUX_CHAT !== '0') {
 		if (!(await dlg.first().isVisible().catch(() => false))) { return; }
 		const txt = (await dlg.first().innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 220);
 		console.log(`modal (${label})     :`, JSON.stringify(txt));
-		const primary = dlg.locator('.dialog-buttons .monaco-button').first();
+		// Not `.first()`: that is Cancel on this dialog, and a dismissed Cancel would have let
+		// the "survived the reload" claim below pass without any reload having happened.
+		const primary = dlg.locator('.dialog-buttons .monaco-button.primary').first();
 		if (await primary.isVisible().catch(() => false)) {
 			await primary.click().catch(() => { });
 		} else {
@@ -773,6 +775,11 @@ if (process.env.PIDUX_CHAT !== '0') {
 	await grab('chat');
 
 	console.log('stage               : chat — reloading the window');
+	// A nonce on the window is the only way to know the reload really happened: a Cancel
+	// quietly swallowed by the shutdown veto leaves every later assertion looking at the same
+	// untouched page and reporting durability it never tested.
+	const nonce = `n${Math.random().toString(36).slice(2, 10)}`;
+	await win.evaluate((n) => { window.__piduxProofNonce = n; }, nonce);
 	await win.keyboard.press('Control+Shift+p');
 	await win.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 20_000 });
 	await win.locator('.quick-input-widget').locator('.monaco-inputbox input').first()
@@ -780,12 +787,29 @@ if (process.env.PIDUX_CHAT !== '0') {
 	await win.keyboard.press('Enter');
 	await win.locator('.pidux-list:not(:empty), .pidux-empty').first().waitFor({ state: 'visible', timeout: 180_000 });
 	await sleep(6000);
+	const stillNonce = await win.evaluate(() => window.__piduxProofNonce);
+	if (stillNonce === nonce) {
+		throw new Error('the window never reloaded — the shutdown veto was never answered, so nothing below this line has tested durability at all');
+	}
 	await clearModal('after reload');
 	await openChat();
 	if ((await countText(new RegExp(WORD))) === 0) {
 		throw new Error('after a window reload the Chat pane had forgotten the conversation — nothing durable is kept, so closing the window ends the chat');
 	}
 	console.log('after reload        : the conversation is still on screen');
+
+	// The reopened pane has to come back to *this* conversation, not to whatever the rail
+	// happens to be pointing at. So point the rail somewhere else on purpose: with nothing
+	// binding the two together, the follow-up would be answered by an unrelated agent — or by
+	// nobody, if that row is a history session with no process behind it — and this line
+	// would fail instead of quietly agreeing.
+	const other = win.locator('.pidux-row-session').filter({ hasText: /^((?!real agent run).)*$/ }).first();
+	if (await other.isVisible().catch(() => false)) {
+		const label = (await other.innerText().catch(() => '?')).replace(/\s+/g, ' ').slice(0, 40);
+		await other.click();
+		await sleep(1200);
+		console.log('rail moved elsewhere :', JSON.stringify(label), '— the chat must not follow it');
+	}
 
 	const beforeFollow = await countText(new RegExp(WORD));
 	await typeIntoChat('What word did I ask you to remember? Reply with just the word.');
