@@ -155,17 +155,6 @@ export interface SessionUiData {
 	[key: string]: unknown;
 }
 
-/** `GET /api/sessions/{id}/commands`. */
-export interface SlashCommand {
-	name: string;
-	description?: string;
-	information?: string;
-	[key: string]: unknown;
-}
-export interface CommandsResponse {
-	commands: SlashCommand[];
-}
-
 // ─── Involved mode (protocol-v2 §4) ─────────────────────────────────────────
 
 export type ChangeOp = 'create' | 'edit' | 'delete';
