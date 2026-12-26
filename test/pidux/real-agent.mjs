@@ -383,9 +383,26 @@ async function piduxOutputTail() {
 		await sel.selectOption({ label: 'pidux' }).catch(() => {});
 		await sleep(700);
 	}
+	// Ctrl+End only scrolls what has focus, and Monaco renders only the lines on screen — reading
+	// before scrolling back returns the top of a log that is thousands of lines long, which is what
+	// made this witness come back empty. Click into the editor, jump to the end, and read; if that
+	// yields nothing, force the scroll on the container itself.
+	await win.locator('.output-view .view-lines').first().click({ position: { x: 40, y: 20 }, timeout: 5000 }).catch(() => {});
 	await win.keyboard.press('Control+End');
 	await sleep(400);
-	return (await win.locator('.output-view .view-lines').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
+	let text = (await win.locator('.output-view .view-lines').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
+	if (!text.includes('chat request:')) {
+		await win.evaluate(() => {
+			const host = document.querySelector('.output-view');
+			if (!host) { return; }
+			for (const d of [host, ...host.querySelectorAll('div')]) {
+				if (d.scrollHeight > d.clientHeight + 20) { d.scrollTop = d.scrollHeight; }
+			}
+		});
+		await sleep(500);
+		text = (await win.locator('.output-view .view-lines').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
+	}
+	return text;
 }
 
 async function runPalette(title) {
@@ -882,19 +899,35 @@ if (process.env.PIDUX_CHAT !== '0') {
 			await aux.locator('.chat-input-container .monaco-editor').first().click({ force: true }).catch(() => { });
 			await sleep(300);
 		}
-		const inBox = async () => (await aux.locator('.chat-input-container').innerText().catch(() => '')).includes(text.slice(-18));
-		await win.keyboard.type(text, { delay: 12 });
+		// Compared with whitespace removed: the input is a Monaco editor and it wraps, so a substring
+		// of the message can be split across two rendered lines.
+		const inBox = async () => {
+			const flat = (await aux.locator('.chat-input-container').innerText().catch(() => '')).replace(/\s+/g, '');
+			return flat.includes(text.replace(/\s+/g, ''));
+		};
+		// insertText, not type: a real `/` keystroke makes Monaco auto-open the completion list, and
+		// Escape — the only way to close it — is also the chat input's "clear", which took the whole
+		// message with it and left the editor unfocused, so the retype went nowhere. Inserting the text
+		// dispatches an input event without the keystroke that triggers completions, so there is
+		// nothing to dismiss and nothing to clear.
+		await win.keyboard.insertText(text);
 		// A typed `/` opens the completion list, and Enter while it is open accepts a completion
 		// instead of sending. Escape closes the list — but the chat input also treats Escape as
 		// "clear", so the text has to be checked afterwards and put back, or the send is an empty
 		// message that vscode drops, and an empty box looks exactly like a command that was ignored.
-		for (let attempt = 0; attempt < 3; attempt++) {
-			if (!(await win.locator('.suggest-widget').first().isVisible().catch(() => false))) { break; }
-			await win.keyboard.press('Escape');
-			await sleep(200);
-			if (!(await inBox())) {
-				console.log('typing            : Escape cleared the input, typing it again');
-				await win.keyboard.type(text, { delay: 12 });
+		// Monaco applies an inserted text event to the DOM on the next frame, so an immediate read can
+		// say "not there" and the retry below puts the message in twice — which is exactly what the
+		// pane showed once, as a question that read its own first half twice. Ask a few times before
+		// concluding anything, and re-insert at most once.
+		for (let i = 0; i < 8 && !(await inBox()); i++) {
+			await sleep(250);
+		}
+		if (!(await inBox())) {
+			console.log('typing            : the insert did not land, clicking back in and inserting once more');
+			await aux.locator('.chat-input-container .monaco-editor').first().click({ force: true }).catch(() => {});
+			await win.keyboard.insertText(text);
+			for (let i = 0; i < 8 && !(await inBox()); i++) {
+				await sleep(250);
 			}
 		}
 		const before = (await aux.innerText().catch(() => '')).length;
@@ -916,9 +949,20 @@ if (process.env.PIDUX_CHAT !== '0') {
 		// because a message went out) satisfies every "did it leave" check and proves nothing.
 		let grew = false;
 		for (let i = 0; i < 12; i++) {
+			await scrollPane();
 			grew = (await aux.innerText().catch(() => '')).length > before + Math.min(8, text.length / 3);
 			if (grew) { break; }
 			await sleep(400);
+		}
+		if (!grew) {
+			// Enter is also "accept completion" inside the editor, so the toolbar's own send button is
+			// the second attempt — located by what it says, not by a class this file invented.
+			await aux.getByRole('button', { name: /^send/i }).first().click({ timeout: 5000 }).catch(() => {});
+			for (let i = 0; i < 10; i++) {
+				grew = (await aux.innerText().catch(() => '')).length > before + Math.min(8, text.length / 3);
+				if (grew) { break; }
+				await sleep(400);
+			}
 		}
 		if (!grew) {
 			throw new Error(`nothing was sent: the pane did not grow by the message ${JSON.stringify(text.slice(0, 40))}, and the box is empty — vscode dropped it`);
@@ -929,7 +973,35 @@ if (process.env.PIDUX_CHAT !== '0') {
 	// renders too — so "the first reply already said it" was true before the agent had spoken, and
 	// any recall answer would have been credited to the conversation that was thrown away. What is
 	// evidence is the word appearing in what came *after* the question.
-	const countText = async (re) => aux.getByText(re).count();
+	// The chat list virtualises: a message that is not on screen is not in the DOM, so counting it
+	// says "the agent never answered" when the truth is "the pane is scrolled". The scrollable
+	// element is found structurally — the tallest div that actually overflows — because this file
+	// only ever matches classes that exist in our own source, and the chat list's are not ours.
+	const scrollPane = async () => {
+		await win.evaluate(() => {
+			const host = document.querySelector('.part.auxiliarybar');
+			if (!host) { return; }
+			for (const d of [host, ...host.querySelectorAll('div')]) {
+				if (d.scrollHeight > d.clientHeight + 40 && d.clientHeight > 200) {
+					d.scrollTop = d.scrollHeight;
+					return;
+				}
+			}
+		});
+		await sleep(350);
+	};
+	const countText = async (re) => {
+		await scrollPane();
+		return aux.getByText(re).count();
+	};
+	// `/history` renders the record as `**you** …` / `**agent** …` lines — nothing else in the pane
+	// produces a paragraph that begins with those two words. Counting the message's own token instead
+	// was wrong twice over: the chat list virtualises, so scrolling the new rows into view scrolls the
+	// originals out, and a count that goes down reads as "nothing was rendered".
+	const historyRowsOnScreen = async () => {
+		await scrollPane();
+		return aux.getByText(/^\s*(you|agent)\s/).count();
+	};
 	// What the agent itself said, read from the daemon's record rather than the screen. The pane
 	// renders the person's question as well as the answer, so a count over the pane reports the
 	// word as present before the agent has spoken — which made an echo indistinguishable from
@@ -1070,6 +1142,32 @@ if (process.env.PIDUX_CHAT !== '0') {
 	}
 	console.log('chat answered       : cold send — prompt and reply recorded on the daemon, both in the pane');
 	await grab('chat');
+
+	// The command has to reach the participant, and this is where that can be proved with no crash in
+	// the way: the pane is warm, the conversation is bound, and the daemon holds a record. The tell is
+	// the ACK appearing again — the history branch re-renders the exchange, so the token the agent was
+	// told to reply with shows up a second time. A request that never reached the handler adds nothing
+	// at all, and a refusal is still proof the command arrived. Proving it here, rather than only after
+	// the kill, is what keeps "the command never arrives" and "it arrives after a crash to a pane with
+	// no history" from being reported as one bug.
+	const rowsBefore = await historyRowsOnScreen();
+	await typeIntoChat('@pidux /history');
+	let reached = false;
+	let refusal = false;
+	for (let i = 0; i < 40; i++) {
+		const said = await aux.innerText().catch(() => '');
+		refusal = /Pick a session in the pidux panel|Nothing recorded for this session/.test(said);
+		reached = (await historyRowsOnScreen()) > rowsBefore || refusal;
+		if (reached) { break; }
+		await sleep(1000);
+	}
+	if (!reached) {
+		const tail = (await aux.innerText().catch(() => '')).replace(/\s+/g, ' ').slice(-260);
+		throw new Error(`@pidux /history produced neither the record nor even a refusal on a warm pane, so the participant was never invoked with the command (gap 16). pane ends: ${JSON.stringify(tail)}`);
+	}
+	console.log('history in chat     :', refusal
+		? '/history reached the participant, and it answered with its own refusal rather than the record'
+		: '/history reached the participant and re-rendered the exchange from the daemon record');
 
 	console.log('stage               : chat — reloading the window');
 	// A nonce on the window is the only way to know the reload really happened: a Cancel
@@ -1235,7 +1333,7 @@ if (process.env.PIDUX_CHAT !== '0') {
 	await typeIntoChat('@pidux /history');
 	let recovered = false;
 	for (let i = 0; i < 45; i++) {
-		recovered = (await countText(new RegExp(WORD))) > saidOnScreen;
+		recovered = (await historyRowsOnScreen()) > 0;
 		if (recovered) { break; }
 		await sleep(1000);
 	}
@@ -1316,7 +1414,43 @@ if (process.env.PIDUX_CHAT !== '0') {
 
 clearInterval(keepAlive);
 peer.close();
-await app.close().catch(() => { });
+// Whether vscode thinks a chat request is still open at the end is a claim worth its own row: the
+// pane rendering the reply is not the same event as the participant's stream ending, and a request
+// left open is what makes the window refuse to close. Measured before the dialog is answered,
+// because answering it is what destroys the evidence.
+const stillOpen = await aux.getByRole('button', { name: /stop/i }).count().catch(() => 0);
+if (stillOpen > 0) {
+	results.push(['FAIL', `the last reply rendered but vscode still had a chat request open at shutdown (${String(stillOpen)} stop control(s) on screen), which is why the window vetoes being closed`]);
+	console.log('at close            : vscode still holds a chat request open — the response stream never closed');
+} else {
+	console.log('at close            : no chat request open in vscode at shutdown');
+}
+// The veto is modal and app.close() waits for the window, so the dialog has to be answered while the
+// close is in flight — awaiting the close first would hang the run forever.
+const closing = app.close().catch(() => { });
+for (let i = 0; i < 12; i++) {
+	if (await win.locator('.monaco-dialog-box, .dialog-box').first().isVisible().catch(() => false)) {
+		// Clicked directly: `clearModal` is declared further down the file than this runs, and a
+		// const cannot be called from above itself — which is what hung the previous run here.
+		const dialog = win.locator('.monaco-dialog-box, .dialog-box').first();
+		const yes = dialog.getByRole('button', { name: /^(Yes|Cancel)$/ }).first();
+		if (await yes.isVisible().catch(() => false)) {
+			await yes.click({ timeout: 5000 }).catch(() => {});
+		} else {
+			await dialog.getByRole('button').first().click({ timeout: 5000 }).catch(() => {});
+		}
+		break;
+	}
+	await sleep(300);
+}
+// Every claim is decided by then; how politely vscode chooses to die is not one of them. Two runs
+// were lost waiting on an exit that never came, so the close is raced, not awaited.
+const how = await Promise.race([closing.then(() => 'closed'), sleep(20_000).then(() => 'timeout')]);
+if (how !== 'closed') {
+	console.log('at close            : the window was still alive 20s after the veto was answered — killing it (nothing is left to prove at this point)');
+	app.process()?.kill('SIGKILL');
+	await sleep(1500);
+}
 daemon.kill(); daemon2.kill();
 if (!keep) { fs.rmSync(run, { recursive: true, force: true }); }
 else { console.log('work kept           :', run); }
@@ -1332,5 +1466,7 @@ if (failed.length) {
 	console.log(`\n${String(failed.length)} of ${String(results.length)} checks FAILED — real agent, real daemon.`);
 	process.exitCode = 1;
 } else {
-	console.log(`\nDone — real agent, real daemon. ${String(results.length)} checks, none failed.`);
+	// `results` only ever holds rows that failed, so "N checks" used to read as a tally of the run
+	// while quietly saying 0. Say what the number is.
+	console.log('\nDone — real agent, real daemon. Every check green, no recorded failures.');
 }
