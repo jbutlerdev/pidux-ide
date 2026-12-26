@@ -4,7 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 /**
- * Workbench registration for multiplayer presence.
+ * NOT YET A CONTRIBUTION — nothing here registers anything.
+ *
+ * This file is a work list, not wiring: it exports three interfaces
+ * (`IPresenceHost`, `EditorSnapshot`, `PresencePaint`) and no code, and nothing in
+ * `src/vs` calls `paintPresence()` — the only caller of `cursorDecorations()` and
+ * `viewportRects()`. So no remote cursor, selection or viewport rect reaches the screen
+ * yet; the tested logic is in `actorMap.ts` / `presenceViewport.ts` / `presenceOverlayView.ts`
+ * and the pane (mission control) is the only live presence surface. Requirements H2, H5
+ * and H6 are blocked on exactly the API list below.
  *
  * APIs the vendored `piduxPresence.contribution.ts` must wire:
  *   - `registerEditorContribution(PiduxPresenceController, EditorContributionInstantiation.AfterFirstRender)`

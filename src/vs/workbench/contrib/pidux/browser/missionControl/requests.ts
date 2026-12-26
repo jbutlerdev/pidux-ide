@@ -16,7 +16,7 @@
  * caller cannot fix after the fact.
  */
 
-import type { ExecutionMode, HttpRequest, InvolvedStrategy, MessageEntry, SlashCommand } from '../protocol.js';
+import type { ExecutionMode, HttpRequest, InvolvedStrategy, MessageEntry } from '../protocol.js';
 import type { ServerRef } from '../piduxState.js';
 
 export const EXECUTION_MODES: readonly ExecutionMode[] = ['auto', 'involved'];
@@ -79,74 +79,6 @@ export function buildModeToggleRequest(
 	};
 }
 
-export interface PaletteEntry {
-	/** stable id for the command palette (never the label — labels collide). */
-	id: string;
-	/** What the palette lists. */
-	label: string;
-	description: string;
-	/** What lands in the input box when the entry is picked. */
-	insertText: string;
-	command: SlashCommand;
-}
-
-/**
- * Slash-command palette entries from `GET /api/sessions/{id}/commands`.
- *
- * pi's discovered commands and the daemon-mapped built-ins arrive in one list
- * and may repeat a name (a discovered command shadows a built-in of the same
- * name — the daemon already lets the discovered one win, and it is the first
- * occurrence in the response), so: first occurrence per name wins, then a
- * deterministic alphabetical order so the palette is stable across refreshes.
- */
-export function buildCommandPalette(
-	source: SlashCommand[] | { commands?: SlashCommand[] },
-	opts?: { query?: string; sessionId?: string }
-): PaletteEntry[] {
-	const list = Array.isArray(source) ? source : source?.commands ?? [];
-	const query = (opts?.query ?? '').trim().toLowerCase();
-	const byName = new Map<string, PaletteEntry>();
-	for (const cmd of list) {
-		const name = typeof cmd?.name === 'string' ? cmd.name.trim().replace(/^\/+/, '') : '';
-		if (!name) {
-			continue; // unusable entry, not a palette row
-		}
-		const lower = name.toLowerCase();
-		if (byName.has(lower)) {
-			continue;
-		}
-		const description = typeof cmd.description === 'string' && cmd.description
-			? cmd.description
-			: typeof cmd.information === 'string' ? cmd.information : '';
-		if (query && !lower.includes(query) && !description.toLowerCase().includes(query)) {
-			continue;
-		}
-		byName.set(lower, {
-			id: `pidux.slash.${lower}${opts?.sessionId ? '.' + opts.sessionId : ''}`,
-			label: `/${name}`,
-			description,
-			insertText: `/${name} `,
-			command: cmd,
-		});
-	}
-	return [...byName.values()].sort((a, b) => {
-		// alphabetical to the eye, so case-insensitive; the publisher's own
-		// casing stays in the label (pi matches commands case-folded).
-		const la = a.label.toLowerCase();
-		const lb = b.label.toLowerCase();
-		if (la !== lb) {
-			return la < lb ? -1 : 1;
-		}
-		return a.label < b.label ? -1 : a.label > b.label ? 1 : 0;
-	});
-}
-
-/** A palette entry is executed as a plain prompt; the daemon translates
- *  built-ins and forwards everything else to pi. */
-export function buildCommandRequest(sessionId: string, entry: PaletteEntry | string): HttpRequest {
-	const text = typeof entry === 'string' ? entry : entry.insertText;
-	return buildPromptRequest(sessionId, text.trim());
-}
 
 /** How many transcript rows one hydrate pulls. The pane shows a glance, not a pager. */
 export const MESSAGES_PAGE = 50;

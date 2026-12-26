@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 /**
- * Mission Control request builders + palette folding.
+ * Mission Control request builders.
  * Run: node --experimental-strip-types --test \
  *   pidux-ide/src/vs/workbench/contrib/pidux/browser/missionControl/requests.test.ts
  */
@@ -14,8 +14,6 @@ import {
 	buildComponentActionRequest,
 	buildComponentsRequest,
 	schemeForBareAddress,
-	buildCommandPalette,
-	buildCommandRequest,
 	buildCreateSessionRequest,
 	buildDialogAnswer,
 	buildDialogResponseRequest,
@@ -29,7 +27,6 @@ import {
 	MESSAGES_PAGE,
 	messageRowsToEntries,
 } from "../../../src/vs/workbench/contrib/pidux/browser/missionControl/requests.js";
-import type { SlashCommand } from "../../../src/vs/workbench/contrib/pidux/browser/protocol.js";
 import { parseServers } from "../../../src/vs/workbench/contrib/pidux/browser/piduxState.js";
 
 describe("mode toggle (protocol-v2 §4)", () => {
@@ -49,56 +46,6 @@ describe("mode toggle (protocol-v2 §4)", () => {
 		assert.throws(() => buildModeToggleRequest("s1", "Involved" as never, "virtual"), /execution_mode must be one of/);
 		assert.throws(() => buildModeToggleRequest("s1", "involved", "branch" as never), /involved_strategy must be one of/);
 		assert.throws(() => buildModeToggleRequest("  ", "auto", "virtual"), /session id is required/);
-	});
-});
-
-describe("slash-command palette", () => {
-	const commands: SlashCommand[] = [
-		{ name: "compact", description: "Summarise the context" },
-		{ name: "Model", description: "Switch model" },
-		{ name: "compact", description: "shadowing discovered command" },
-		{ name: "goal", information: "checklist" },
-		{ name: "", description: "unusable" },
-		{ name: "skill:review", description: "Run review" },
-	];
-
-	it("dedupes by name (first wins) and sorts case-insensitively", () => {
-		const entries = buildCommandPalette({ commands });
-		assert.deepEqual(entries.map(e => e.label), ["/compact", "/goal", "/Model", "/skill:review"]);
-		assert.equal(entries[0].description, "Summarise the context");
-		assert.deepEqual(entries.map(e => e.insertText), ["/compact ", "/goal ", "/Model ", "/skill:review "]);
-	});
-
-	it("accepts a bare array and falls back to `information`", () => {
-		const entries = buildCommandPalette(commands);
-		assert.equal(entries.find(e => e.label === "/goal")!.description, "checklist");
-	});
-
-	it("filters on name or description, case-insensitively", () => {
-		assert.deepEqual(buildCommandPalette({ commands }, { query: "MOD" }).map(e => e.label), ["/Model"]);
-		assert.deepEqual(buildCommandPalette({ commands }, { query: "checklist" }).map(e => e.label), ["/goal"]);
-		assert.deepEqual(buildCommandPalette({ commands }, { query: "nothing" }), []);
-	});
-
-	it("scopes ids per session so two servers' palettes can coexist", () => {
-		const a = buildCommandPalette({ commands }, { sessionId: "s1" })[0];
-		const b = buildCommandPalette({ commands }, { sessionId: "s2" })[0];
-		assert.notEqual(a.id, b.id);
-		assert.match(a.id, /^pidux\.slash\.compact\.s1$/);
-	});
-
-	it("survives a junk response", () => {
-		assert.deepEqual(buildCommandPalette({}), []);
-		assert.deepEqual(buildCommandPalette({ commands: [null as unknown as SlashCommand, { name: " ok " }] }).map(e => e.label), ["/ok"]);
-	});
-
-	it("executes as a prompt", () => {
-		const entry = buildCommandPalette({ commands })[0];
-		assert.deepEqual(buildCommandRequest("s1", entry), {
-			method: "POST",
-			path: "/api/sessions/s1/prompt",
-			body: { text: "/compact" },
-		});
 	});
 });
 
