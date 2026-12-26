@@ -33,6 +33,9 @@ export interface IChatViewTitleDelegate {
 	getInputUri(): URI | undefined;
 }
 
+// Upstream appends the coding-agent harness name to the pane title; see updateLabel.
+const PIDUX_TITLE_HAS_NO_HARNESS: boolean = true;
+
 export class ChatViewTitleControl extends Disposable {
 
 	private static readonly DEFAULT_TITLE = localize('chat', "Chat");
@@ -265,9 +268,13 @@ class ChatViewTitleLabel extends ActionViewItem {
 			return;
 		}
 
-		this.harnessLabelElement.textContent = this.harnessLabel ?? '';
-		this.harnessLabelElement.hidden = !this.harnessLabel;
-		this.separatorElement.hidden = !this.harnessLabel || !this.title;
+		// pidux runs no coding-agent harness, so the pane title is the session name and
+		// nothing else. Without this the title read "… · Copilot" on a fresh profile —
+		// the harness's own display name, for a product that has no harness.
+		const harnessLabel = PIDUX_TITLE_HAS_NO_HARNESS ? undefined : this.harnessLabel;
+		this.harnessLabelElement.textContent = harnessLabel ?? '';
+		this.harnessLabelElement.hidden = !harnessLabel;
+		this.separatorElement.hidden = !harnessLabel || !this.title;
 
 		if (this.title) {
 			this.titleLabel.textContent = this.title;

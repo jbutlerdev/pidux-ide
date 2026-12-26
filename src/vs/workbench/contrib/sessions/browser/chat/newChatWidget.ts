@@ -257,6 +257,9 @@ export type BackgroundSendStatus =
 	/** A comparison started its attempts. */
 	| { readonly kind: 'comparisonStarted' };
 
+// Upstream nags about Copilot customizations; see the migration notice above.
+const PIDUX_PRODUCT_HAS_NO_COPILOT_CUSTOMIZATIONS: boolean = true;
+
 export class NewChatWidget extends Disposable {
 
 	private readonly _usage: AgentsWindowUsage;
@@ -1239,7 +1242,12 @@ export class NewChatWidget extends Disposable {
 		const banners = this._register(this.instantiationService.createInstance(NewSessionBanners));
 		const chatTipContainer = dom.$(`.new-session-getting-started-tip.new-session-getting-started-tip-below.chat-getting-started-tip-container.${chatInputStackSlotClass}`);
 		belowInputSurfaces.prepend(chatTipContainer);
+		// pidux ships no Copilot customizations (agents, instructions, MCP servers) to migrate, so
+		// the notice that nags about them has nothing to say. Upstream attaches it to every new
+		// chat surface; on a fresh profile it was the first thing the Chat pane showed.
+		if (!PIDUX_PRODUCT_HAS_NO_COPILOT_CUSTOMIZATIONS) {
 		this._register(this.instantiationService.createInstance(NewChatMigrationNotice, belowInputSurfaces, banners, this._session, () => this.focusInput()));
+		}
 		if (this.options.newSessionInput?.createComposer) {
 			this._inputController = this._register(this.options.newSessionInput.createComposer(belowInputSurfaces, {
 				session: this._session,

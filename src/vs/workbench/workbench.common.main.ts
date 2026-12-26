@@ -215,6 +215,9 @@ import './services/policies/browser/policyTelemetry.contribution.js';
 import './contrib/telemetry/browser/telemetry.contribution.js';
 
 // Preferences
+// pidux: the sidebar panels (sessions, changes to review, presence). Importing
+// this module is what runs its registrations — see contrib/pidux/README.md.
+import './contrib/pidux/browser/pidux.contribution.js';
 import './contrib/preferences/browser/preferences.contribution.js';
 import './contrib/preferences/browser/keybindingsEditorContribution.js';
 import './contrib/preferences/browser/preferencesSearch.js';

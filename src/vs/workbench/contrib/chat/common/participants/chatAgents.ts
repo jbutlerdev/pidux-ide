@@ -287,6 +287,13 @@ export interface IChatAgentService {
 	updateAgent(id: string, updateMetadata: IChatAgentMetadata): void;
 }
 
+/**
+ * pidux: the id of the participant registered by the pidux-hub extension
+ * (vscode.chat.createChatParticipant("pidux.agent", ...)). It is this product's only
+ * agent, so it is the default when nothing else claims the role.
+ */
+const PIDUX_DEFAULT_AGENT_ID = 'pidux.agent';
+
 export class ChatAgentService extends Disposable implements IChatAgentService {
 
 	public static readonly AGENT_LEADER = '@';
@@ -451,6 +458,27 @@ export class ChatAgentService extends Disposable implements IChatAgentService {
 	}
 
 	getDefaultAgent(location: ChatAgentLocation, mode: ChatModeKind = ChatModeKind.Ask): IChatAgent | undefined {
+	// pidux: this product ships exactly one agent — the pidux daemon session, contributed
+	// by the pidux-hub extension as a chat participant. Nothing marks it default: the
+	// extension-host registration here does not carry the manifest isDefault, so an
+	// unmentioned prompt found no agent and fell through to upstream's Copilot setup
+	// flow — which this product unregisters, hence the "command
+	// workbench.action.chat.triggerSetup not found that swallowed people's prompts.
+	// A question typed plainly must reach our agent. The "@pidux " mention that used
+	// to be prefilled on row click was doing this routing by hand, in a form no human
+	// reading the input box could justify. Upstream behaviour is untouched whenever an
+	// agent really is the default; this only fills the hole.
+	const upstream = this.getDefaultAgentUpstream(location, mode);
+	if (upstream) {
+		return upstream;
+	}
+// getActivatedAgents, not getAgent: an agent that is registered but has no
+// implementation would send the prompt nowhere again, which is the bug.
+return this.getActivatedAgents().find(a => a.id === PIDUX_DEFAULT_AGENT_ID);
+}
+
+	/** The upstream lookup, kept verbatim so a merge still brings its own answer back. */
+	private getDefaultAgentUpstream(location: ChatAgentLocation, mode: ChatModeKind = ChatModeKind.Ask): IChatAgent | undefined {
 		return this._preferExtensionAgent(this.getActivatedAgents().filter(a => {
 			if (mode && !a.modes.includes(mode)) {
 				return false;

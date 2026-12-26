@@ -1,0 +1,194 @@
+{
+  "name": "pidux-hub",
+  "displayName": "pidux",
+  "description": "Multi-server piduxd client: remote filesystem, search, LSP multiplexing and fill-in-the-middle completion.",
+  "version": "0.1.0",
+  "publisher": "pidux",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.152.0"
+  },
+  "categories": [
+    "Other",
+    "Linters",
+    "Snippets"
+  ],
+  "main": "./out/register",
+  "activationEvents": [
+    "onStartupFinished",
+    "onFileSystem:pidux"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "pidux.refresh",
+        "title": "Refresh Remote Roots",
+        "category": "pidux"
+      },
+      {
+        "command": "pidux.showStatus",
+        "title": "Show Server Status",
+        "category": "pidux"
+      },
+      {
+        "command": "pidux.chat.newAgent",
+        "title": "New Chat Agent",
+        "category": "pidux"
+      }
+    ],
+    "configuration": {
+      "title": "pidux",
+      "properties": {
+        "pidux.servers": {
+          "type": "array",
+          "default": [],
+          "markdownDescription": "piduxd daemons to connect to. Each entry needs `id`, `baseUrl` (http/https) and `token`; `name` labels the explorer. Remote files appear under `pidux://<id>/...`.",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "baseUrl"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Stable id used in pidux:// URIs."
+              },
+              "name": {
+                "type": "string",
+                "description": "Display name (defaults to id)."
+              },
+              "baseUrl": {
+                "type": "string",
+                "description": "e.g. http://192.168.1.10:8790"
+              },
+              "token": {
+                "type": "string",
+                "description": "piduxd API token."
+              },
+              "cfAccessClientId": {
+                "type": "string",
+                "description": "Cloudflare Access service token id (REST only \u2014 WebSockets cannot send headers)."
+              },
+              "cfAccessClientSecret": {
+                "type": "string",
+                "description": "Cloudflare Access service token secret."
+              }
+            }
+          }
+        },
+        "pidux.lsp.servers": {
+          "type": "object",
+          "default": {},
+          "markdownDescription": "Language servers the **daemon** should launch, keyed by language id. The daemon owns the process: closing a window never shuts it down. Example: `{ \"typescript\": { \"cmd\": \"typescript-language-server\", \"args\": [\"--stdio\"] } }`",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "cmd"
+            ],
+            "properties": {
+              "cmd": {
+                "type": "string"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "languages": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Defaults to the key."
+              }
+            }
+          }
+        },
+        "pidux.fim.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Fill-in-the-middle completion for pidux:// files."
+        },
+        "pidux.fim.endpoint": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "OpenAI-compatible base URL serving `/v1/completions` (e.g. `http://127.0.0.1:8080/v1`). **Not** the daemon URL \u2014 piduxd has no completions route."
+        },
+        "pidux.fim.model": {
+          "type": "string",
+          "default": "",
+          "description": "Model name for that endpoint."
+        },
+        "pidux.fim.token": {
+          "type": "string",
+          "default": "",
+          "description": "Bearer token for the completion endpoint."
+        },
+        "pidux.fim.debounceMs": {
+          "type": "number",
+          "default": 90,
+          "description": "Pause before a completion request is sent."
+        },
+        "pidux.fim.maxTokens": {
+          "type": "number",
+          "default": 128,
+          "description": "Completion length cap."
+        },
+        "pidux.fim.maxDocumentBytes": {
+          "type": "number",
+          "default": 1000000,
+          "description": "Skip completion in buffers larger than this."
+        }
+      }
+    },
+    "chatParticipants": [
+      {
+        "id": "pidux.agent",
+        "name": "pidux",
+        "fullName": "pidux agent",
+        "description": "Talk to a pidux daemon session",
+        "isDefault": true,
+        "modes": [
+          "ask",
+          "agent",
+          "edit"
+        ],
+        "commands": [
+          {
+            "name": "involved",
+            "description": "Switch this session to involved mode: every edit is proposed and you approve it"
+          },
+          {
+            "name": "auto",
+            "description": "Switch this session back to auto mode: pi edits files directly"
+          },
+          {
+            "name": "history",
+            "description": "Show the conversation the daemon recorded for this session, including turns from before this window was open"
+          },
+          {
+            "name": "new",
+            "description": "Talk to a fresh agent instead of the one this window has been having"
+          }
+        ]
+      }
+    ],
+    "languageModelChatProviders": [
+      {
+        "vendor": "pidux",
+        "displayName": "pidux"
+      }
+    ]
+  },
+  "enabledApiProposals": [
+    "defaultChatParticipant",
+    "chatProvider",
+    "fileSearchProvider",
+    "textSearchProvider"
+  ]
+}

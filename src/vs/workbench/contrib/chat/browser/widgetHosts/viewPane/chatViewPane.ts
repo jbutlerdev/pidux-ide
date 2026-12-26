@@ -4,6 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/chatViewPane.css';
+
+/** pidux: gated where the prompt is attached, not where it is read. */
+const PIDUX_PRODUCT_HAS_NO_AGENT_HOST = true;
 import { $, addDisposableListener, append, clearNode, EventHelper, EventType, getWindow, isAncestorOfActiveElement, setVisibility } from '../../../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../../../base/browser/mouseEvent.js';
 import { IActionViewItem } from '../../../../../../base/browser/ui/actionbar/actionbar.js';
@@ -1815,7 +1818,13 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 			try {
 				if (model) {
 					if (contribution) {
+						// pidux: a pane locked to a coding agent sends the human's question to the
+						// agent host, not to the pidux session they picked. Restoring a harness
+						// session used to be enough to break the chat silently, so the lock is
+						// never taken; the unlock branch below still runs for upstream locks.
+						if (!PIDUX_PRODUCT_HAS_NO_AGENT_HOST) {
 						this._widget.lockToCodingAgent(contribution.name, contribution.displayName, getChatSessionType(model.sessionResource), contribution.agentHostProviderId);
+						}
 					} else {
 						this._widget.unlockFromCodingAgent();
 					}
