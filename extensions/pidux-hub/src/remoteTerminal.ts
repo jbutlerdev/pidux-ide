@@ -85,7 +85,13 @@ class RemotePty implements vscode.Pseudoterminal {
   open(initial: vscode.TerminalDimensions): void {
     this.cols = initial.columns;
     this.rows = initial.rows;
-    void this.start();
+    // The rejection has to land in the tab. `void this.start()` sent any throw — a workbench
+    // command that answered "not found", a daemon that refused the directory — into an unhandled
+    // rejection, and the person was left staring at an empty terminal with nothing to quote to
+    // anybody. An empty tab is not "quiet", it is the one state a shell must never be in.
+    void this.start().catch((err: unknown) => {
+      this.fail(terminalFailure(0, err instanceof Error ? err.message : String(err)));
+    });
   }
 
   setDimensions(d: vscode.TerminalDimensions): void {
@@ -123,7 +129,14 @@ class RemotePty implements vscode.Pseudoterminal {
       authority: f.uri.authority,
       path: f.uri.path,
     }));
-    const selected = this.deps.selectedSession ? await this.deps.selectedSession() : undefined;
+    // Which row Mission Control has selected only decides WHICH directory to ask for; the folder
+    // the window has open is a perfectly good answer on its own. So a pane that cannot answer —
+    // not yet activated, command not registered yet, bridge still warming — must not cost the
+    // person the shell. Without the catch this one await was the whole feature's single point of
+    // failure, and it failed silently.
+    const selected = this.deps.selectedSession
+      ? await Promise.resolve(this.deps.selectedSession()).catch(() => undefined)
+      : undefined;
     const all = this.deps.servers();
     const target = pickTerminalTarget({ servers: all, folders, selected });
     const srv = target ? all.find(s => s.id === target.serverId) : undefined;
@@ -146,6 +159,11 @@ class RemotePty implements vscode.Pseudoterminal {
         method: 'POST',
         headers: authHeaders(srv),
         body: JSON.stringify(body),
+        // A daemon that accepts the connection and then never answers would otherwise leave this
+        // tab empty forever: no exit, no error, no timeout. Fifteen seconds is far longer than a
+        // local shell spawn takes and short enough that the person gets a sentence instead of a
+        // mystery while they wait for nothing.
+        signal: AbortSignal.timeout(15_000),
       });
     } catch (err) {
       this.deps.log('terminal create threw', err);

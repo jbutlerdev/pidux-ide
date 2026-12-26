@@ -37,6 +37,16 @@ test('the target is the machine the window says it is', () => {
       want: { serverId: 'home', cwd: '/srv/repo' },
     },
     {
+      // The selection decides WHICH directory the shell opens in, not whether the person gets a
+      // shell. Mission Control may not have activated yet, or its command may not be registered
+      // while the bridge warms; that is a missing preference, and the folder the window has open
+      // is a perfectly good answer. This is the case that was costing the feature its laptop
+      // proof: the await in front of the very first write had no failure path at all.
+      name: 'no selection at all still yields the folder shell',
+      input: { servers: two, folders: [folder('pidux', 'home', '/srv/repo')], selected: undefined },
+      want: { serverId: 'home', cwd: '/srv/repo' },
+    },
+    {
       name: 'a row whose daemon is not configured is no target at all',
       input: { servers: one, folders: [], selected: { serverId: 'ghost', cwd: '/x' } },
       want: undefined,
