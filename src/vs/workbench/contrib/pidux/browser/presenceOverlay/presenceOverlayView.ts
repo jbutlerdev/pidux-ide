@@ -8,10 +8,11 @@
  * scroll. This is the whole job of the controller; the `*Contribution.ts` side
  * only forwards the result to Monaco.
  */
-import { type PresenceBook, cursorDecorations, groupByFile } from './actorMap.js';
+import { type PresenceBook, cursorDecorations, groupByFile, viewportRects } from './actorMap.js';
 import { type FollowState, computeFollowScroll } from './follow.js';
 import type { EditorSnapshot, PresencePaint } from './presenceOverlayContribution.js';
 import type { TextPos } from '../protocol.js';
+import type { Viewport } from './presenceViewport.js';
 
 export interface PaintInput {
 	/** the session's folded presence book (from Mission Control's state) */
@@ -39,6 +40,9 @@ export function paintPresence(input: PaintInput): PresencePaint {
 		: null;
 	return {
 		decorations: cursorDecorations(book, input.file, input.selfActorId),
+		// Clamped to what this editor's model has; without maxLine the drawer
+		// tolerates a peer's endLine running past the end.
+		viewports: viewportRects(book, input.file, input.selfActorId, editor.maxLine),
 		scroll,
 		badges: groupByFile(book, input.selfActorId).map(g => ({
 			file: g.file,
@@ -54,12 +58,16 @@ export function localCursorFields(input: {
 	cursor: TextPos | null;
 	selection?: { start: TextPos; end: TextPos } | null;
 	following: string | null;
-}): { sessionId: string; file: string | null; cursor: TextPos | null; selection: { start: TextPos; end: TextPos } | null; following: string | null } {
+	/** the editor's visible lines (`getVisibleRanges()[0]`), or null when the
+	 *  actor is not looking at this file — omit it to say nothing. */
+	viewport?: Viewport | null;
+}): { sessionId: string; file: string | null; cursor: TextPos | null; selection: { start: TextPos; end: TextPos } | null; following: string | null; viewport: Viewport | null } {
 	return {
 		sessionId: input.sessionId,
 		file: input.file,
 		cursor: input.cursor,
 		selection: input.selection ?? null,
 		following: input.following,
+		viewport: input.viewport ?? null,
 	};
 }

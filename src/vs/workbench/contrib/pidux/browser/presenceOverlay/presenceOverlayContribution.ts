@@ -39,7 +39,7 @@
  *     not the theme, so this only refreshes the label chip background)
  */
 
-import type { RemoteCursor } from './actorMap.js';
+import type { PeerViewport, RemoteCursor } from './actorMap.js';
 import type { FollowTarget } from './follow.js';
 
 export interface IPresenceHost {
@@ -75,6 +75,10 @@ export interface EditorSnapshot {
 /** Result the controller applies: decorations + at most one scroll. */
 export interface PresencePaint {
 	decorations: readonly RemoteCursor[];
+	/** the peers' visible line ranges for this file, already clamped to this
+	 *  model when the editor reported its line count — draw as a translucent
+	 *  block over [startLine, endLine] in `color` */
+	viewports: readonly PeerViewport[];
 	scroll: FollowTarget | null;
 	badges: readonly { file: string; actors: readonly { id: string; name: string; color: string }[] }[];
 }
