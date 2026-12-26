@@ -72,6 +72,7 @@ You can have several daemons; each folder in a pidux window names the one it com
 | Aim a new conversation at a session | click its row. The row click does not send anything |
 | Review what it changed | the **Changes** pane: Accept, Reject, Request changes, Ask about it, and **View** for the real diff in the editor |
 | Find code | `Ctrl+Shift+F` and `Ctrl+P` search the **daemon's** tree, not your disk |
+| Run something on that machine | `F1` → **pidux: Open a terminal on the remote folder** (it is also a profile in the terminal picker). `Ctrl+\` still opens a shell *here*, and the app tells you which is which |
 | Open a file | the Explorer, or `Ctrl+P` — the same remote files, edited in place with conflict detection (a file changed on the server while you were typing refuses to save until you reload) |
 
 Saving is safe by construction: every write carries the hash of the bytes you loaded, and
@@ -79,9 +80,13 @@ Saving is safe by construction: every write carries the hash of the bytes you lo
 
 ## What is not there yet
 
-- **Terminals are local.** `Ctrl+`` opens a shell on *your* computer. The app says so once
-  per window, because a clean `git status` in a window where the agent just said it changed
-  three files is a bad afternoon. There is no shell transport to the daemon yet.
+- **Two kinds of terminal, and the app names them.** `Ctrl+`` opens a shell on *your* computer
+  and says so once per window — a clean `git status` in a window where the agent just said it
+  changed three files is a bad afternoon. The daemon's own shell is `F1` → **pidux: Open a
+  terminal on the remote folder**: the daemon starts it, so `echo $PPID` in there reports the
+  daemon's pid. If it is refused, the terminal still opens and prints why (the directory is
+  outside what the daemon serves, that shell is not installed there, that box cannot do ptys);
+  what it will not do is quietly give you a local shell dressed as the remote one.
 - **No installer, no auto-update** for the IDE itself. Build from source as above.
 - **Extensions of yours run locally.** Language servers for pidux files are started by the
   daemon; your other extensions run where you are.
