@@ -15,11 +15,20 @@
 
 import type {
 	PresenceActor,
+	PresenceStateActor,
 	PresenceStateData,
 	PresenceUpdateData,
 	TextPos,
 	TextSelection,
 } from '../protocol.js';
+import {
+	type Viewport,
+	type WireViewport,
+	clampViewportToLines,
+	mergeViewport,
+	normalizeViewport,
+	toWireViewport,
+} from './presenceViewport.js';
 
 /** §3: an actor is evicted after 60s of silence… */
 export const PRESENCE_TTL_MS = 60_000;
@@ -32,6 +41,8 @@ export interface ActorState {
 	cursor: TextPos | null;
 	selection: TextSelection | null;
 	following: string | null;
+	/** what the actor can see, not where the caret is; null = never reported. */
+	viewport: Viewport | null;
 	/** ms, from the injected clock — never Date.now() inside this module. */
 	lastSeenAt: number;
 }
@@ -127,6 +138,14 @@ interface PresenceFrameLike {
 }
 
 /**
+ * The optional `viewport` the daemon adds to both presence frames. protocol.ts
+ * describes the whole wire and is not this module's to widen, so the field is
+ * spelled out where it is parsed and converted by `presenceViewport` — the
+ * snake_case wire names exist nowhere else on the client.
+ */
+type WithViewport<T> = T & { readonly viewport?: WireViewport | null };
+
+/**
  * Fold one presence frame. `now` is the client's clock in ms.
  *
  * Duplicates are idempotent by construction: both frames are keyed by actor
@@ -136,15 +155,15 @@ interface PresenceFrameLike {
 export function reducePresence(book: PresenceBook, frame: PresenceFrameLike, now: number): PresenceBook {
 	switch (frame.type) {
 		case 'presence_update':
-			return applyUpdate(book, frame.data as PresenceUpdateData, now);
+			return applyUpdate(book, frame.data as WithViewport<PresenceUpdateData> | undefined, now);
 		case 'presence_state':
-			return applySnapshot(book, frame.data as PresenceStateData, now);
+			return applySnapshot(book, frame.data as WithViewport<PresenceStateData> | undefined, now);
 		default:
 			return book;
 	}
 }
 
-function applyUpdate(book: PresenceBook, data: PresenceUpdateData | undefined, now: number): PresenceBook {
+function applyUpdate(book: PresenceBook, data: WithViewport<PresenceUpdateData> | undefined, now: number): PresenceBook {
 	const id = data?.actor?.id;
 	if (!id) {
 		return book; // malformed frame — nothing to key on, drop it
@@ -163,6 +182,7 @@ function applyUpdate(book: PresenceBook, data: PresenceUpdateData | undefined, n
 		cursor: data?.cursor !== undefined ? normalizePos(data.cursor) : prev?.cursor ?? null,
 		selection: data?.selection !== undefined ? normalizeSel(data.selection) : prev?.selection ?? null,
 		following: data?.following !== undefined ? data.following : prev?.following ?? null,
+		viewport: mergeViewport(prev?.viewport, data?.viewport),
 		lastSeenAt: now,
 	};
 	return {
@@ -172,11 +192,11 @@ function applyUpdate(book: PresenceBook, data: PresenceUpdateData | undefined, n
 	};
 }
 
-function applySnapshot(book: PresenceBook, data: PresenceStateData | undefined, now: number): PresenceBook {
+function applySnapshot(book: PresenceBook, data: WithViewport<PresenceStateData> | undefined, now: number): PresenceBook {
 	if (!data || !Array.isArray(data.actors)) {
 		return book; // malformed snapshot must not empty the overlay
 	}
-	const list = data.actors;
+	const list: readonly WithViewport<PresenceStateActor>[] = data.actors;
 	const actors: Record<string, ActorState> = {};
 	const colorOf = { ...book.colorOf };
 	for (const entry of list) {
@@ -202,6 +222,9 @@ function applySnapshot(book: PresenceBook, data: PresenceStateData | undefined, 
 			cursor: normalizePos(entry?.cursor),
 			selection: normalizeSel(entry?.selection),
 			following: entry?.following ?? null,
+			// Denied when absent, like file and cursor: a snapshot is the daemon's
+			// statement of what is alive now, so a stale rect would outlive the scroll.
+			viewport: normalizeViewport(entry?.viewport),
 			// The snapshot is the daemon's statement of what is alive *now*.
 			lastSeenAt: now,
 		};
@@ -296,6 +319,43 @@ export function cursorDecorations(book: PresenceBook, file: string, excludeActor
 	return out.sort((p, q) => p.line - q.line || p.character - q.character || cmpId(p.actorId, q.actorId));
 }
 
+export interface PeerViewport {
+	actorId: string;
+	name: string;
+	kind: ActorKindLite;
+	color: string;
+	startLine: number;
+	endLine: number;
+}
+
+/**
+ * The peer "they are reading this part" rects for one file, ordered for painting.
+ * `lineCount` is the viewer's `model.getLineCount()`: pass it to fit a peer's
+ * rect to the document actually open here, or omit it and an `endLine` past the
+ * end is tolerated (the rect simply runs to the bottom).
+ */
+export function viewportRects(book: PresenceBook, file: string, excludeActorId?: string, lineCount?: number): PeerViewport[] {
+	const out: PeerViewport[] = [];
+	for (const a of Object.values(book.actors)) {
+		if (a.file !== file || !a.viewport || a.actor.id === excludeActorId) {
+			continue;
+		}
+		const rect = clampViewportToLines(a.viewport, lineCount);
+		if (!rect) {
+			continue;
+		}
+		out.push({
+			actorId: a.actor.id,
+			name: a.actor.name,
+			kind: a.actor.kind,
+			color: book.colorOf[a.actor.id] ?? PRESENCE_PALETTE[0],
+			startLine: rect.startLine,
+			endLine: rect.endLine,
+		});
+	}
+	return out.sort((p, q) => p.startLine - q.startLine || p.endLine - q.endLine || cmpId(p.actorId, q.actorId));
+}
+
 /** Follow-mode affordance: is anyone following this actor (echoed `following`)? */
 export function followersOf(book: PresenceBook, actorId: string): string[] {
 	const out: string[] = [];
@@ -323,15 +383,16 @@ export function buildPresenceFrame(input: {
 	cursor?: TextPos | null;
 	selection?: TextSelection | null;
 	following?: string | null;
-}): { type: 'presence'; session_id: string; actor: PresenceActor; file: string | null; cursor: TextPos | null; selection: TextSelection | null; following: string | null } {
+	viewport?: Viewport | null;
+}): { type: 'presence'; session_id: string; actor: PresenceActor; file: string | null; cursor: TextPos | null; selection: TextSelection | null; following: string | null; viewport?: WireViewport | null } {
 	if (!input.sessionId) {
 		throw new Error('presence frame: session id is required');
 	}
 	if (!input.actor?.id) {
 		throw new Error('presence frame: actor id is required');
 	}
-	return {
-		type: 'presence',
+	const frame = {
+		type: 'presence' as const,
 		session_id: input.sessionId,
 		actor: input.actor,
 		file: input.file,
@@ -339,4 +400,8 @@ export function buildPresenceFrame(input: {
 		selection: input.selection ?? null,
 		following: input.following ?? null,
 	};
+	// Absent, not null, when the caller has nothing to say: the daemon only
+	// inherits the actor's previous rect while the key is missing, and a zeroed
+	// rect would read to peers as "reading the whole file".
+	return input.viewport === undefined ? frame : { ...frame, viewport: toWireViewport(input.viewport) };
 }
