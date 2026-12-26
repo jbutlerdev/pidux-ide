@@ -1,0 +1,294 @@
+name: pidux
+
+# The client half of protocol v2 (docs/protocol-v2.md lives in the pidux repo,
+# which is the contract's source of truth). The daemon asserts the same wire
+# shapes from Go, so these tests catch the client drifting, not the contract.
+
+on:
+  push:
+    branches: [pidux-ide]
+  pull_request:
+
+jobs:
+  unit:
+    name: pidux client unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22' # --experimental-strip-types needs >= 22.6
+      - name: pidux-hub extension logic (hubManager, remote fs, lsp bridge, fim)
+        working-directory: extensions/pidux-hub
+        # --import registers the ".js" -> ".ts" resolver: sources import with
+        # .js specifiers because that is what the compiler and the workbench
+        # loader want; plain node needs the mapping spelled out.
+        run: node --experimental-strip-types --import ../../test/pidux/registerTsHooks.mjs --test $(find src -name '*.test.ts' | sort)
+      - name: workbench contribution logic (mission control, hunk review, presence)
+        run: node --experimental-strip-types --import ./test/pidux/registerTsHooks.mjs --test $(find test/pidux/unit -name '*.test.ts' | sort)
+
+  # The only real gate on the vscode adapters (FileSystemProvider, language
+  # features, inline completion) is a tree that compiles: those files import
+  # "vscode", so nothing in the unit job above can catch a wrong API signature.
+  # This job has already paid for itself — it caught // comments in
+  # product.json, a type-only import of a module that never resolved, six wrong
+  # API usages in the adapters, and two settings that were silently ignored.
+  build:
+    name: compile (client + extensions)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3' # the fork's .nvmrc
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0 # package.json's packageManager
+      # A full vscode install does not survive a stock runner: kerberos needs
+      # MIT Kerberos headers, native-keymap needs X11 headers, and
+      # @playwright/browser-chromium's postinstall downloads a browser from a
+      # CDN that answers 429 under GitHub's egress quota. None of that is a
+      # signal about this code. So the two dependency trees the build actually
+      # reads are installed directly, with no lifecycle scripts, instead of
+      # running build/npm/postinstall.ts — which also installs remote/, the
+      # server project, where kerberos is compiled and dies. `build/`'s tree is
+      # the one that matters: skipping it fails the build on a missing
+      # `minimatch`, because those are the gulp toolchain's own dependencies.
+      # Verified from a clean tree (node_modules, build/node_modules, out/,
+      # extensions/pidux-hub/out all deleted): these four commands, exit 0.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm -C build install --frozen-lockfile --ignore-scripts
+      # A fork that merges upstream can silently re-acquire Copilot: an upstream
+      # merge that restores extensions/copilot/ puts a startup-activating Copilot
+      # back in every window, and the suite stayed green while that happened once
+      # because the launch disabled the offender instead of the build excluding it.
+      # Cheap, and it explains itself in English when it fails.
+      - run: ./scripts/pidux-no-microsoft-junk.sh
+      # House rules, actually run. Upstream's own contribs report zero problems
+      # from this same linter, so anything it reports here is ours — and 1990 of
+      # them accumulated across a year of green CI precisely because no job ever
+      # invoked it. Scoped to the two vendored trees: the rest of the tree is
+      # upstream's to lint, and a job that fails on inherited noise gets ignored.
+      # Our own trees only, but all of them: the day the specs drifted (missing
+      # header, an `as any`) nobody noticed because the gate never looked there.
+      - run: npm run oxlint -- src/vs/workbench/contrib extensions/pidux-hub/src test/pidux test/e2e
+      - run: npm run compile-client
+      # The adapters in extensions/pidux-hub are compiled by the same gulp
+      # pipeline; compile-client alone does not look at them, and they are the
+      # files that talk to the daemon.
+      - run: npm run gulp compile-extension:pidux-hub
+
+  # The panels' only real proof. Everything above mocks nothing but still cannot
+  # see a CSP, a patched globalThis.WebSocket, a welcome modal that intercepts
+  # clicks, or a presence frame folded from the wrong key — four real bugs this
+  # suite found while 282 unit tests were green. `compile` passing has never
+  # meant the workbench works, and this job is where that stops being true.
+  #
+  # The daemon lives in the other repo (public, no token needed) and the specs
+  # spawn a real piduxd per test, so it is built from source here rather than
+  # fetched from the rolling prerelease: a client change against a stale daemon
+  # would be a green that means nothing.
+  e2e:
+    name: panels e2e (Electron + real daemons)
+    runs-on: ubuntu-24.04
+    # Publishing the rolling tarball below writes a release asset.
+    permissions:
+      contents: write
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: jbutlerdev/pidux
+          path: .pidux-daemon-src
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3' # the fork's .nvmrc
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          # Its cache wants a go.sum, which lives in the sibling checkout, not
+          # here; without this it just logs a warning every run.
+          cache: false
+      # Electron is Chromium: without these it dies on launch with a message no
+      # one reads, and xvfb-run is what makes a headless runner have a display.
+      - name: install Electron's runtime libraries
+        run: |
+          sudo apt-get update
+          # ripgrep is not decoration: the daemon shells out to `rg` for /api/fs/search
+          # and /api/fs/find, so without it Find in Files and Quick Open return nothing
+          # and the workbench reports a clean "no results" — the two search e2e tests
+          # below fail exactly as loudly as a missing binary should.
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libnss3 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
+            libxkbcommon-x11-0 libgbm1 libasound2t64 libgtk-3-0 libpango-1.0-0 ripgrep
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm -C build install --frozen-lockfile --ignore-scripts
+      # `npm run electron`, not `npm run gulp electron` — the Electron download
+      # is an npm script (node build/lib/electron.ts), and the gulp task list has
+      # no `electron` entry, so the latter fails with "Task never defined".
+      # .build/electron/<applicationName> is what the specs launch, under
+      # playwright's _electron driver, which is the only way `page` is the app's
+      # renderer instead of an unrelated chromium tab.
+      - run: npm run electron
+      - run: npm run compile-client
+      - run: npm run gulp compile-extension:pidux-hub
+      - name: build the test daemons
+        working-directory: .pidux-daemon-src/daemon
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.pidux-bin/fakepi"
+          go build -o "$GITHUB_WORKSPACE/.pidux-bin/piduxd" ./cmd/piduxd
+          go build -o "$GITHUB_WORKSPACE/.pidux-bin/fakepi/fakepi" ./internal/integration/testdata/fakepi
+      # The extension-host smoke, which had been running in no pipeline at all — and it is
+      # the harness that found the bugs every mock allowed (a provider that returned [] for a
+      # missing file, a rename that silently overwrote, a scheme with no activation event).
+      # It starts nothing itself, so the daemon it judges gets started here with its own
+      # config dir: fs_roots has no environment variable, by design (an admin opts in).
+      - name: extension-host smoke (real workbench + real daemon)
+        env:
+          PIDUX_SMOKE_FIM_PORT: 8896
+        run: |
+          mkdir -p "$HOME/pidux-smoke-ci/config/pidux" "$HOME/pidux-test/repo/src" "$HOME/pidux-test/data"
+          printf '{"fs_roots":["%s/pidux-test/repo"]}' "$HOME" > "$HOME/pidux-smoke-ci/config/pidux/config.json"
+          # PIDUX_PI_BIN is not decoration: the presence check needs a session row to publish
+          # into, and creating one launches a child. A runner has no pi, and without a child
+          # command the daemon answers 500 — the check then fails for a reason the workbench
+          # has nothing to do with. The job already builds the lab's fake agent for the e2e.
+          XDG_CONFIG_HOME="$HOME/pidux-smoke-ci/config" PIDUX_ADDR=127.0.0.1:8899 PIDUX_TOKEN=testtoken123 \
+          PIDUX_DB="$HOME/pidux-test/data/pidux.db" \
+          PIDUX_PI_BIN="$GITHUB_WORKSPACE/.pidux-bin/fakepi/fakepi" \
+            "$GITHUB_WORKSPACE/.pidux-bin/piduxd" > "$HOME/pidux-test/daemon.log" 2>&1 &
+          for _ in $(seq 1 40); do curl -sf http://127.0.0.1:8899/api/health >/dev/null && break; sleep 1; done
+          xvfb-run -a bash test/pidux/smoke.sh
+          echo "--- smoke daemon log (tail)"; tail -20 "$HOME/pidux-test/daemon.log" || true
+
+      - name: playwright e2e
+        env:
+          PIDUXD_BIN: ${{ github.workspace }}/.pidux-bin/piduxd
+          PIDUX_FAKE_PI_BIN: ${{ github.workspace }}/.pidux-bin/fakepi/fakepi
+        # --config, not the bare invocation: without it Playwright picks its own worker count
+        # from the runner's core count, and a suite that launches an Electron workbench, a
+        # daemon and a scripted agent per test does not fail the same way on every machine.
+        run: xvfb-run -a npx playwright test --config test/e2e/playwright.config.ts
+
+      # Without admin scope the CI log is not readable from the outside, so a red panels run
+      # has to leave its evidence where it can be fetched: results.json (which test, which
+      # assertion, the poll's own Received value) and the screenshots the config captures on
+      # failure. Guessing from "Process completed with exit code 1" is how a test failure
+      # gets called a flake.
+      - name: keep the evidence when the panels fail
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: panels-e2e-failure
+          path: |
+            test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # The thing a beta tester actually downloads, built in the job that just
+      # proved this exact tree boots and drives a real daemon — not in a second
+      # job that rebuilds it and could publish bytes no test ever launched.
+      # Only on pushes: a PR has nothing to publish and no business writing
+      # ~1 GB to a release.
+      - name: production bundle
+        if: github.event_name == 'push'
+        # out-vscode/, which is where the bundled stylesheet comes from — a
+        # package made from out/ boots to a white window (see the script header).
+        run: npm run gulp vscode-linux-x64
+
+      - name: build the native modules the desktop app loads at runtime
+        # The install above ran with --ignore-scripts, so nothing compiled the two
+        # modules Electron dlopens: @vscode/sqlite3 backs the settings database and
+        # native-keymap backs the keyboard layout service. Without them the app
+        # boots, looks healthy and cannot persist a setting — which is how a
+        # packaged build ends up telling a tester "could not list sessions" while
+        # the daemon answers curl perfectly happily. The packaging script refuses to
+        # ship a package that lacks them; this step is the half that makes that
+        # check passable.
+        run: |
+          sudo apt-get install -y --no-install-recommends libxkbfile-dev libsecret-1-dev
+          pnpm rebuild @vscode/sqlite3 native-keymap
+          find node_modules -name vscode-sqlite3.node -print -quit | grep -q . || {
+            echo "no vscode-sqlite3.node built - the packaged app cannot open its settings database"; exit 1; }
+          find node_modules -name keymapping.node -print -quit | grep -q . || {
+            echo "no keymapping.node built - the keyboard layout service would be null"; exit 1; }
+
+      - name: package the linux tarball
+        if: github.event_name == 'push'
+        run: bash scripts/pidux-package-linux.sh "$GITHUB_WORKSPACE/dist"
+
+      - name: launch the tarball a beta tester would download
+        if: github.event_name == 'push'
+        # The only test that runs against the artifact rather than the tree it came
+        # from. It has earned its place: the published build shipped with neither
+        # commit nor version in product.json (so the update notice was dead on every
+        # tester's machine while the suite that launched out/ was green), and a review
+        # click that landed between the editor opening and its record being written
+        # declined without a word. Both were found on a laptop; neither should ever
+        # need one again.
+        env:
+          PIDUXD_BIN: ${{ github.workspace }}/.pidux-bin/piduxd
+          PIDUX_FAKE_PI_BIN: ${{ github.workspace }}/.pidux-bin/fakepi/fakepi
+          PIDUX_BETA_DIR: ${{ github.workspace }}/dist
+          PIDUX_APP_DIR: ${{ github.workspace }}/dist/pidux-ide-linux-x64
+          PIDUX_BUILD_INFO: ${{ github.workspace }}/dist/build-info.json
+          # The artifact must arrive with its identity; stamping it here would hide the
+          # very defect this step exists to catch.
+          PIDUX_NO_STAMP: '1'
+        run: xvfb-run -a node test/pidux/packaged-verify.mjs
+
+      # The gate blocks the publish, so a red here is the release stopping. It has to arrive
+      # with the frame it saw, not only the sentence it printed — the packaged path is the one
+      # no dev-built test exercises, and a screenshot is the difference between a bug report
+      # and a guess.
+      - name: keep the evidence when the installed app fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-verify-failure
+          path: |
+            dist/fail-*.png
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: check the installed app and the release agree on the build
+        if: github.event_name == 'push'
+        # The notice is a comparison between two identities: what the running app says
+        # it is, and what the release next to the tarball says was published. The
+        # packaging step now writes both from one call, and this is the guard that they
+        # still agree — before it, product.json carried neither commit nor version, so
+        # the app reported an identity of {} and the notice was dead in the published
+        # artifact while every dev-built test was green.
+        run: |
+          node -e '
+          const fs = require("fs");
+          const info = JSON.parse(fs.readFileSync("dist/build-info.json", "utf8"));
+          const product = JSON.parse(fs.readFileSync("dist/pidux-ide-linux-x64/resources/app/product.json", "utf8"));
+          if (info.commit !== process.env.GITHUB_SHA) { console.error("build-info.json does not carry this commit"); process.exit(1); }
+          if (product.commit !== info.commit || product.version !== info.version) {
+            console.error("the installed app does not know it is the build beside it:",
+              JSON.stringify({ app: [product.commit, product.version], release: [info.commit, info.version] }));
+            process.exit(1);
+          }
+          console.log("identity agrees:", info.commit, info.version);
+          '
+
+      - name: publish it on the rolling prerelease
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          # The floating `main` tag: one prerelease that always carries the
+          # newest build, so a tester's link never rots.
+          tag_name: main
+          prerelease: true
+          name: pidux-ide (rolling build)
+          body_path: dist/pidux-ide-version.txt
+          files: |
+            dist/pidux-ide-*-linux-x64.tar.gz
+            dist/build-info.json
+          fail_on_unexisting_tag: false

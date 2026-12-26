@@ -72,7 +72,11 @@ export function spawnTsgo(projectPath: string, config: { taskName: string; noEmi
 			if (code === 0) {
 				Promise.resolve().then(() => onComplete?.()).then(() => resolve(), reject);
 			} else {
-				reject(new Error(`tsgo exited with code ${code ?? 'unknown'}`));
+				// Only `error X:` lines are reported above, so a compiler that dies instead of
+				// reporting — a panic, a deleted input, an unreadable project file — used to fail
+				// the whole build with nothing but an exit code. Keep what it actually said.
+				const detail = allOutput.split(/\r?\n/).filter(line => line.trim().length > 0).slice(-40).join('\n');
+				reject(new Error(`tsgo exited with code ${code ?? 'unknown'} for ${projectPath}${detail ? `:\n${detail}` : ' (no output)'}`));
 			}
 		});
 

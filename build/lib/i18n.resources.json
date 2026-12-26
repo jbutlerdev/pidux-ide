@@ -179,6 +179,10 @@
 			"project": "vscode-workbench"
 		},
 		{
+			"name": "vs/workbench/contrib/pidux",
+			"project": "vscode-workbench"
+		},
+		{
 			"name": "vs/workbench/contrib/preferences",
 			"project": "vscode-workbench"
 		},

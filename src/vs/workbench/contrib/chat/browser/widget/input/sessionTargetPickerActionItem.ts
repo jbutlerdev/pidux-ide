@@ -166,6 +166,10 @@ export function getConfiguredSessionTypePickerAvailability(
  * Action view item for selecting a session target in the chat interface.
  * This picker allows switching between different chat session types for new/empty sessions.
  */
+// Upstream's session-target chip names the default session type; see renderLabel below.
+const PIDUX_CHAT_TARGET_IS_THE_DAEMON_SESSION: boolean = true;
+const PIDUX_CHAT_TARGET_LABEL = 'pidux session';
+
 export class SessionTypePickerActionItem extends ChatInputPickerActionViewItem {
 	private _sessionTypeItems: ISessionTypeItem[] = [];
 	protected readonly _isSessionsWindow: boolean;
@@ -517,7 +521,11 @@ export class SessionTypePickerActionItem extends ChatInputPickerActionViewItem {
 
 	protected override renderLabel(element: HTMLElement): IDisposable | null {
 		const currentType = this._getSelectedSessionType() ?? this._getDefaultSessionType();
-		const label = this._getSessionLabel(currentType);
+		// What answers this window is the pidux session the Mission Control pane aims
+		// (the participant routes the turn there), so that is what the chip has to say.
+		// Left alone it read "Copilot" on a fresh profile — upstream's default session
+		// type — naming a product this is not, and offering an agent that is not here.
+		const label = PIDUX_CHAT_TARGET_IS_THE_DAEMON_SESSION ? PIDUX_CHAT_TARGET_LABEL : this._getSessionLabel(currentType);
 		const icon = this._getSessionIcon({ type: currentType, label, hoverDescription: '', commandId: '' });
 
 		const labelElements = [];

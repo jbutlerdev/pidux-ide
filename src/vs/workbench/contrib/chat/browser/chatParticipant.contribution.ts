@@ -49,6 +49,9 @@ const chatViewContainer: ViewContainer = Registry.as<IViewContainersRegistry>(Vi
 	order: 1,
 }, ViewContainerLocation.AuxiliaryBar, { isDefault: true, doNotRegisterOpenCommand: true });
 
+// Upstream hides the Chat pane behind Copilot's own state; see the `when` below.
+const PIDUX_CHAT_VIEW_ALWAYS_VISIBLE: boolean = true;
+
 const chatViewDescriptor: IViewDescriptor = {
 	id: ChatViewId,
 	containerIcon: chatViewContainer.icon,
@@ -65,19 +68,38 @@ const chatViewDescriptor: IViewDescriptor = {
 		order: 1
 	},
 	ctorDescriptor: new SyncDescriptor(ChatViewPane),
-	when: ContextKeyExpr.and(
-		// The chat part of an editor window with the Agents view replaces it
-		ChatContextKeys.agentsViewActive.negate(),
-		ChatContextKeys.accountPolicyGateActive.negate(),
-		ContextKeyExpr.or(
-			ContextKeyExpr.and(
-				ChatContextKeys.Setup.hidden.negate(),
-				ChatContextKeys.Setup.disabledInWorkspace.negate(),
-			),
-			ChatContextKeys.panelParticipantRegistered,
-			ChatContextKeys.extensionInvalid
+	// In this product the Chat pane is the only way to talk to a daemon session, so
+	// it has to be there on a brand-new profile. Upstream's other branches are all
+	// questions about Copilot — the Agents view replacing it, the account policy gate,
+	// whether the user hid or declined the AI setup — and a pidux user never answers
+	// them, so on a fresh profile they evaluated against stored state that does not
+	// exist and the secondary side bar came up empty: "Drag a view here to display"
+	// where the product's one essential pane should have been. It was visible on a
+	// used profile, which is why it took the e2e suite (every window is a new profile)
+	// to show it. What is left is the condition that is actually true here: register a
+	// participant, and the pane appears.
+	when: PIDUX_CHAT_VIEW_ALWAYS_VISIBLE
+		// No condition at all, not even "a participant is registered": that key is set
+		// when a *default* agent registers, and `isDefault` in our manifest is only
+		// honoured for extensions allowed the defaultChatParticipant proposal, so the
+		// honest-looking branch was false on a fresh profile and the pane stayed
+		// hidden behind "Drag a view here to display". The pane is the product's only
+		// way to talk to a session; it is shown, and the participant is what answers
+		// once it is up.
+		? undefined
+		: ContextKeyExpr.and(
+			// The chat part of an editor window with the Agents view replaces it
+			ChatContextKeys.agentsViewActive.negate(),
+			ChatContextKeys.accountPolicyGateActive.negate(),
+			ContextKeyExpr.or(
+				ContextKeyExpr.and(
+					ChatContextKeys.Setup.hidden.negate(),
+					ChatContextKeys.Setup.disabledInWorkspace.negate(),
+				),
+				ChatContextKeys.panelParticipantRegistered,
+				ChatContextKeys.extensionInvalid
+			)
 		)
-	)
 };
 Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry).registerViews([chatViewDescriptor], chatViewContainer);
 

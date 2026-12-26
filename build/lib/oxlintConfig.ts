@@ -26,7 +26,6 @@ export interface ILintConfigBlock {
  */
 export const oxlintJsPlugins: Readonly<Record<string, string>> = {
 	'local': './.eslint-plugin-local/index.ts',
-	'copilot-local': './extensions/copilot/.eslintplugin/index.ts',
 	'header': './.eslint-plugin-local/compat/header.ts',
 	'eslint-js': './.eslint-plugin-local/compat/eslintJs.ts',
 	'ts-eslint-js': './.eslint-plugin-local/compat/typescriptEslintJs.ts',

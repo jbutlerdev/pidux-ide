@@ -5,6 +5,10 @@
 
 import './media/modelPicker.css';
 
+/** pidux: a product with no Copilot must not offer Copilot sign-in. Gated where the
+ *  prompt is attached, so an upstream merge surfaces the decision instead of restoring it. */
+const PIDUX_PRODUCT = true;
+
 import * as dom from '../../../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../../../base/browser/keyboardEvent.js';
 import { EventType as TouchEventType, Gesture } from '../../../../../../../base/browser/touch.js';
@@ -64,6 +68,10 @@ import { formatLocalModelOnDeviceName, ILocalModelPickerActionEvent, isLocalMode
 import { getFusionTierLabel, getHydraFusionTierLabel, getModelPickerUnavailableReason, isAutoModel, isHydraFusionModel, isHydraFusionUpgradeOnly, isPendingLegacyAutoModel, ModelPickerUnavailableReason, modelPickerRequiresSetup, shouldShowCacheBreakHint as computeShouldShowCacheBreakHint } from './modelPickerPresentation.js';
 
 /** Trusted caller options for opening a searchable picker without toggling it closed. */
+// Upstream prints the Copilot subscription/routing tier and Copilot's on-device model
+// readout on the Chat input's model chip; see renderModelConfigurationButton below.
+const PIDUX_MODEL_CHIP_HAS_NO_COPILOT_TIER: boolean = true;
+
 export interface IModelPickerOpenOptions {
 	readonly startComparison?: boolean;
 	readonly initialFilterValue?: string;
@@ -1040,7 +1048,7 @@ export class ModelPickerWidget extends Disposable {
 			const localModelReadout = this._selectedModel && isLocalModelDirectRow(this._selectedModel)
 				? this._getLocalModels()?.getPresentation()?.getDirectModel(this._selectedModel, configurationAccess)?.readout
 				: undefined;
-			renderModelConfigurationButton(this._configButton, shownModel, configurationAccess, singleButton || !!comparisonSummary || minimal || compact || noModelsAvailable || pendingAutoModel, routingTier?.label, localModelReadout);
+			renderModelConfigurationButton(this._configButton, shownModel, configurationAccess, singleButton || !!comparisonSummary || minimal || compact || noModelsAvailable || pendingAutoModel, PIDUX_MODEL_CHIP_HAS_NO_COPILOT_TIER ? undefined : routingTier?.label, PIDUX_MODEL_CHIP_HAS_NO_COPILOT_TIER ? undefined : localModelReadout);
 		}
 		const configVisible = !!this._configButton && this._configButton.style.display !== 'none';
 		this._domNode.classList.toggle('has-config', configVisible);
@@ -1055,7 +1063,11 @@ export class ModelPickerWidget extends Disposable {
 		const ariaLabel = restrictedMode
 			? localize('chat.modelPicker.ariaLabelRestricted', "Models, unavailable while in Restricted mode")
 			: setupRequired
-				? localize('chat.modelPicker.ariaLabelSetupRequired', "Models, sign in to use Copilot")
+				// pidux: upstream's string names Microsoft's product and offers a sign-in
+				// this build cannot honour (its Copilot extensions are gone and the
+				// session answers from the daemon). The control stays — it is how the
+				// picker keeps its compact geometry — but it advertises nothing.
+				? (PIDUX_PRODUCT ? localize('pidux.modelPicker.ariaLabel', "Models") : localize('chat.modelPicker.ariaLabelSetupRequired', "Models, sign in to use Copilot"))
 				: localize('chat.modelPicker.ariaLabel', "Models, {0}", modelLabel);
 		this._domNode.ariaLabel = ariaLabel;
 		this._nameButton.ariaLabel = ariaLabel;

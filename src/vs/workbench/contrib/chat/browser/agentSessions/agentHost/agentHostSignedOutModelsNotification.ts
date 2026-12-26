@@ -77,6 +77,14 @@ export function getSignedOutModelsNotificationState(options: {
 export function areLocalModelsLoaded(extensionsRegistered: boolean, configurationLoaded: boolean, configuredByokVendors: readonly string[], hasResolvedVendor: (vendor: string) => boolean): boolean {
 	return extensionsRegistered && configurationLoaded && configuredByokVendors.every(hasResolvedVendor);
 }
+/**
+ * pidux: this build ships the pidux agent and nothing else. Anything whose whole
+ * purpose is to onboard a Copilot account, or to migrate customizations written
+ * for one, has no subject here. One named constant rather than scattered
+ * conditionals, so a future merge shows up as a decision rather than a silence.
+ */
+const PIDUX_PRODUCT = true;
+
 
 /**
  * Shows harness-scoped guidance when GitHub Copilot authentication is missing and no usable models are available.
@@ -263,6 +271,18 @@ export class AgentHostSignedOutModelsNotificationContribution extends Disposable
 	}
 
 	private _setNotification(state: SignedOutModelsNotificationState): void {
+		if (PIDUX_PRODUCT) {
+			return;
+		}
+
+		// pidux: this fork's agent is a pidux daemon session. There is no Copilot
+		// account to sign into and no Copilot model to add, so the card offering
+		// "Choose how you want to use Copilot / Sign in to use GitHub Copilot
+		// models, or add a model with your own API key" is not information here —
+		// it is an offer the product cannot honour, sitting in the one pane where
+		// pidux.agent is the only participant. Gated at the point the notification
+		// is attached rather than by hiding the Chat view, which is what broke chat
+		// twice before (see PiduxAIDefaults).
 		const missingPermissions = state === SignedOutModelsNotificationState.VisibleMissingPermissions;
 		const key = state === SignedOutModelsNotificationState.Visible || missingPermissions
 			? JSON.stringify([state, missingPermissions ? this._copilotAuthentication?.scopes ?? [] : []])

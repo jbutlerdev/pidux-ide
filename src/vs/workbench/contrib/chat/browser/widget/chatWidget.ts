@@ -366,6 +366,22 @@ export interface IChatWidgetRequestAcceptedEvent {
 	readonly result: ChatSendResult;
 }
 
+/**
+ * pidux: this product's agent is a pidux daemon session, so the pane where
+ * `pidux.agent` is the only participant must not offer upstream's Copilot
+ * onboarding ("Generate Agent Instructions to onboard AI onto your codebase").
+ * The probe and its branches stay in place so an upstream merge still brings its
+ * own answer back, and the reason for overriding it lives here where it can be
+ * read — not in a deleted block that quietly comes back on the next sync.
+ */
+const SHOW_AGENT_INSTRUCTIONS_ONBOARDING = false;
+
+const PIDUX_PARTICIPANT_AGENT_ID = 'pidux.agent';
+
+// Upstream nags about Copilot customizations (agents, instructions, MCP servers) that
+// this product does not ship; see the customization-migration notice in createInput.
+const PIDUX_PRODUCT_HAS_NO_COPILOT_CUSTOMIZATIONS: boolean = true;
+
 export class ChatWidget extends Disposable implements IChatWidget {
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1999,7 +2015,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (this._instructionFilesExist === true) {
 			// Don't show generate instructions message if files exist
 			return new MarkdownString('');
-		} else if (this._instructionFilesExist === false) {
+		} else if (SHOW_AGENT_INSTRUCTIONS_ONBOARDING && this._instructionFilesExist === false) {
 			// Show generate instructions message if no files exist
 			return new MarkdownString(localize(
 				'chatWidget.instructions',
@@ -2057,7 +2073,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		let title: string;
 		if (this.input.currentModeKind === ChatModeKind.Ask) {
-			title = localize('chatDescription', "Ask about your code");
+			title = localize('chatDescription', "Ask the pidux agent about this workspace"); // pidux: names the real subject — the pane's only participant is pidux
 		} else if (this.input.currentModeKind === ChatModeKind.Edit) {
 			title = localize('editsTitle', "Edit in context");
 		} else {
@@ -3290,7 +3306,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 		// The migration notice and the tip belong to the empty state, which never applies while a request is edited.
 		if (!isInlineEdit) {
-			if (this.viewOptions.customizationMigrationNotice) {
+			// The migration notice exists to nag about Copilot customizations (agents,
+			// instructions, MCP servers) that this product neither ships nor reads; on a
+			// fresh profile it was the first thing the Chat pane had to say.
+			if (!PIDUX_PRODUCT_HAS_NO_COPILOT_CUSTOMIZATIONS && this.viewOptions.customizationMigrationNotice) {
 				const noticeStore = new DisposableStore();
 				this.customizationMigrationNotice.value = noticeStore;
 				const emptyState = observableFromEvent(noticeStore, Event.any(this.onDidChangeEmptyState, this.onDidChangeViewModel), () => this.isEmpty());
@@ -3984,6 +4003,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return this.input.getPromptText();
 	}
 
+
 	getContrib<T extends IChatWidgetContrib>(id: string): T | undefined {
 		return this.contribs.find(c => c.id === id) as T | undefined;
 	}
@@ -4406,8 +4426,47 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return blocked;
 	}
 
+	/**
+	 * The participant that should answer a plain turn in this product, or undefined
+	 * when the caller should get upstream's own resolution.
+	 *
+	 * A model provider cannot stand in here: ours deliberately yields no tokens,
+	 * because a model that generated text would be a second fake agent nobody could
+	 * tell apart from the real one. So the answer has to be routed to the
+	 * participant — and silently, because a mention the human can see is a piece of
+	 * the product's plumbing they have to look at.
+	 */
+	private _piduxSilentAgentId(): string | undefined {
+		if (this._lockedAgent) {
+			return undefined;
+		}
+		const typed = this.input.getPromptText().trimStart();
+		// A typed mention or slash command is the human making a choice; do not
+		// overrule it.
+		if (typed.startsWith('@') || typed.startsWith('/')) {
+			return undefined;
+		}
+		return this.chatAgentService.getAgent(PIDUX_PARTICIPANT_AGENT_ID) ? PIDUX_PARTICIPANT_AGENT_ID : undefined;
+	}
+
 	private async _acceptInput(query: { query: string } | undefined, options: IChatAcceptInputOptions = {}, onDidCreateResponse?: IChatSendRequestOptions['onDidCreateResponse'], forkPromptSourceInput?: IForkPromptSourceInput): Promise<IChatResponseModel | undefined> {
+		// pidux: this product has exactly one agent — pidux.agent, which talks to a pidux
+		// daemon session. The agent-host harness lock sends the turn to a Copilot coding
+		// agent instead, and this build has no Copilot account, no Copilot model and no
+		// setup flow: the prompt used to die on a missing command, then on "authentication
+		// is required". Either way the human typed a question at the pidux agent and the
+		// pane handed it to somebody else. A turn leaving this widget for a harness cannot
+		// be what the product promises, so the lock is dropped here and the participant
+		// resolves normally. Upstream behaviour is untouched whenever the pane is not
+		// harness-locked (inline chat, terminal chat, editor chat keep their agent).
+		// shortcut: unlocked at send time; upgrade by not harness-locking the Chat view in
+		// this product at all (chatViewPane lockToCodingAgent) once that path is pruned.
+		if (this._lockedAgent?.agentHostProviderId) {
+			this.unlockFromCodingAgent();
+		}
+
 		if (this.isTranscriptProgressActive || this.isSubmissionBlockedByManagedSettingsRefresh()) {
+
 			return undefined;
 		}
 		if (!query && this.input.generating) {
@@ -4420,7 +4479,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 		}
 
+
 		while (!this._viewModel && !this._store.isDisposed) {
+
 			await Event.toPromise(this.onDidChangeViewModel, this._store);
 		}
 
@@ -4725,6 +4786,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			if (isUserQuery && !isEditing && !options.preserveInput) {
 				this.viewOptions.validateInput?.(inputValue);
 			}
+
 			result = await this.chatService.sendRequest(this.viewModel.sessionResource, requestInputs.input, {
 				...(draft ? { metadata: draft.requestMetadata } : {}),
 				onDidCreateResponse,
@@ -4739,7 +4801,14 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				isVoiceModeInput: options?.isVoiceModeInput,
 				...resolveEditedRequestSelection(editedModeRequestOptions, this.getModeRequestOptions()),
 				modeInfo,
-				agentIdSilent: this._lockedAgent?.id,
+				// pidux: one participant in this product — pidux.agent, which answers from a
+				// pidux daemon session. vscode's own silent-agent channel designates the
+				// responder without a mention, so nothing has to be written into the input
+				// box for the human to read, decode or delete. Falls back to upstream
+				// resolution when the participant is not registered (extension not yet
+				// activated) rather than throwing "Unknown agent".
+				agentIdSilent: this._lockedAgent?.id ?? this._piduxSilentAgentId(),
+				// (pidux) upstream's own value is kept when a harness agent owns the pane.
 				queue: options?.queue,
 				fromInput: isUserQuery && !options.preserveInput,
 				instructionContext: autoAttachEnabled ? {
