@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+	freshApplies, FRESH_ASK_MS,
   chatFallbackTarget,
   conversationKey,
   keyFromText,
@@ -285,3 +286,26 @@ test('/new outranks the conversation\'s own binding and the window slot', () => 
   // …and only for that message: the next one, which did not ask, is bound again.
   assert.equal(resolveBinding({ binding: bound, bindingAlive: true, started: false }).kind, 'bound');
 });
+
+// [Test] freshApplies: the one-shot "not this agent" is a rule with three cases — the conversation
+// it was said in, a window-local guess from the command palette, and time. Table-driven because the
+// interesting part is which of the three lets it through, and each row is a bug someone could ship.
+test('freshApplies honours the conversation it was said in, a palette guess, and the clock', () => {
+	const at = 1_700_000_000_000;
+	const cases: Array<{ name: string; ask: FreshAsk | undefined; key: string; now: number; want: boolean }> = [
+		{ name: 'no ask', ask: undefined, key: 'remember this word', now: at, want: false },
+		{ name: 'same conversation', ask: { key: 'remember this word', at }, key: 'remember this word', now: at + 1000, want: true },
+		{ name: 'another tab typed next', ask: { key: 'remember this word', at }, key: 'some other sentence', now: at + 1000, want: false },
+		{ name: 'at the horizon', ask: { key: 'a', at }, key: 'a', now: at + FRESH_ASK_MS, want: true },
+		{ name: 'one ms too late', ask: { key: 'a', at }, key: 'a', now: at + FRESH_ASK_MS + 1, want: false },
+		// The palette is handed no chat context, so its key is a guess taken from whatever this
+		// window sent last — which after a crash is the previous turn, not the one coming next.
+		{ name: 'palette guess, different conversation', ask: { key: 'previous turn', at, anyKey: true }, key: 'the next question', now: at + 5000, want: true },
+		{ name: 'palette guess, expired', ask: { key: 'previous turn', at, anyKey: true }, key: 'the next question', now: at + FRESH_ASK_MS + 1, want: false },
+		{ name: 'empty key is still a key', ask: { key: '', at }, key: 'anything', now: at + 1000, want: false },
+	];
+	for (const c of cases) {
+		assert.equal(freshApplies(c.ask, c.key, c.now), c.want, c.name);
+	}
+});
+

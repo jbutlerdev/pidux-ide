@@ -54,6 +54,34 @@ const KEY_MAX = 160;
  * The conversation's name: its first human sentence, collapsed and truncated, with the full
  * length in front so two chats sharing a 160-character prefix cannot collide.
  */
+/** How long a "not this agent" survives without being spent. Long enough to type a sentence, short
+ * enough that a half-finished intention cannot ambush a conversation an hour later. */
+export const FRESH_ASK_MS = 60_000;
+
+/** Somebody said "not this agent". `key` is the conversation it was said in. */
+export type FreshAsk = { readonly key: string; readonly at: number; readonly anyKey?: boolean };
+
+/**
+ * Whether the one-shot still applies to the conversation now being answered.
+ *
+ * Exact keys are the rule: `/new` inside a conversation knows exactly which conversation asked, and
+ * honouring it for another tab's next message would move a conversation nobody told it to leave.
+ *
+ * `anyKey` is for the command palette, which is given no chat context at all — the participant is
+ * the only thing that ever sees one. There, the conversation has to be guessed from the last message
+ * this window sent, and after a crash the pane's own history is blank, so the guess is routinely the
+ * *previous* turn's key rather than the one being answered next. A guess that refuses to apply is
+ * how "talk to somebody else" looked ignored twice; a guess that applies too widely is the bug the
+ * exact key exists to prevent. So: window-local, expires, and consumed by the first real prompt
+ * (`/history` does not consume it), which is what keeps `anyKey` honest.
+ */
+export function freshApplies(ask: FreshAsk | undefined, key: string, now: number): boolean {
+	if (!ask || now - ask.at > FRESH_ASK_MS) {
+		return false;
+	}
+	return ask.anyKey === true || ask.key === key;
+}
+
 export function conversationKey(history: readonly ChatTurnLike[]): string {
 	for (const turn of history) {
 		if (typeof turn.prompt !== 'string') {
