@@ -22,3 +22,14 @@ export const PIDUX_SCHEME = 'pidux';
 export function terminalNeedsLocalWarning(folderSchemes: readonly string[]): boolean {
 	return folderSchemes.includes(PIDUX_SCHEME);
 }
+
+/**
+ * Whether the terminal that just opened is a shell *this machine started* — something with a
+ * program to run. A pty-backed terminal has none, and pidux's own remote shell is exactly that
+ * shape: the bytes go to the daemon, so the sentence above would be a lie about the one terminal in
+ * the window that really is the remote one, and it would spend the window's single warning before
+ * the local shell ever opened, leaving the actual hazard quiet.
+ */
+export function isMachineLocalShell(launch: { executable?: string }): boolean {
+	return typeof launch.executable === 'string' && launch.executable.length > 0;
+}
