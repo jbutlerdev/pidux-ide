@@ -22,7 +22,7 @@ import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ITerminalService } from '../../terminal/browser/terminal.js';
-import { terminalNeedsLocalWarning } from './terminalHonesty.js';
+import { terminalNeedsLocalWarning, isMachineLocalShell } from './terminalHonesty.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
@@ -1541,9 +1541,15 @@ class HonestTerminalContribution extends Disposable implements IWorkbenchContrib
 	) {
 		super();
 		let warned = false;
-		this._register(terminalService.onDidCreateInstance(() => {
+		this._register(terminalService.onDidCreateInstance(instance => {
 			if (warned) {
 				return; // once per window; a per-tab nag teaches people to dismiss it
+			}
+			// pidux's remote shell is pty-backed, so it has no executable: calling it local would lie
+			// about the one terminal in the window that really is the daemon's, and it would use up the
+			// notice the local shell still needs.
+			if (instance && !isMachineLocalShell(instance.shellLaunchConfig)) {
+				return;
 			}
 			const schemes = workspace.getWorkspace().folders.map(f => f.uri.scheme);
 			if (!terminalNeedsLocalWarning(schemes)) {

@@ -13,6 +13,7 @@ import {
   buildPiduxUri,
   makeLspUriMap,
   splitUnderRoot,
+  clearFsReadCache,
   ConflictError,
   PermissionError,
 } from './remoteFsProvider.ts';
@@ -467,4 +468,283 @@ describe('makeLspUriMap — pidux:// <-> file:// for a language server', () => {
     assert.equal(m().toFile('pidux://srv1//home/me/repo/src/a.ts'), m().toFile(built));
     assert.equal(m().toFile(built), 'file:///home/me/repo/src/a.ts');
   });
+});
+
+// --- conditional reads (§1: /api/fs/read answers If-None-Match with a 304) ---
+// The daemon's ETag is the sha256 of the file — the same value a write CASes
+// against — so a 304 is a proof about bytes. A cache that gets it wrong hands
+// the user content the server no longer holds, or loses their save. Each row
+// below is one of those ways.
+
+describe('fs read revalidation (If-None-Match + bounded byte cache)', () => {
+  interface Reply {
+    readonly status: number;
+    readonly body?: unknown;
+    readonly etag?: string;
+  }
+  interface Call {
+    readonly url: string;
+    readonly headers: Record<string, string>;
+  }
+  interface Probe {
+    calls: Call[];
+    /** Bodies actually transferred for /api/fs/read — a 304 must not add one. */
+    bodies: number;
+    onCall?: (n: number, headers: Record<string, string>) => void;
+  }
+
+  const MT = '2024-01-01T00:00:00Z';
+  const fileBody = (text: string, sha: string) => ({ path: 'a.ts', text, sha256: sha, mtime: MT });
+  const ok = (text: string, sha: string): Reply => ({ status: 200, body: fileBody(text, sha), etag: `"${sha}"` });
+  const notModified = (sha: string): Reply => ({ status: 304, etag: `"${sha}"` });
+  const okJson = (body: unknown): Reply => ({ status: 200, body });
+
+  function newProbe(): Probe {
+    return { calls: [], bodies: 0 };
+  }
+
+  /** One fake transport, scripted per call (or by a replier for the bulk rows). */
+  function makeFetch(script: Reply[] | ((url: string, headers: Record<string, string>) => Reply), probe: Probe): FetchFn {
+    const queued = Array.isArray(script) ? script.slice() : undefined;
+    return async (url: string, opts?: unknown) => {
+      const headers = ((opts as { headers?: Record<string, string> } | undefined)?.headers) ?? {};
+      probe.calls.push({ url, headers });
+      probe.onCall?.(probe.calls.length, headers);
+      let reply: Reply | undefined;
+      if (queued) {
+        reply = queued.shift();
+        if (!reply) {
+          throw new Error(`no scripted reply left for ${url}`);
+        }
+      } else {
+        reply = (script as (u: string, h: Record<string, string>) => Reply)(url, headers);
+      }
+      const isRead = url.includes('/api/fs/read');
+      const sent = reply;
+      return {
+        ok: sent.status >= 200 && sent.status < 300,
+        status: sent.status,
+        statusText: '',
+        headers: { get: (name: string) => (name.toUpperCase() === 'ETAG' ? sent.etag ?? null : null) },
+        json: async () => {
+          if (sent.status === 304) {
+            throw new Error('a 304 carries no body');
+          }
+          if (isRead) {
+            probe.bodies += 1;
+          }
+          return sent.body ?? {};
+        },
+        text: async () => JSON.stringify(sent.body ?? {}),
+      } as unknown as Response;
+    };
+  }
+
+  function headerOf(call: Call | undefined, name: string): string | undefined {
+    if (!call) {
+      return undefined;
+    }
+    return Object.entries(call.headers).find(([k]) => k.toLowerCase() === name.toLowerCase())?.at(1);
+  }
+
+  interface Row {
+    readonly name: string;
+    readonly run: () => Promise<void>;
+  }
+
+  const rows: Row[] = [
+    {
+      name: 'first read is unconditional; the second revalidates and a 304 never transfers a body',
+      run: async () => {
+        const { readFile } = await import('./remoteFsProvider.ts');
+        const probe = newProbe();
+        const f = makeFetch([ok('hello', 'aa'), notModified('aa')], probe);
+        const first = await readFile(f, 'http://et1', 't', '/r', 'a.ts');
+        const second = await readFile(f, 'http://et1', 't', '/r', 'a.ts');
+        assert.equal(first.text, 'hello');
+        assert.equal(second.text, 'hello', 'the 304 must be answered from the cached bytes');
+        assert.equal(headerOf(probe.calls.at(0), 'If-None-Match'), undefined, 'nothing cached means no validator to send');
+        assert.equal(headerOf(probe.calls.at(1), 'If-None-Match'), '"aa"');
+        assert.equal(probe.calls.length, 2);
+        assert.equal(probe.bodies, 1, 'only the first read may transfer the file');
+      },
+    },
+    {
+      name: 'a changed file returns the new bytes and the next read revalidates against the NEW sha',
+      run: async () => {
+        const { readFile } = await import('./remoteFsProvider.ts');
+        const probe = newProbe();
+        // Read v1; someone else saves in between, so the server answers our v1
+        // validator with a 200 carrying v2; a third read must not ask about v1.
+        const f = makeFetch([ok('v1', 'shaA'), ok('v2', 'shaB'), notModified('shaB')], probe);
+        assert.equal((await readFile(f, 'http://et2', 't', '/r', 'a.ts')).text, 'v1');
+        assert.equal((await readFile(f, 'http://et2', 't', '/r', 'a.ts')).text, 'v2');
+        assert.equal((await readFile(f, 'http://et2', 't', '/r', 'a.ts')).text, 'v2');
+        assert.equal(headerOf(probe.calls.at(1), 'If-None-Match'), '"shaA"');
+        assert.equal(headerOf(probe.calls.at(2), 'If-None-Match'), '"shaB"', 'the record kept the preimage of a file that is gone');
+        assert.equal(probe.bodies, 2, 'the 304 must not transfer a body');
+      },
+    },
+    {
+      name: 'after a save the record holds the POST-write sha, so a 304 cannot resurrect the pre-save bytes',
+      run: async () => {
+        const { readFile, writeFile } = await import('./remoteFsProvider.ts');
+        const probe = newProbe();
+        const f = makeFetch([ok('old', 'shaA'), okJson({ ok: true, sha256: 'shaB', mtime: MT }), notModified('shaB')], probe);
+        assert.equal((await readFile(f, 'http://et3', 't', '/r', 'a.ts')).text, 'old');
+        await writeFile(f, 'http://et3', 't', { root: '/r', path: 'a.ts', text: 'new', sha256: 'shaA' });
+        const after = await readFile(f, 'http://et3', 't', '/r', 'a.ts');
+        assert.equal(headerOf(probe.calls.at(2), 'If-None-Match'), '"shaB"', 'the pre-write sha would buy a 304 for bytes the user just overwrote');
+        assert.equal(after.text, 'new');
+        assert.equal(after.sha256, 'shaB');
+        assert.equal(probe.bodies, 1, 'the post-save read comes from the bytes the save wrote');
+      },
+    },
+    {
+      name: 'a 304 with no cached bytes falls back to a real fetch instead of returning nothing',
+      run: async () => {
+        const { readFile } = await import('./remoteFsProvider.ts');
+        const probe = newProbe();
+        // Stands in for an eviction (or a delete) landing while the conditional
+        // request is in flight: the validator was real, the bytes are not.
+        probe.onCall = (n) => {
+          if (n === 2) {
+            clearFsReadCache();
+          }
+        };
+        const f = makeFetch([ok('hello', 'aa'), notModified('aa'), ok('hello', 'aa')], probe);
+        await readFile(f, 'http://et4', 't', '/r', 'a.ts');
+        const again = await readFile(f, 'http://et4', 't', '/r', 'a.ts');
+        assert.equal(again.text, 'hello', 'a 304 we cannot serve must never come back empty');
+        assert.equal(probe.calls.length, 3);
+        assert.equal(headerOf(probe.calls.at(2), 'If-None-Match'), undefined, 'the retry must drop the validator, or the server 304s us again');
+        assert.equal(probe.bodies, 2);
+      },
+    },
+    {
+      name: 'the same root+path on two servers gets two entries, not one shared body',
+      run: async () => {
+        const { readFile } = await import('./remoteFsProvider.ts');
+        const probe = newProbe();
+        // One window, two folders, two daemons, identical path string — the
+        // second must not be told "not modified" about bytes it never saw.
+        const f = makeFetch([ok('from-a', 'shaA'), ok('from-b', 'shaB'), notModified('shaA'), notModified('shaB')], probe);
+        assert.equal((await readFile(f, 'http://srv-a', 't', '/r', 'a.ts')).text, 'from-a');
+        assert.equal((await readFile(f, 'http://srv-b', 't', '/r', 'a.ts')).text, 'from-b');
+        assert.ok(probe.calls.at(0)!.url.includes('srv-a') && probe.calls.at(1)!.url.includes('srv-b'), 'two servers, two requests');
+        assert.equal(headerOf(probe.calls.at(1), 'If-None-Match'), undefined, "server b must not be validated against server a's sha");
+        assert.equal((await readFile(f, 'http://srv-a', 't', '/r', 'a.ts')).text, 'from-a');
+        assert.equal((await readFile(f, 'http://srv-b', 't', '/r', 'a.ts')).text, 'from-b');
+        assert.equal(headerOf(probe.calls.at(2), 'If-None-Match'), '"shaA"');
+        assert.equal(headerOf(probe.calls.at(3), 'If-None-Match'), '"shaB"');
+      },
+    },
+    {
+      name: 'a delete drops the entry, so the next read is unconditional',
+      run: async () => {
+        const { readFile, rm } = await import('./remoteFsProvider.ts');
+        const probe = newProbe();
+        const f = makeFetch([ok('hello', 'aa'), okJson({ ok: true }), ok('created again', 'bb')], probe);
+        await readFile(f, 'http://et5', 't', '/r', 'a.ts');
+        await rm(f, 'http://et5', 't', '/r', 'a.ts');
+        const again = await readFile(f, 'http://et5', 't', '/r', 'a.ts');
+        assert.equal(headerOf(probe.calls.at(2), 'If-None-Match'), undefined, 'a recreated file must not be 304-ed against the deleted one');
+        assert.equal(again.text, 'created again');
+      },
+    },
+    {
+      name: 'a move drops both ends',
+      run: async () => {
+        const { readFile, rename } = await import('./remoteFsProvider.ts');
+        const probe = newProbe();
+        const f = makeFetch([
+          ok('src', 'shaFrom'), ok('dst', 'shaTo'), okJson({ ok: true }),
+          ok('moved in', 'shaNewFrom'), ok('moved in too', 'shaNewTo'),
+        ], probe);
+        await readFile(f, 'http://et6', 't', '/r', 'from.ts');
+        await readFile(f, 'http://et6', 't', '/r', 'to.ts');
+        await rename(f, 'http://et6', 't', '/r', 'from.ts', 'to.ts', 'shaFrom');
+        assert.equal((await readFile(f, 'http://et6', 't', '/r', 'from.ts')).text, 'moved in');
+        assert.equal((await readFile(f, 'http://et6', 't', '/r', 'to.ts')).text, 'moved in too');
+        assert.equal(headerOf(probe.calls.at(3), 'If-None-Match'), undefined, 'the source moved; its cached bytes are somewhere else now');
+        assert.equal(headerOf(probe.calls.at(4), 'If-None-Match'), undefined, 'the destination is someone else file now');
+      },
+    },
+    {
+      name: 'a refused save (409) drops the record rather than revalidating the loser',
+      run: async () => {
+        const { readFile, writeFile } = await import('./remoteFsProvider.ts');
+        const probe = newProbe();
+        const f = makeFetch([
+          ok('mine', 'shaA'),
+          { status: 409, body: { error: 'conflict', sha256: 'shaWinner', mtime: MT } },
+          ok('theirs', 'shaWinner'),
+        ], probe);
+        await readFile(f, 'http://et7', 't', '/r', 'a.ts');
+        await assert.rejects(
+          () => writeFile(f, 'http://et7', 't', { root: '/r', path: 'a.ts', text: 'mine edited', sha256: 'shaA' }),
+          (e: unknown) => e instanceof ConflictError,
+        );
+        const now = await readFile(f, 'http://et7', 't', '/r', 'a.ts');
+        assert.equal(headerOf(probe.calls.at(2), 'If-None-Match'), undefined, 'we just proved our sha is not the server');
+        assert.equal(now.text, 'theirs');
+      },
+    },
+    {
+      name: 'a body whose sha256 disagrees with the ETag wins, and is what the next read revalidates with',
+      run: async () => {
+        const { readFile } = await import('./remoteFsProvider.ts');
+        const probe = newProbe();
+        const logs: string[] = [];
+        const realError = console.error;
+        console.error = (...args: unknown[]) => { logs.push(args.map(String).join(' ')); };
+        try {
+          // A proxy rewrote the header. Trusting it would have the next read
+          // send a validator the file cannot match: an eternal 304, or a 304 for
+          // bytes nobody has.
+          const f = makeFetch([
+            { status: 200, body: fileBody('hello', 'bodySha'), etag: '"headerSha"' },
+            notModified('bodySha'),
+          ], probe);
+          const first = await readFile(f, 'http://et8', 't', '/a.ts', 'x.ts');
+          const second = await readFile(f, 'http://et8', 't', '/a.ts', 'x.ts');
+          assert.equal(first.sha256, 'bodySha');
+          assert.equal(second.text, 'hello', 'the disagreement must not cost us the content');
+          assert.equal(headerOf(probe.calls.at(1), 'If-None-Match'), '"bodySha"');
+        } finally {
+          console.error = realError;
+        }
+        assert.ok(logs.some((l) => l.includes('trusting the body')), `the disagreement must be logged, saw: ${logs.join(' | ')}`);
+      },
+    },
+    {
+      name: 'the byte cache is bounded: past the limit the oldest entry is re-read unconditionally',
+      run: async () => {
+        const { readFile } = await import('./remoteFsProvider.ts');
+        const probe = newProbe();
+        const pathOf = (url: string) => new URL(url).searchParams.get('path') ?? '';
+        const f = makeFetch((url) => {
+          const p = pathOf(url);
+          return ok(`body of ${p}`, `sha-of-${p}`);
+        }, probe);
+        const base = 'http://et9';
+        // Well past FS_READ_CACHE_MAX, so the first path is provably evicted
+        // without the test having to agree with the production number.
+        for (let i = 0; i < 60; i++) {
+          await readFile(f, base, 't', '/r', `f${i}.ts`);
+        }
+        const bodiesBefore = probe.bodies;
+        assert.equal((await readFile(f, base, 't', '/r', 'f0.ts')).text, 'body of f0.ts');
+        assert.equal(headerOf(probe.calls.at(-1), 'If-None-Match'), undefined, 'an evicted path must not send a validator it cannot answer');
+        assert.equal(probe.bodies, bodiesBefore + 1, 'and it must pay for the body rather than serve nothing');
+      },
+    },
+  ];
+
+  for (const row of rows) {
+    it(row.name, async () => {
+      clearFsReadCache();
+      await row.run();
+    });
+  }
 });

@@ -37,6 +37,16 @@
         "command": "pidux.chat.newAgent",
         "title": "New Chat Agent",
         "category": "pidux"
+      },
+      {
+        "command": "pidux.terminal.new",
+        "title": "pidux: Open a terminal on the remote folder",
+        "category": "pidux"
+      },
+      {
+        "command": "pidux.commands.run",
+        "title": "pidux: Run a slash command from the agent\u2026",
+        "category": "pidux"
       }
     ],
     "configuration": {
@@ -183,7 +193,15 @@
         "vendor": "pidux",
         "displayName": "pidux"
       }
-    ]
+    ],
+    "terminal": {
+      "profiles": [
+        {
+          "id": "pidux.remote",
+          "title": "pidux (remote shell)"
+        }
+      ]
+    }
   },
   "enabledApiProposals": [
     "defaultChatParticipant",
