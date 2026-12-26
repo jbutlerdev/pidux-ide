@@ -19,6 +19,7 @@ import {
 	emptyPresence,
 	evictStale,
 	followersOf,
+	viewportRects,
 	groupByFile,
 	reducePresence,
 	ttlFor,
@@ -301,5 +302,46 @@ describe("presence_state is the truth, including about absences", () => {
 		}, T0 + 1000);
 		assert.equal(book.actors.amy.file, "new.ts");
 		assert.deepEqual(book.actors.amy.cursor, { line: 9, character: 1 });
+	});
+});
+
+describe("viewport inheritance is scoped to the file it was measured in", () => {
+	// The rect says where someone is *reading*, which is a fact about one document. A beat that
+	// says nothing about the viewport must keep it (or it blinks out on every keystroke), and a
+	// beat in a different file must drop it (or someone is drawn reading a file they never opened).
+	const withViewport = (actor: PresenceActor, file: string, startLine: number, endLine: number) => ({
+		type: "presence_update",
+		data: { actor, file, cursor: { line: 3, character: 0 }, viewport: { start_line: startLine, end_line: endLine } },
+	});
+
+	it("survives a beat that says nothing about the viewport", () => {
+		const c1 = human("c1");
+		let b = reducePresence(emptyPresence(), withViewport(c1, "a.ts", 100, 130), T0);
+		b = reducePresence(b, update(c1, "a.ts", 104), T0);
+		assert.deepEqual(
+			viewportRects(b, "a.ts").map(r => [r.actorId, r.startLine, r.endLine]),
+			[["c1", 100, 130]],
+		);
+	});
+
+	it("does not follow the actor into another file", () => {
+		const c1 = human("c1");
+		let b = reducePresence(emptyPresence(), withViewport(c1, "a.ts", 100, 130), T0);
+		b = reducePresence(b, update(c1, "b.ts", 1), T0);
+		assert.deepEqual(viewportRects(b, "b.ts"), [], "a rect from a.ts was drawn in b.ts");
+		// …and a.ts's own rect is gone too: the actor is not reading it any more.
+		assert.deepEqual(viewportRects(b, "a.ts"), []);
+	});
+
+	it("returns when the actor comes back and scrolls", () => {
+		const c1 = human("c1");
+		let b = reducePresence(emptyPresence(), withViewport(c1, "a.ts", 100, 130), T0);
+		b = reducePresence(b, update(c1, "b.ts", 1), T0);
+		b = reducePresence(b, withViewport(c1, "b.ts", 2, 9), T0);
+		b = reducePresence(b, update(c1, "b.ts", 5), T0);
+		assert.deepEqual(
+			viewportRects(b, "b.ts").map(r => [r.actorId, r.startLine, r.endLine]),
+			[["c1", 2, 9]],
+		);
 	});
 });

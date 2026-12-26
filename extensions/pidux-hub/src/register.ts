@@ -990,6 +990,11 @@ export function activate(context: vscode.ExtensionContext): void {
   // 4s tick turning into a request per tick.
   let agentCommandsAim: string | undefined;
   let agentCommandsFetch: string | undefined;
+  // Whether the last ask was an *answer*. "This agent takes no slash commands" and "the daemon
+  // said nothing" are different facts and the person acts on them differently — one means the
+  // feature is empty, the other means their daemon is unreachable. parseDaemonCommands keeps them
+  // apart; the message has to as well.
+  let agentCommandsAnswered = false;
 
   const forgetAgentCommands = () => {
     for (const sub of agentCommandSubs.values()) {
@@ -997,6 +1002,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     agentCommandSubs.clear();
     agentCommands = [];
+    agentCommandsAnswered = false;
   };
 
   const runAgentCommand = (cmd: AgentCommand) => async (): Promise<void> => {
@@ -1007,6 +1013,15 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!aim) {
       void vscode.window.showWarningMessage('pidux: pick a session in the pidux panel first — its commands go to that session.');
       return;
+    }
+    // …and the listed set must belong to *that* session. A row from A's menu sent to B is not a
+    // no-op: a command B does not offer reaches the model as a sentence beginning with a slash.
+    if (`${aim.serverId}\u0000${aim.sessionId}` !== agentCommandsAim) {
+      await refreshAgentCommands(true);
+      if (!agentCommands.some(c => c.name === cmd.name)) {
+        void vscode.window.showWarningMessage(`pidux: the session you are looking at does not offer /${cmd.name} — run it while looking at a session that does.`);
+        return;
+      }
     }
     const arg = await vscode.window.showInputBox({
       title: `pidux: /${cmd.name}`,
@@ -1045,6 +1060,7 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     agentCommandsFetch = key;
+    agentCommandsAnswered = false;
     let res: { status: number; body: unknown };
     try {
       res = await performFor(aim.serverId, commandsRequest(aim.sessionId));
@@ -1073,6 +1089,7 @@ export function activate(context: vscode.ExtensionContext): void {
       agentCommandSubs.set(added.id, vscode.commands.registerCommand(added.id, runAgentCommand(added)));
     }
     agentCommands = next;
+    agentCommandsAnswered = true;
     agentCommandsAim = key;
     if (delta.added.length || delta.removed.length) {
       log(`agent commands for ${aim.sessionId}: ${next.map((c) => `/${c.name}`).join(' ') || '(none)'}`);
@@ -1101,7 +1118,9 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(vscode.commands.registerCommand('pidux.commands.run', async () => {
     await refreshAgentCommands(true);
     if (agentCommands.length === 0) {
-      void vscode.window.showInformationMessage('pidux: this agent advertises no slash commands — the built-ins (/involved, /auto) work by typing them into Chat.');
+      void vscode.window.showInformationMessage(agentCommandsAnswered
+        ? 'pidux: this agent advertises no slash commands — the built-ins (/involved, /auto) work by typing them into Chat.'
+        : 'pidux: the daemon did not answer what this agent takes — check that it is reachable (Output → pidux), then try again.');
       return;
     }
     type Row = vscode.QuickPickItem & { readonly name: string };
