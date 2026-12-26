@@ -368,6 +368,41 @@ const noise = [];
 await launchApp('boot');
 const results = [];
 let shot = 0;
+// Opening F1 and typing a command, with the two checks that make it trustworthy: the widget being
+// filled has to be the visible one (more than one .quick-input-widget exists, and filling a hidden
+// one reports success while doing nothing), and the command's own row has to be on screen before
+// Enter — otherwise Enter runs whatever was highlighted last.
+// The extension host's own account of what it did with a message, read out of the Output panel.
+// `--logsPath` produces no file on this packaged build, and pane text alone let the same step be
+// misdiagnosed four times. The channel name is what `createOutputChannel('pidux')` registers, and
+// `.output-view` is the container the workbench's own output view adds (outputView.ts:150).
+async function piduxOutputTail() {
+	await runPalette('>Output: Focus on Output View');
+	const sel = win.locator('.monaco-select-box').first();
+	if (await sel.isVisible().catch(() => false)) {
+		await sel.selectOption({ label: 'pidux' }).catch(() => {});
+		await sleep(700);
+	}
+	await win.keyboard.press('Control+End');
+	await sleep(400);
+	return (await win.locator('.output-view .view-lines').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
+}
+
+async function runPalette(title) {
+	// No clearModal here: it is declared further down the file, and a const is not callable from
+	// above itself. Callers that need a dialog dismissed do it themselves, as they already do.
+	await clearToasts();
+	await win.keyboard.press('Control+Shift+p');
+	const box = win.locator('.quick-input-widget:visible .monaco-inputbox input').first();
+	await box.waitFor({ state: 'visible', timeout: 20_000 });
+	await box.fill(title, { timeout: 15_000 });
+	const wanted = title.replace(/^>\s*/, '').split(':').pop().trim();
+	const row = win.locator('.quick-input-widget:visible .monaco-list-row', { hasText: wanted }).first();
+	await row.waitFor({ state: 'visible', timeout: 15_000 });
+	await win.keyboard.press('Enter');
+	await win.locator('.quick-input-widget:visible').first().waitFor({ state: 'hidden', timeout: 15_000 }).catch(() => {});
+}
+
 function exthostSaid(since = 0) {
 	const root = path.join(BETA, 'logs');
 	if (!fs.existsSync(root)) { return ''; }
@@ -754,11 +789,7 @@ if (process.env.PIDUX_INVOLVED) {
 	}
 }
 
-await win.keyboard.press('Control+Shift+p');
-await win.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 20_000 });
-const qbox = win.locator('.quick-input-widget').locator('.monaco-inputbox input').first();
-await qbox.fill('>pidux: Show agent transcript', { timeout: 15_000 });
-await win.keyboard.press('Enter');
+	await runPalette('>pidux: Show agent transcript');
 await win.locator('.pidux-row-transcript-agent, .pidux-row-transcript-user, .pidux-row-transcript-tool, .pidux-row-transcript-cause')
 	.first().waitFor({ state: 'visible', timeout: 90_000 });
 console.log('transcript rows     :', await win.locator('.pidux-row-transcript-agent, .pidux-row-transcript-user, .pidux-row-transcript-tool').count());
@@ -827,6 +858,17 @@ if (process.env.PIDUX_CHAT !== '0') {
 		// that is visible, enabled and unreachable.
 		await clearToasts();
 		await clearModal('before typing');
+		// A hidden pane's DOM answers questions about nothing: innerText comes back empty, so every
+		// "did the text leave the box" check passes and the message was never even typed. Whatever
+		// took the auxiliary bar (the transcript panel does) has to be put back before typing, and if
+		// it cannot be, that is a failure rather than a pass.
+		if (!(await aux.locator('.chat-input-container').first().isVisible().catch(() => false))) {
+			await win.keyboard.press('Control+Alt+I').catch(() => {});
+			await sleep(700);
+		}
+		if (!(await aux.locator('.chat-input-container').first().isVisible().catch(() => false))) {
+			throw new Error('the Chat pane is not on screen — something else has the auxiliary bar, and typing into hidden DOM proves nothing');
+		}
 		await aux.locator('.chat-input-container').first().click();
 		// Chat's input is a Monaco editor: keystrokes land wherever the caret actually is,
 		// and a click on the container does not guarantee the editor has it.
@@ -840,18 +882,22 @@ if (process.env.PIDUX_CHAT !== '0') {
 			await aux.locator('.chat-input-container .monaco-editor').first().click({ force: true }).catch(() => { });
 			await sleep(300);
 		}
+		const inBox = async () => (await aux.locator('.chat-input-container').innerText().catch(() => '')).includes(text.slice(-18));
 		await win.keyboard.type(text, { delay: 12 });
 		// A typed `/` opens the completion list, and Enter while it is open accepts a completion
-		// rather than sending — which is how `@pidux /history` sat in the box, unanswered-looking,
-		// while everyone blamed the handler. Close the list, then send.
-		if (await win.locator('.suggest-widget').first().isVisible().catch(() => false)) {
+		// instead of sending. Escape closes the list — but the chat input also treats Escape as
+		// "clear", so the text has to be checked afterwards and put back, or the send is an empty
+		// message that vscode drops, and an empty box looks exactly like a command that was ignored.
+		for (let attempt = 0; attempt < 3; attempt++) {
+			if (!(await win.locator('.suggest-widget').first().isVisible().catch(() => false))) { break; }
 			await win.keyboard.press('Escape');
-			await sleep(150);
-			if (await win.locator('.suggest-widget').first().isVisible().catch(() => false)) {
-				await win.keyboard.press('Escape');
-				await sleep(150);
+			await sleep(200);
+			if (!(await inBox())) {
+				console.log('typing            : Escape cleared the input, typing it again');
+				await win.keyboard.type(text, { delay: 12 });
 			}
 		}
+		const before = (await aux.innerText().catch(() => '')).length;
 		await win.keyboard.press('Enter');
 		// And check it actually left the box. A message that never got sent looks exactly like a
 		// command that was ignored, and the second of those is a product bug while this one is the
@@ -865,6 +911,17 @@ if (process.env.PIDUX_CHAT !== '0') {
 		}
 		if (!left) {
 			console.log('typed text stayed in the input', JSON.stringify(text), '— suggest widget was visible:', await win.locator('.suggest-widget').first().isVisible().catch(() => false));
+		}
+		// Sending means the pane grew. A box that empties because the text was cleared (rather than
+		// because a message went out) satisfies every "did it leave" check and proves nothing.
+		let grew = false;
+		for (let i = 0; i < 12; i++) {
+			grew = (await aux.innerText().catch(() => '')).length > before + Math.min(8, text.length / 3);
+			if (grew) { break; }
+			await sleep(400);
+		}
+		if (!grew) {
+			throw new Error(`nothing was sent: the pane did not grow by the message ${JSON.stringify(text.slice(0, 40))}, and the box is empty — vscode dropped it`);
 		}
 	};
 
@@ -1020,11 +1077,7 @@ if (process.env.PIDUX_CHAT !== '0') {
 	// untouched page and reporting durability it never tested.
 	const nonce = `n${Math.random().toString(36).slice(2, 10)}`;
 	await win.evaluate((n) => { window.__piduxProofNonce = n; }, nonce);
-	await win.keyboard.press('Control+Shift+p');
-	await win.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 20_000 });
-	await win.locator('.quick-input-widget').locator('.monaco-inputbox input').first()
-		.fill('>Reload Window', { timeout: 15_000 });
-	await win.keyboard.press('Enter');
+	await runPalette('>Reload Window');
 	// The shutdown veto is what was silently eating this reload a moment ago: with a chat
 	// request in flight the window does not reload until the dialog is answered, and the
 	// assertions that followed were looking at the untouched page and calling it durability.
@@ -1177,28 +1230,7 @@ if (process.env.PIDUX_CHAT !== '0') {
 	// at all, so the honest step is to click the row first and then ask the panel about it. That is
 	// also the better claim: it proves the row and the transcript agree, not that two panes happen to
 	// show the same default.
-	await clearToasts();
-	const ownRow = win.locator('.pidux-row-session', { hasText: AGENT_RUN }).first();
-	if (!(await ownRow.isVisible().catch(() => false))) {
-		throw new Error(`the conversation's own row (${AGENT_RUN}) is not in the rail after the crash, so the transcript panel has nothing to be aimed at`);
-	}
-	await ownRow.click();
-	await sleep(1500);
-	await win.keyboard.press('Control+Shift+p');
-	await win.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 20_000 });
-	await win.locator('.quick-input-widget').locator('.monaco-inputbox input').first()
-		.fill('>pidux: Show agent transcript', { timeout: 15_000 });
-	await win.keyboard.press('Enter');
-	let inTranscript = 0;
-	for (let i = 0; i < 45; i++) {
-		inTranscript = await win.locator('.pidux-row-transcript-agent', { hasText: WORD }).count();
-		if (inTranscript > 0) { break; }
-		await sleep(1000);
-	}
-	if (inTranscript === 0) {
-		throw new Error('the transcript panel never showed the word the agent was told — the pane that exists to answer "what has this agent said" is not holding the conversation that just happened');
-	}
-	console.log('transcript holds it : the transcript panel shows the answer the agent gave before the window died');
+	// First, while Chat still has the auxiliary bar.
 	const beforeHistory = Date.now() - 2000;
 	await typeIntoChat('@pidux /history');
 	let recovered = false;
@@ -1212,12 +1244,36 @@ if (process.env.PIDUX_CHAT !== '0') {
 		// The handler logs the command vscode handed it. If that line says `history`, the bug is in
 		// what the handler did with it; if it is missing, vscode never called the participant with a
 		// command and the bug is in the send path. Those are different files to fix.
-		const heard = exthostSaid(beforeHistory).split('\n').filter(l => /chat command|chat \//.test(l)).slice(-4).join(' | ');
-		results.push(['FAIL', `after a window reload /history did not render the daemon's record into the Chat pane (gap 16) — the pane ends: ${JSON.stringify(tail)}; the handler said: ${JSON.stringify(heard)}`]);
+		const heard = exthostSaid(beforeHistory).split('\n').filter(l => /chat request|chat \//.test(l)).slice(-4).join(' | ');
+		// Three different bugs look identical from the pane. The handler logs the command it was
+		// handed on its first line, so its own words say whether vscode never called it, called it
+		// without a command, or called it correctly and rendered nothing.
+		const witnessed = (await piduxOutputTail()).split(' | ').filter(l => l.includes('chat request:')).slice(-3).join(' || ');
+		console.log('history witness     :', JSON.stringify(witnessed.slice(0, 300)));
+		results.push(['FAIL', `after a window reload /history did not render the daemon's record into the Chat pane (gap 16) — the pane ends: ${JSON.stringify(tail)}; the handler said: ${JSON.stringify(heard)}, the output channel said: ${JSON.stringify(witnessed.slice(0, 300))}`]);
 		console.log('history in chat     : /history did not render into the Chat pane. handler said:', JSON.stringify(heard.slice(-260)));
 	} else {
 		console.log('history recovered   : /history rendered the conversation from the daemon into the pane');
 	}
+	await clearToasts();
+	const ownRow = win.locator('.pidux-row-session', { hasText: AGENT_RUN }).first();
+	if (!(await ownRow.isVisible().catch(() => false))) {
+		throw new Error(`the conversation's own row (${AGENT_RUN}) is not in the rail after the crash, so the transcript panel has nothing to be aimed at`);
+	}
+	await ownRow.click();
+	await sleep(1500);
+	await runPalette('>pidux: Show agent transcript');
+	let inTranscript = 0;
+	for (let i = 0; i < 45; i++) {
+		inTranscript = await win.locator('.pidux-row-transcript-agent', { hasText: WORD }).count();
+		if (inTranscript > 0) { break; }
+		await sleep(1000);
+	}
+	if (inTranscript === 0) {
+		throw new Error('the transcript panel never showed the word the agent was told — the pane that exists to answer "what has this agent said" is not holding the conversation that just happened');
+	}
+	console.log('transcript holds it : the transcript panel shows the answer the agent gave before the window died');
+
 	// `/new` is the only way out of a remembered agent — the slot is workspace-wide, so a second
 	// Chat tab in the same window inherits the first one's agent by design — and an escape hatch
 	// nobody walks is a rumour. Prove it: after it, the next message is answered by a *different*
@@ -1228,11 +1284,7 @@ if (process.env.PIDUX_CHAT !== '0') {
 	// filled — and the locator is built here rather than reusing `qbox`, which belongs to the window
 	// that existed before the kill.
 	await clearToasts();
-	await win.keyboard.press('Control+Shift+p');
-	await win.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 20_000 });
-	await win.locator('.quick-input-widget').locator('.monaco-inputbox input').first()
-		.fill('>pidux: New Chat Agent', { timeout: 15_000 });
-	await win.keyboard.press('Enter');
+	await runPalette('>pidux: New Chat Agent');
 	await win.waitForTimeout(1200);
 	const NEWWORD = `ziblet${TAG}`;
 	await typeIntoChat(`Say the word ${NEWWORD} and nothing else.`);

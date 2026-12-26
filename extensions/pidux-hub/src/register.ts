@@ -37,7 +37,7 @@ import {
   type ChatTarget,
   type TranscriptRow,
 } from './chatParticipant.js';
-import { chatFallbackTarget, conversationKey, keyFromText, fleetRows, newestChatSessionIn, promptableIds, pruneBindings, resolveBinding, shouldAskTheBox } from './chatSessions.js';
+import { chatFallbackTarget, conversationKey, freshApplies, type FreshAsk, keyFromText, fleetRows, newestChatSessionIn, promptableIds, pruneBindings, resolveBinding, shouldAskTheBox } from './chatSessions.js';
 
 const SCHEME = 'pidux';
 const CONFIG_SECTION = 'pidux';
@@ -522,7 +522,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await context.workspaceState.update(CHAT_BINDINGS_KEY, store);
       }
       await context.workspaceState.update(CHAT_SLOT_KEY, undefined);
-      freshAsk = { key: key ?? '', at: Date.now() };
+      freshAsk = { key: key ?? '', at: Date.now(), anyKey: true };
       log(`chat /new via the palette: forgot ${key ? 'this conversation and' : ''} the agent this window was having`);
       await vscode.commands.executeCommand('workbench.action.chat.focusInput');
       return key !== undefined;
@@ -655,7 +655,7 @@ export function activate(context: vscode.ExtensionContext): void {
   // the very agent they had fled — permanently, because the read also re-persisted the binding.
   // It expires, because a `/new` typed in a tab that has not spoken yet has no key to match, and a
   // stale ask should die rather than ambush some later message with an agent it never chose.
-  let freshAsk: { readonly key: string; readonly at: number } | undefined;
+  let freshAsk: FreshAsk | undefined;
   // The conversation this window's Chat pane last sent a message in. The palette's "New Chat Agent"
   // has to know which conversation to stop remembering, and a command invoked from F1 is given no
   // chat context to read — the participant is the only thing that ever sees one.
@@ -667,8 +667,7 @@ export function activate(context: vscode.ExtensionContext): void {
   ): Promise<ChatTarget | null> => {
     const key = conversationKey(history) || keyFromText(said);
     if (opts?.record !== false) { lastConversationKey = key; }
-    const fresh = opts?.consumeFresh !== false && !!freshAsk && freshAsk.key === key
-      && Date.now() - freshAsk.at <= 60_000;
+    const fresh = opts?.consumeFresh !== false && freshApplies(freshAsk, key, Date.now());
     if (fresh) { freshAsk = undefined; }
     // `started` is asked of the turns *before* this one. vscode puts the turn being answered in
     // `context.history` too, and a first message counted as a conversation already under way is
