@@ -40,12 +40,12 @@
       },
       {
         "command": "pidux.terminal.new",
-        "title": "pidux: Open a terminal on the remote folder",
+        "title": "Open a terminal on the remote folder",
         "category": "pidux"
       },
       {
         "command": "pidux.commands.run",
-        "title": "pidux: Run a slash command from the agent\u2026",
+        "title": "Run a slash command from the agent\u2026",
         "category": "pidux"
       }
     ],
