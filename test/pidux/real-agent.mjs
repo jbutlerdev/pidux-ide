@@ -654,6 +654,30 @@ if (process.env.PIDUX_INVOLVED) {
 			+ `console ${JSON.stringify(noise.slice(-6))}`);
 	}
 	console.log('pending change      :', JSON.stringify(pending.map(c => `${c.path} (${c.op})`)));
+
+	// How long the rail takes to show a change the daemon already holds, with nothing clicked and no
+	// refresh asked for. This is the difference between the push frame working and the 30s hydrate
+	// ladder covering for it — and a test that merely waits "a few minutes" cannot tell those apart,
+	// which is how a live-update bug kept wearing a passing test.
+	const changedPath = String(pending[0]?.path ?? '');
+	const railFrom = Date.now();
+	let railSeconds = -1;
+	for (let i = 0; i < 45; i++) {
+		await revealPidux();
+		const row = win.locator('.pidux-row-change', { hasText: changedPath }).first();
+		if (await row.isVisible().catch(() => false)) { railSeconds = (Date.now() - railFrom) / 1000; break; }
+		await sleep(1000);
+	}
+	if (railSeconds < 0) {
+		throw new Error(`the daemon holds a change to ${changedPath} and the changes rail never showed it, however long the ladder asked`);
+	}
+	const secs = Math.round(railSeconds);
+	console.log('live frame          :', secs <= 10
+		? `the rail showed ${changedPath} ${String(secs)}s after the daemon had it, with nothing clicked`
+		: `the rail needed ${String(secs)}s for ${changedPath} — that is the periodic hydrate, not the push frame`);
+	if (railSeconds > 15) {
+		results.push(['FAIL', `the changes rail filled only from the periodic hydrate (${String(secs)}s), so the live proposed_change frame never reaches the pane`]);
+	}
 } else {
 	// Auto mode is the person telling the agent to get on with it, so the mark is on the
 	// file itself and the review queue is honestly empty. Waiting for a proposal here would
