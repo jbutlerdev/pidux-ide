@@ -56,8 +56,14 @@ export function normalizeViewport(raw: WireViewport | null | undefined): Viewpor
  *
  * `undefined` (the key was absent) and a refused rect both leave `prev` alone:
  * presence is level-triggered state, and a cursor beat that omits the viewport
- * is not a claim that the actor stopped looking at it. An explicit `null` is a
- * claim, and clears.
+ * is not a claim that the actor stopped looking at it.
+ *
+ * An explicit `null` clears here, on the receiving side. Through the daemon it never arrives as a
+ * clear: `validViewport` maps null to "absent", so the previous rect is inherited within the same
+ * file. That asymmetry is deliberate — the overlay sends null whenever it has nothing to measure
+ * (no active editor), and blanking every colleague's rect on each such beat is the bug this
+ * function exists to avoid. So read a wire null as "this client meant to clear", not as "the actor
+ * stopped reading".
  */
 export function mergeViewport(prev: Viewport | null | undefined, incoming: WireViewport | null | undefined): Viewport | null {
 	if (incoming === undefined) {

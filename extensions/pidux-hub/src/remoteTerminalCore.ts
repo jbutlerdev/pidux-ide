@@ -141,6 +141,15 @@ export function controlFrameFromText(text: string): TerminalControl | undefined 
  * token rides in the query — the same accommodation the hub socket makes (hubManager builds
  * `/ws?token=…`). http→ws and https→wss, because a daemon behind a reverse proxy is the normal
  * deployment and getting this wrong costs a shell that hangs instead of failing.
+ *
+ * shortcut: this token is a full daemon credential (fs writes, exec, sessions) and it sits in the
+ * request line, which every intermediary in that normal deployment — nginx on NPM, Cloudflare
+ * Access — writes to its access log. The daemon's own journal is clean (it logs
+ * `path.Clean(r.URL.Path)`, no query), so today the exposure is whoever can read the proxy logs.
+ * Upgrade by ending the token's journey rather than hiding it: a one-shot, short-lived ticket
+ * (`POST /api/terminals/{id}/io-ticket` → `?ticket=…`), or `vscode.window.createWebSocket`, whose
+ * `connect(headers)` can carry Authorization properly. Do it for `/ws?token=…` in the same change —
+ * the two share the reason and the fix.
  */
 export function terminalSocketUrl(baseUrl: string, id: string, token: string): string {
   const wsBase = baseUrl.startsWith('https://')

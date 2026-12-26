@@ -176,13 +176,18 @@ function applyUpdate(book: PresenceBook, data: WithViewport<PresenceUpdateData> 
 		color: data?.actor?.color ?? prev?.actor.color,
 	};
 	const color = assignColor(book, id, actor.color);
+	const file = data?.file !== undefined ? data.file : prev?.file ?? null;
 	const next: ActorState = {
 		actor,
-		file: data?.file !== undefined ? data.file : prev?.file ?? null,
+		file,
 		cursor: data?.cursor !== undefined ? normalizePos(data.cursor) : prev?.cursor ?? null,
 		selection: data?.selection !== undefined ? normalizeSel(data.selection) : prev?.selection ?? null,
 		following: data?.following !== undefined ? data.following : prev?.following ?? null,
-		viewport: mergeViewport(prev?.viewport, data?.viewport),
+		// A viewport belongs to the file it was measured in. Inheriting one across a file change
+		// draws someone's reading position inside a document they never opened — the same rule the
+		// daemon applies in `upsert`, enforced on both edges because either can be the only one
+		// carrying the fact.
+		viewport: mergeViewport(prev && prev.file === file ? prev.viewport : undefined, data?.viewport),
 		lastSeenAt: now,
 	};
 	return {

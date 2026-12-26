@@ -346,9 +346,11 @@ function fsReadDrop(baseUrl: string, root: string, path: string): void {
 }
 
 /**
- * Forget every cached read. Callers: the tests, and a reconnect or a token
- * rotation, after which a 304 could otherwise be answered from bytes an older
- * server (or account) produced.
+ * Forget every cached read. Only the tests call it today, and that is the honest state rather than
+ * a promise: the cache is self-verifying, because an ETag is the body's own sha256 — the same value
+ * the write path re-hashes — so a stale entry can only cost a round trip, never lose a write. If a
+ * rotation or a reconnect ever needs an invalidation the ETag cannot express, this is the hook, and
+ * it should be called from there at that point.
  */
 export function clearFsReadCache(): void {
   fsReadCache.clear();
