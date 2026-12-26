@@ -37,6 +37,11 @@
         "command": "pidux.chat.newAgent",
         "title": "New Chat Agent",
         "category": "pidux"
+      },
+      {
+        "command": "pidux.terminal.new",
+        "title": "pidux: Open a terminal on the remote folder",
+        "category": "pidux"
       }
     ],
     "configuration": {
@@ -183,7 +188,15 @@
         "vendor": "pidux",
         "displayName": "pidux"
       }
-    ]
+    ],
+    "terminal": {
+      "profiles": [
+        {
+          "id": "pidux.remote",
+          "title": "pidux (remote shell)"
+        }
+      ]
+    }
   },
   "enabledApiProposals": [
     "defaultChatParticipant",

@@ -1456,6 +1456,39 @@ if (process.env.PIDUX_CHAT !== '0') {
 	await grab('chat-resumed');
 }
 
+// The one claim that separates a remote shell from a local one wearing the remote folder's clothes:
+// whose child is it. The daemon spawns the PTY, so $PPID inside the shell must be the daemon's own
+// pid — a shell started by Electron anywhere near the client cannot produce that number, and a test
+// that only checks "a terminal opened" would pass on either.
+await clearToasts();
+await runPalette('>pidux: Open a terminal on the remote folder');
+let termText = '';
+for (let i = 0; i < 30; i++) {
+	termText = (await win.locator('.xterm-rows').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
+	if (termText.trim().length > 0) { break; }
+	await sleep(1000);
+}
+if (termText.trim().length === 0) {
+	throw new Error('no terminal opened on the pidux:// folder — a thin client that silently offers nothing leaves the person guessing whether the folder is reachable at all');
+}
+const box = win.locator('.terminal-editor .xterm-helper-textarea, .xterm-helper-textarea').first();
+await box.click({ timeout: 8000 }).catch(() => {});
+await win.keyboard.type('echo ppid=$PPID; stty size\n', { delay: 12 });
+let ppidSeen = '';
+for (let i = 0; i < 30; i++) {
+	termText = (await win.locator('.xterm-rows').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
+	ppidSeen = termText;
+	if (ppidSeen.includes(`ppid=${String(daemon.pid)}`)) { break; }
+	await sleep(1000);
+}
+if (!ppidSeen.includes(`ppid=${String(daemon.pid)}`)) {
+	throw new Error(`the terminal on the pidux:// folder is not the daemon's shell — it reported ${JSON.stringify(ppidSeen.slice(-160))} and the daemon's pid is ${String(daemon.pid)}; a local shell here edits the wrong files while looking like the right one`);
+}
+if (!/\b\d+ \d+/.test(ppidSeen.match(/stty size/) ? ppidSeen : '')) {
+	results.push(['FAIL', 'the remote terminal did not report a geometry from stty, so the window size never reached the pty']);
+}
+console.log('remote terminal     : the shell on the pidux:// folder is the daemon\'s child (ppid', String(daemon.pid), ') and it knows its size');
+
 clearInterval(keepAlive);
 peer.close();
 // Whether vscode thinks a chat request is still open at the end is a claim worth its own row: the
