@@ -1466,6 +1466,19 @@ if (process.env.PIDUX_CHAT !== '0') {
 // pid — a shell started by Electron anywhere near the client cannot produce that number, and a test
 // that only checks "a terminal opened" would pass on either.
 await clearToasts();
+// What the daemon said around the terminal step, quoted into whatever failure follows. Without
+// this the only run that could answer "refused, or never asked" deleted the log before printing.
+function daemonLogTail() {
+	let out = '';
+	for (const f of ['daemon.log', 'daemon2.log']) {
+		try {
+			const tail = fs.readFileSync(path.join(run, f), 'utf8').split('\n').filter(l => /terminal|error|refus|denied|root/i.test(l)).slice(-6);
+			if (tail.length) { out += ` [${f}: ${tail.join(' | ')}]`; }
+		} catch { /* the daemon never got that far, which is itself an answer */ }
+	}
+	return out;
+}
+
 await check('the terminal on a pidux:// folder is the daemon\'s own shell', async () => {
 	await runPalette('>pidux: Open a terminal on the remote folder');
 	let termText = '';
@@ -1475,7 +1488,30 @@ await check('the terminal on a pidux:// folder is the daemon\'s own shell', asyn
 		await sleep(1000);
 	}
 	if (termText.trim().length === 0) {
-		throw new Error('no terminal opened on the pidux:// folder — a thin client that silently offers nothing leaves the person guessing whether the folder is reachable at all');
+		// Two different failures look like this one row, and they have different owners. Either no
+		// tab exists (the command did nothing) or a tab exists and printed nothing (the client never
+		// reached the daemon — and after 30 s of silence the person has nothing to quote either).
+		// The tab count separates them, and the daemon's own log says which side refused.
+		// Three failures wear this one row, and only two selectors see all of them. A window with a
+		// single terminal has no `.terminal-tabs-entry` at all (that is the multi-tab list), and the
+		// fork injects a `.terminal-tabs-chat-entry` "pidux agent" row that must not be counted as a
+		// shell — so the tab is counted from the tab TEXT node, and the widget is counted separately.
+		const tabs = await win.locator('.single-terminal-tab-text, .terminal-tabs-entry:not(.terminal-tabs-chat-entry)').count().catch(() => -1);
+		// The third failure is the one that shipped: the panel exists and is sized, but xterm never
+		// mounted, so nothing was ever typed into or read from. Counting the widget separates "our
+		// client never asked" from "the workbench could not render a terminal at all" — and the
+		// latter is a packaged-build defect that no client-side retry would ever fix.
+		const xtermNodes = await win.locator('.terminal-wrapper .xterm, .terminal-wrapper canvas, .xterm-helper-textarea').count().catch(() => 0);
+		if (xtermNodes === 0) {
+			throw new Error(`the terminal widget never mounted: the panel is there but contains no xterm view ` +
+				`(${String(tabs)} tab(s), 0 .xterm/canvas/textarea nodes), so the renderer never attached a terminal and ` +
+				`nothing in the hub could have opened a shell — a plain "Terminal: Create New Terminal" fails the same ` +
+				`way, which makes this a packaged-build problem, not a pidux one${daemonLogTail()}`);
+		}
+		const daemonSaid = daemonLogTail();
+		throw new Error(tabs === 0
+			? `no terminal tab opened on the pidux:// folder at all — the command answered nothing${daemonSaid}`
+			: `a terminal tab opened (${String(tabs)} tab(s)) but the shell printed nothing for 30 s, so the client never reached the daemon — it should have said "a shell on <daemon>, not on this computer" and then either run the shell or say why not${daemonSaid}`);
 	}
 	const box = win.locator('.terminal-editor .xterm-helper-textarea, .xterm-helper-textarea').first();
 	await box.click({ timeout: 8000 }).catch(() => {});
@@ -1554,3 +1590,12 @@ if (failed.length) {
 	// while quietly saying 0. Say what the number is.
 	console.log('\nDone — real agent, real daemon. Every check green, no recorded failures.');
 }
+
+// The verdict is on screen. Anything still holding the event loop open — the two spawned daemons
+// outlive every check, and a socket half-closed by a killed window counts too — turned a three-minute
+// proof into a run that printed its result and then sat for 50 minutes until it was killed by hand,
+// which is indistinguishable from a harness that hangs. Take the children down and leave.
+for (const child of [daemon, daemon2]) {
+	try { child?.kill('SIGKILL'); } catch { /* already gone */ }
+}
+process.exit(failed.length ? 1 : 0);
