@@ -406,9 +406,9 @@ async function piduxOutputTail() {
 }
 
 async function runPalette(title) {
-	// No clearModal here: it is declared further down the file, and a const is not callable from
-	// above itself. Callers that need a dialog dismissed do it themselves, as they already do.
-	await clearToasts();
+	// Neither clearModal nor clearToasts is called from here: both are declared further down the file
+	// than some of the callers, and a const is not callable from above itself — a run was lost to
+	// exactly that. Callers clear what they need first, as they already do.
 	await win.keyboard.press('Control+Shift+p');
 	const box = win.locator('.quick-input-widget:visible .monaco-inputbox input').first();
 	await box.waitFor({ state: 'visible', timeout: 20_000 });
@@ -654,6 +654,26 @@ if (process.env.PIDUX_INVOLVED) {
 			+ `console ${JSON.stringify(noise.slice(-6))}`);
 	}
 	console.log('pending change      :', JSON.stringify(pending.map(c => `${c.path} (${c.op})`)));
+
+	// A terminal is the one place a thin client can lie: the folder is on another machine, and a
+	// local shell there edits the wrong files while looking like the right one. The requirements doc
+	// calls that "worse than absent", so the proof says what a person actually gets instead of
+	// assuming it is either fine or broken.
+	await runPalette('>Terminal: Create New Terminal');
+	let termText = '';
+	let terminals = 0;
+	for (let i = 0; i < 20; i++) {
+		terminals = await win.locator('.terminal-tabs-entry, .single-terminal-tab .monaco-highlighted-label').count().catch(() => 0);
+		termText = (await win.locator('.xterm-rows').first().innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+		if (terminals > 0 || termText) { break; }
+		await sleep(1000);
+	}
+	console.log('terminal on remote  :', terminals === 0 && !termText
+		? 'none opened — the workbench refused a shell on a folder it cannot reach, which is the honest answer'
+		: `opened (${String(terminals)} tab(s)), buffer begins ${JSON.stringify(termText.slice(0, 120))}`);
+	if (terminals > 0 && !/daemon|remote|not.*reach|ssh/i.test(termText)) {
+		results.push(['FAIL', `a terminal opened on the pidux:// folder is a plain local shell (buffer: ${JSON.stringify(termText.slice(0, 80))}) — it looks like the remote box and is the person's own machine`]);
+	}
 
 	// How long the rail takes to show a change the daemon already holds, with nothing clicked and no
 	// refresh asked for. This is the difference between the push frame working and the 30s hydrate
