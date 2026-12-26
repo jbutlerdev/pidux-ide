@@ -35,6 +35,9 @@ describe('bridge request whitelist', () => {
 		// dialogs" and the pane agrees with it — so the question stays invisible and the
 		// agent waits forever for an answer no window can offer.
 		['GET', '/api/sessions/s1/dialogs'],
+		// The agent's own slash-command list. Refusing this is silent too, and the failure a
+		// person sees is an agent whose commands nobody thought to type simply never appearing.
+		['GET', '/api/sessions/s1/commands'],
 		// The fleet-wide hydrate routes. Refusing these is not a warning, it is a pane that
 		// says "nothing is waiting to be reviewed" about a daemon holding a dozen proposals,
 		// because the hydrate reads an empty list where a refusal should have been.
@@ -69,6 +72,7 @@ describe('bridge request whitelist', () => {
 		// publish could put the agent's own card in front of the user with the agent
 		// never having asked.
 		['POST', '/api/sessions/s1/components', /not a route/, 'publishing a component from the panel'],
+		['POST', '/api/sessions/s1/commands', /not a route/, 'inventing a command the agent never offered'],
 		['DELETE', '/api/sessions/s1/components', /not a route/, 'removing a component from the panel'],
 		['POST', '/api/fs/write', /not a route/, `the filesystem is the provider's, not the panels'`],
 		['DELETE', '/api/sessions', /not a route/, 'wrong verb for a permitted path'],

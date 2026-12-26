@@ -22,6 +22,7 @@ import { normalizeServerEntries, bridgeRequestError, querySuffix, readBulkReply 
 import { ideUpdateRequest, updateBody } from './updateCheck.js';
 import { PiduxFileSystemProvider, PiduxRoots, type PiduxServerRef } from './vscodeFsProvider.js';
 import { registerPiduxSearch } from './remoteSearch.js';
+import { registerRemoteTerminal } from './remoteTerminal.js';
 import { PiduxLanguageFeatures, type LspServerSpec } from './vscodeLsp.js';
 import { PiduxInlineCompletionProvider, type FimSettings } from './vscodeFim.js';
 import {
@@ -38,6 +39,7 @@ import {
   type TranscriptRow,
 } from './chatParticipant.js';
 import { chatFallbackTarget, conversationKey, freshApplies, type FreshAsk, keyFromText, fleetRows, newestChatSessionIn, promptableIds, pruneBindings, resolveBinding, shouldAskTheBox } from './chatSessions.js';
+import { commandPickItems, commandsRequest, diffAgentCommands, parseDaemonCommands, planAgentCommands, type AgentCommand } from './daemonCommands.js';
 
 const SCHEME = 'pidux';
 const CONFIG_SECTION = 'pidux';
@@ -508,6 +510,9 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       }
       renderStatus();
+      // The one path that re-asks a daemon that answered nothing last time (see
+      // refreshAgentCommands for why the tick alone does not).
+      void refreshAgentCommands(true).catch((err) => log('agent commands could not be refreshed', err));
     }),
     vscode.commands.registerCommand('pidux.chat.newAgent', async () => {
       // "Talk to somebody else" has to be findable in F1. It also exists as a Chat slash command,
@@ -950,6 +955,174 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   }
 
+
+  // ── a shell on the daemon ───────────────────────────────
+  //
+  // The window's files are on another machine, so the shell that belongs beside them has to be
+  // there too; a local one in that window is not a degraded terminal but a wrong one. The token is
+  // used here rather than through the bridge on purpose — see remoteTerminal.ts.
+  registerRemoteTerminal(context, {
+    servers: () => [...servers.values()],
+    log,
+    // The row the person clicked, not the folder the window happens to hold: the daemon started
+    // that session and knows which directory it lives in.
+    selectedSession: async () => {
+      const aim = await chatTarget();
+      return aim ? { serverId: aim.serverId, sessionId: aim.sessionId } : undefined;
+    },
+  });
+
+  // ── the agent's own slash commands ────────────────────────────────────────
+  //
+  // The session's agent advertises what it takes (`GET /api/sessions/{id}/commands`: pi's
+  // discovered commands plus the built-ins the daemon maps), and until now nothing asked,
+  // so a command the person did not already know to type was unreachable. Asking turns the
+  // answer into commands that send exactly the bytes typing `/name` in the Chat pane sends —
+  // the participant's own prompt route, so the agent cannot tell the two apart.
+  //
+  // shortcut: a palette *row* needs a contributed title (package.json `commands` or a
+  // CommandPalette menu item) and this file can create neither, and extHost.api.impl.ts's
+  // registerCommand drops the options argument, so what is registered here is invocable by
+  // id and bindable today and becomes a listed entry the moment either gains the metadata.
+  let agentCommands: AgentCommand[] = [];
+  const agentCommandSubs = new Map<string, vscode.Disposable>();
+  // Which session the registered set was read for, and which read is in flight. Both stop a
+  // 4s tick turning into a request per tick.
+  let agentCommandsAim: string | undefined;
+  let agentCommandsFetch: string | undefined;
+
+  const forgetAgentCommands = () => {
+    for (const sub of agentCommandSubs.values()) {
+      sub.dispose();
+    }
+    agentCommandSubs.clear();
+    agentCommands = [];
+  };
+
+  const runAgentCommand = (cmd: AgentCommand) => async (): Promise<void> => {
+    // Asked again now rather than reused from the refresh that listed it: a palette entry
+    // outlives the click that made it, and running `/compact` against the agent the person
+    // has since clicked away from sends it to a session they are no longer looking at.
+    const aim = await chatTarget();
+    if (!aim) {
+      void vscode.window.showWarningMessage('pidux: pick a session in the pidux panel first — its commands go to that session.');
+      return;
+    }
+    const arg = await vscode.window.showInputBox({
+      title: `pidux: /${cmd.name}`,
+      prompt: `Argument for /${cmd.name} (optional)`,
+    });
+    if (arg === undefined) {
+      return; // dismissed: nothing was asked for, so nothing is sent to the agent
+    }
+    const text = arg.trim() ? `/${cmd.name} ${arg.trim()}` : `/${cmd.name}`;
+    const res = await performFor(aim.serverId, {
+      method: 'POST',
+      path: `/api/sessions/${encodeURIComponent(aim.sessionId)}/prompt`,
+      body: { text },
+    });
+    if (res.status < 200 || res.status >= 300) {
+      log(`agent command /${cmd.name} said ${res.status}`, res.body);
+      void vscode.window.showWarningMessage(`pidux: the daemon would not take /${cmd.name} (status ${String(res.status)}).`);
+      return;
+    }
+    log(`agent command /${cmd.name} sent to ${aim.sessionId}`);
+  };
+
+  const refreshAgentCommands = async (force: boolean): Promise<void> => {
+    const aim = await chatTarget();
+    const key = aim ? `${aim.serverId}\u0000${aim.sessionId}` : undefined;
+    if (!aim || !key) {
+      // The commands belong to a session and none is picked; the entries listed for the one
+      // that was picked a moment ago are not an answer for nothing.
+      forgetAgentCommands();
+      agentCommandsAim = undefined;
+      return;
+    }
+    // Same session and nothing forced: the tick's ask is an in-process command call, and the
+    // daemon is only asked again when the aim has actually moved (or pidux.refresh says so).
+    if (!force && (key === agentCommandsAim || key === agentCommandsFetch)) {
+      return;
+    }
+    agentCommandsFetch = key;
+    let res: { status: number; body: unknown };
+    try {
+      res = await performFor(aim.serverId, commandsRequest(aim.sessionId));
+    } finally {
+      agentCommandsFetch = undefined;
+    }
+    const listed = parseDaemonCommands(res.body, res.status);
+    if (!listed) {
+      // Nobody answered — a daemon older than the route 404s it, a rotated token 403s, a
+      // tunnel says nothing at all. Silence, not a toast: an app running ahead of its daemon
+      // is the normal state of a beta, and this is not the person's mistake. The key is
+      // still recorded, so a daemon that is merely down is not re-asked every tick —
+      // pidux.refresh is the way back.
+      forgetAgentCommands();
+      agentCommandsAim = key;
+      return;
+    }
+    const next = planAgentCommands(listed);
+    const delta = diffAgentCommands(agentCommands, next);
+    for (const gone of delta.removed) {
+      agentCommandSubs.get(gone.id)?.dispose();
+      agentCommandSubs.delete(gone.id);
+    }
+    for (const added of delta.added) {
+      agentCommandSubs.get(added.id)?.dispose();
+      agentCommandSubs.set(added.id, vscode.commands.registerCommand(added.id, runAgentCommand(added)));
+    }
+    agentCommands = next;
+    agentCommandsAim = key;
+    if (delta.added.length || delta.removed.length) {
+      log(`agent commands for ${aim.sessionId}: ${next.map((c) => `/${c.name}`).join(' ') || '(none)'}`);
+    }
+  };
+
+  // "Refresh when the session selection changes": nothing pushes the panel's click into
+  // this process — IPiduxService.setSelectedSession only fires a workbench-internal emitter,
+  // and the four bridge commands carry frames, status, requests and hydrate — so the aim is
+  // asked rather than waited for, and the ask costs no network (see above).
+  // shortcut: 4s to notice a click; upgrade by firing a bridge command from
+  // piduxService.setSelectedSession and calling refreshAgentCommands(false) from its handler.
+  const agentCommandsTick = setInterval(() => {
+    void refreshAgentCommands(false).catch((err) => log('agent commands could not be refreshed', err));
+  }, 4000);
+  context.subscriptions.push(new vscode.Disposable(() => {
+    clearInterval(agentCommandsTick);
+    forgetAgentCommands();
+  }));
+  void refreshAgentCommands(true).catch((err) => log('agent commands could not be refreshed', err));
+
+  // …and the row that makes them findable. Each is registered by id, and the ext host's
+  // registerCommand drops the options argument, so a runtime-discovered command cannot grow a
+  // palette entry of its own. One static entry that asks the daemon and lists the answer is how
+  // "Run Task…" solves the same problem upstream.
+  context.subscriptions.push(vscode.commands.registerCommand('pidux.commands.run', async () => {
+    await refreshAgentCommands(true);
+    if (agentCommands.length === 0) {
+      void vscode.window.showInformationMessage('pidux: this agent advertises no slash commands — the built-ins (/involved, /auto) work by typing them into Chat.');
+      return;
+    }
+    type Row = vscode.QuickPickItem & { readonly name: string };
+    const rows: Row[] = commandPickItems(agentCommands).map(r => ({ label: r.label, description: r.description, name: r.name }));
+    const picked = await vscode.window.showQuickPick(rows, {
+      title: 'pidux: a slash command from the agent',
+      placeHolder: 'Which command should the agent run?',
+      matchOnDescription: true,
+    });
+    if (!picked) {
+      return; // dismissed: nobody asked for anything, so nothing goes to the agent
+    }
+    const chosen = agentCommands.find(c => c.name === picked.name);
+    if (!chosen) {
+      // The set changed while the picker was open. Sending a command we no longer hold would be a
+      // guess about what the agent takes, and this person is about to watch it act on the answer.
+      void vscode.window.showWarningMessage(`pidux: /${picked.name} is no longer on this agent's list — try again to see what it takes now.`);
+      return;
+    }
+    await runAgentCommand(chosen)();
+  }));
 
   if (process.env['PIDUX_SMOKE'] === '1') {
     void import('./smoke.js')
