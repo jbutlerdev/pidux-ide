@@ -299,12 +299,109 @@ export async function readdir(
   return body.entries ?? [];
 }
 
+// ─── Read revalidation: the one record of what a path currently holds ────────
+
+interface FsReadEntry {
+  /** The daemon's own hash of the bytes in `body` — the value /api/fs/read puts
+   * in its ETag and the value §1's write CAS compares against. */
+  readonly sha: string;
+  readonly body: import('./types.ts').FileBody;
+}
+
+/**
+ * Bounded so this cannot become a leak in the extension host: 32 entries at the
+ * daemon's 1 MiB read cap is a 32 MiB worst case, but a window's hot files are
+ * tens of KB, so in practice ~1 MB. Too small if one window keeps hundreds of
+ * large files open and re-reads them round-robin (every read then misses and
+ * pays a round trip anyway) — raise the number then, never remove the bound.
+ */
+const FS_READ_CACHE_MAX = 32;
+
+// A Map is the LRU: insertion order is recency order, and every hit re-inserts.
+const fsReadCache = new Map<string, FsReadEntry>();
+
+/**
+ * server + root + path, never path alone. One window can hold folders from
+ * several daemons, and two servers happily serve the same path string; sharing
+ * an entry across them would answer a read of one machine's file with another's
+ * bytes. NUL-separated because ":" and "/" both appear inside these values.
+ */
+function fsReadKey(baseUrl: string, root: string, path: string): string {
+  return `${baseUrl.replace(/\/+$/, '')}\u0000${root}\u0000${path}`;
+}
+
+function fsReadStore(key: string, entry: FsReadEntry): void {
+  fsReadCache.delete(key);
+  fsReadCache.set(key, entry);
+  if (fsReadCache.size > FS_READ_CACHE_MAX) {
+    const oldest = fsReadCache.keys().next().value;
+    if (typeof oldest === 'string') {
+      fsReadCache.delete(oldest);
+    }
+  }
+}
+
+function fsReadDrop(baseUrl: string, root: string, path: string): void {
+  fsReadCache.delete(fsReadKey(baseUrl, root, path));
+}
+
+/**
+ * Forget every cached read. Callers: the tests, and a reconnect or a token
+ * rotation, after which a 304 could otherwise be answered from bytes an older
+ * server (or account) produced.
+ */
+export function clearFsReadCache(): void {
+  fsReadCache.clear();
+}
+
+/** Normalise an ETag to a bare sha the way the daemon's matchETag does, or '' . */
+function etagOf(res: Response): string {
+  const raw = res.headers && typeof res.headers.get === 'function' ? res.headers.get('ETag') : null;
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  return raw.trim().replace(/^W\//, '').replace(/^"|"$/g, '');
+}
+
 export async function readFile(
   fetch: FetchFn, baseUrl: string, token: string, root: string, path: string,
 ): Promise<import('./types.ts').FileBody> {
   const url = makeUrl(baseUrl, '/api/fs/read', { root, path });
-  const res = await fetch(url, { headers: authHeaders(token) });
-  return await handleResponse(res) as import('./types.ts').FileBody;
+  const key = fsReadKey(baseUrl, root, path);
+  const known = fsReadCache.get(key);
+  let res = await fetch(url, {
+    headers: authHeaders(token, known ? { 'If-None-Match': `"${known.sha}"` } : undefined),
+  });
+  if (res.status === 304) {
+    // Look the key up again instead of reusing `known`: a delete, a move or an
+    // eviction that landed during the round trip means those bytes are no longer
+    // ours to hand out.
+    const hit = fsReadCache.get(key);
+    if (hit) {
+      fsReadStore(key, hit); // LRU touch
+      // The 304 proves the server still holds the bytes this body came from —
+      // the ETag is the hash of them, and fsx.Write CASes on that same hash, so
+      // a body that is equal but not identical cannot exist. `mtime` may be
+      // older than the server's; nothing here (or in the CAS) reads it.
+      return { ...hit.body };
+    }
+    // A 304 proves nothing we can serve. Never return an empty or stale body:
+    // ask again with no validator at all, or the daemon would 304 us forever.
+    res = await fetch(url, { headers: authHeaders(token) });
+  }
+  const body = await handleResponse(res) as import('./types.ts').FileBody;
+  const etag = etagOf(res);
+  if (etag && etag !== body.sha256) {
+    // The caller receives the body, so the body's own hash is the only value it
+    // is honest to revalidate against. A disagreement means a proxy or a daemon
+    // bug; revalidating against the header would get us a 304 for bytes nobody
+    // has, which is the one failure this cache must not have.
+    console.error(`pidux read: ETag "${etag}" disagrees with body sha256 ${body.sha256} for ${path}; trusting the body`);
+  }
+  if (typeof body.sha256 === 'string' && body.sha256.length > 0) {
+    fsReadStore(key, { sha: body.sha256, body: { ...body } });
+  }
+  return body;
 }
 
 /**
@@ -341,7 +438,31 @@ export async function writeFile(
     headers: authHeaders(token),
     body: JSON.stringify(req),
   });
-  return await handleResponse(res) as import('./types.ts').WriteRes;
+  let out: import('./types.ts').WriteRes;
+  try {
+    out = await handleResponse(res) as import('./types.ts').WriteRes;
+  } catch (err) {
+    if (err instanceof ConflictError) {
+      // The base we just sent is provably not what the server holds, so whatever
+      // we recorded for this path is not current either. Drop it: the next read
+      // re-fetches instead of revalidating against bytes the winner replaced.
+      fsReadDrop(baseUrl, req.root, req.path);
+    }
+    throw err;
+  }
+  // fsx.Write stores `text` verbatim and returns hashBytes(text), so this entry
+  // is byte-for-byte what the next read would have transferred — and it is the
+  // POST-write sha. Leaving the pre-write sha here is the dangerous version:
+  // the next read would take a 304 and hand back bytes the user just overwrote.
+  if (typeof out.sha256 === 'string' && out.sha256.length > 0) {
+    fsReadStore(fsReadKey(baseUrl, req.root, req.path), {
+      sha: out.sha256,
+      body: { path: req.path, text: req.text, sha256: out.sha256, mtime: out.mtime },
+    });
+  } else {
+    fsReadDrop(baseUrl, req.root, req.path);
+  }
+  return out;
 }
 
 export async function rm(
@@ -355,6 +476,9 @@ export async function rm(
     body: JSON.stringify({ root, path, recursive }),
   });
   await handleResponse(res);
+  // Only on success: a refused delete leaves the file (and our bytes for it)
+  // exactly where they were.
+  fsReadDrop(baseUrl, root, path);
 }
 
 /**
@@ -399,6 +523,10 @@ export async function rename(
     body: JSON.stringify({ root, from, to, ...(sha256 ? { sha256 } : {}) }),
   });
   await handleResponse(res);
+  // Both ends: the source is gone, and whatever sits at the destination now is
+  // not the bytes cached there before the move.
+  fsReadDrop(baseUrl, root, from);
+  fsReadDrop(baseUrl, root, to);
 }
 
 export async function mkdir(
