@@ -203,7 +203,7 @@ export function splitUnderRoot(path: string, roots: string[]): RootedPath {
   return best;
 }
 
-// ─── REST helpers ─────────────────────────────────────────────────────ypes.js';
+// ─── REST helpers ────────────────────────────────────────────────────────────
 
 export type { FetchFn };
 

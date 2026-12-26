@@ -515,11 +515,20 @@ export function activate(context: vscode.ExtensionContext): void {
       void refreshAgentCommands(true).catch((err) => log('agent commands could not be refreshed', err));
     }),
     vscode.commands.registerCommand('pidux.chat.newAgent', async () => {
-      // "Talk to somebody else" has to be findable in F1. It also exists as a Chat slash command,
-      // but that route is broken (requirements gap 16 — the participant is never handed
-      // `request.command` in the packaged app), and without this command a person who is stuck in a
-      // remembered conversation has no way out that they can discover: the pane keeps answering
-      // with the agent it already chose, however many messages they send.
+      // "Talk to somebody else" has to be findable in F1. It exists as a Chat slash command as
+      // well, and that route works — the four built-ins are declared in package.json's
+      // chatParticipants, declared names do arrive as `request.command` in the packaged app, and
+      // requirements 16/N7 records the closed investigation (the cause was a manifest, not the
+      // send). This command exists anyway because a slash command is only discoverable by someone
+      // who already knows it exists: a person stuck in a remembered conversation needs a way out
+      // they can find by searching for "new", not one they have to be told about. The pane
+      // otherwise keeps answering with the agent it already chose, however many messages they send.
+      //
+      // The nuance worth knowing before adding rows: an *undeclared* name is not a subcommand at
+      // all. chatRequestParser leaves it in the prompt text with `request.command` undefined, so
+      // the daemon's own commands reach the agent as typed text and are offered through the
+      // pidux.commands.run QuickPick rather than the participant's "/" list (which only the static
+      // manifest feeds).
       const key = lastConversationKey;
       if (key) {
         const store = { ...context.workspaceState.get<Record<string, ChatTarget>>(CHAT_BINDINGS_KEY, {}) };
@@ -1055,7 +1064,10 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     // Same session and nothing forced: the tick's ask is an in-process command call, and the
-    // daemon is only asked again when the aim has actually moved (or pidux.refresh says so).
+    // daemon is only asked again when the aim has actually moved (or pidux.refresh says so). The
+    // in-flight flag below is set after the await, so two overlapping ticks can both get through
+    // and issue a duplicate GET — harmless, idempotent, and not worth a mutex; what this guard is
+    // for is not re-asking a settled daemon 15 times a minute.
     if (!force && (key === agentCommandsAim || key === agentCommandsFetch)) {
       return;
     }
@@ -1074,8 +1086,18 @@ export function activate(context: vscode.ExtensionContext): void {
       // is the normal state of a beta, and this is not the person's mistake. The key is
       // still recorded, so a daemon that is merely down is not re-asked every tick —
       // pidux.refresh is the way back.
-      forgetAgentCommands();
-      agentCommandsAim = key;
+      //
+      // And silence is not an empty menu, which decides what happens to what is already on screen.
+      // `daemonCommands.ts` documents this contract for its own tests: a dead socket leaves the
+      // registered commands alone. Wiping here turned a network blip, or a daemon mid-restart, into
+      // an empty palette that stayed empty until the person clicked another session row — a
+      // regression they caused by nothing. The entries were a true answer for this session minutes
+      // ago. Stale rows from a *different* session are the one case that must go: they were never
+      // an answer for this one.
+      if (key !== agentCommandsAim) {
+        forgetAgentCommands();
+        agentCommandsAim = key;
+      }
       return;
     }
     const next = planAgentCommands(listed);
