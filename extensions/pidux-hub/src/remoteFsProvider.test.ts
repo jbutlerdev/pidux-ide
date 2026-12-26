@@ -632,7 +632,7 @@ describe('fs read revalidation (If-None-Match + bounded byte cache)', () => {
         assert.equal((await readFile(f, 'http://srv-a', 't', '/r', 'a.ts')).text, 'from-a');
         assert.equal((await readFile(f, 'http://srv-b', 't', '/r', 'a.ts')).text, 'from-b');
         assert.ok(probe.calls.at(0)!.url.includes('srv-a') && probe.calls.at(1)!.url.includes('srv-b'), 'two servers, two requests');
-        assert.equal(headerOf(probe.calls.at(1), 'If-None-Match'), undefined, "server b must not be validated against server a's sha");
+        assert.equal(headerOf(probe.calls.at(1), 'If-None-Match'), undefined, 'server b must not be validated against the sha server a holds');
         assert.equal((await readFile(f, 'http://srv-a', 't', '/r', 'a.ts')).text, 'from-a');
         assert.equal((await readFile(f, 'http://srv-b', 't', '/r', 'a.ts')).text, 'from-b');
         assert.equal(headerOf(probe.calls.at(2), 'If-None-Match'), '"shaA"');
