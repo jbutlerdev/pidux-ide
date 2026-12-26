@@ -161,6 +161,11 @@ const BRIDGE_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
   // these is what left a component a picture — and the click fell through to the
   // dialog route, where the daemon could never match the id.
   { method: 'GET', path: /^\/api\/sessions\/[^/]+\/components$/ },
+  // The slash commands that session's agent offers (`pi`'s discovered ones plus the
+  // built-ins the daemon maps). Read-only, and the palette needs it: without the route the
+  // relay refuses the read in silence and the person can only reach commands they already
+  // knew to type.
+  { method: 'GET', path: /^\/api\/sessions\/[^/]+\/commands$/ },
   // What a session is blocked on. Without this the hydrate cannot ask, and a question
   // that arrives as a `session_ui` frame while nobody is connected stays invisible — the
   // agent waits for an answer no window can offer. A refusal here is silent: the fold
