@@ -6,7 +6,10 @@ name: pidux
 
 on:
   push:
-    branches: [pidux-ide]
+    # The product moved to main (PR #58 landed it as a single commit, tree-merged off upstream),
+    # so this is the branch that must build and publish. Leaving it on `pidux-ide` means green CI
+    # for a dead branch and no artifacts for the one people install.
+    branches: [main]
   pull_request:
 
 jobs:
