@@ -13,16 +13,16 @@
  * `PiduxPresenceOverlayController` in `../pidux.contribution.ts` applies that
  * plan to an `IEditorDecorationsCollection` and publishes this window's own
  * beat. The pure chain is covered by `test/pidux/unit/presencePlan.test.ts`;
- * on-screen behaviour is not covered by anything yet (see the PR note on
- * `test/e2e/pidux.spec.ts`, which only asserts the presence *pane*).
+ * on-screen behaviour — rect, caret, selection band and the follow camera — by
+ * the overlay scenario in `test/e2e/pidux.spec.ts`.
  *
  * Still unwired, with the APIs each one needs:
- *   - follow mode: `editor.revealLineInCenter` / `IStandaloneEditorService`?
- *     use `ICodeEditorService.listCodeEditors()` + `editor.revealLineNearTop`
- *     / `editor.setScrollPosition({ scrollTop })`, gated by the result of
- *     `computeFollowScroll(...)`; bind mouse via `addStandardListener`
- *     (`DomEvent.addMouseWheelListener`, `addMouseMoveListener`) on
- *     `editor.getDomNode()` and keyboard via `addStandardKeyboardListener`
+ *   - follow entry points beyond the chip: a command palette pick and a
+ *     keybinding ride `PIDUX_FOLLOW_COMMAND`, already registered in
+ *     `../pidux.contribution.ts` and heard by every visible editor's
+ *     controller; the camera itself (`revealLineNearTop` gated by
+ *     `computeFollowScroll`) and the pointer/edit break (`notePointerMove` on
+ *     mousedown, wheel, mousemove, keydown and model changes) are wired there
  *   - tab/explorer badges: `IEditorService.onDidActiveEditorChange` +
  *     `onDidChangeVisibleEditors` to refresh tab badges; `ITabHeader`/
  *     `IEditorGroupsService` groups' `title` overlays for the actor badges;

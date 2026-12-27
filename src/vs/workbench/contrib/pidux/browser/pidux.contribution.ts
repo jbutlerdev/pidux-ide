@@ -17,7 +17,7 @@
  * pane that stops rendering turns a test red instead of leaving a panel quietly
  * empty — which is the failure mode this feature has been built around.
  */
-import { $, append } from '../../../../base/browser/dom.js';
+import { $, append, addDisposableListener } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
@@ -65,9 +65,9 @@ import { hunkArgsFrom, reviewChange, HUNK_TOOLBAR_ITEMS, isHunkDecline, type Hun
 import { diffInserted, editorErrorForeground, editorWarningForeground } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
 import { buildPresenceFrame, groupByFile, PRESENCE_PALETTE } from './presenceOverlay/actorMap.js';
-import { initialFollow } from './presenceOverlay/follow.js';
+import { initialFollow, notePointerMove, startFollowing, stopFollowing, type FollowState } from './presenceOverlay/follow.js';
 import { localCursorFields } from './presenceOverlay/presenceOverlayView.js';
-import { planPresenceOverlay, PRESENCE_CARET_CLASS, PRESENCE_RECT_CLASS, wireFileForPath, type PlannedDecoration } from './presenceOverlay/presencePlan.js';
+import { planPresenceOverlay, PRESENCE_CARET_CLASS, PRESENCE_RECT_CLASS, PRESENCE_SELECTION_CLASS, wireFileForPath, type PlannedDecoration } from './presenceOverlay/presencePlan.js';
 import { viewportFromVisibleLines } from './presenceOverlay/presenceViewport.js';
 import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { workspaceTabs, workspaceTabKey } from './missionControl/workspaceTabs.js';
@@ -105,6 +105,9 @@ export const PIDUX_APPLY_COMMAND = 'pidux.change.apply';
 export const PIDUX_REJECT_COMMAND = 'pidux.change.reject';
 export const PIDUX_STEER_COMMAND = 'pidux.change.steer';
 export const PIDUX_ASK_COMMAND = 'pidux.change.ask';
+/** Click a peer's chip in the Who-is-here pane: lock this window's camera onto
+ *  them, or let go. The decision is `follow.ts`'s; this is the door. */
+export const PIDUX_FOLLOW_COMMAND = 'pidux.presence.follow';
 
 /**
  * A sidebar row is not a diff viewer. Past this many lines the pane says how
@@ -748,6 +751,7 @@ export class PresencePane extends PiduxPane {
 		@IThemeService themeService: IThemeService,
 		@IHoverService hoverService: IHoverService,
 		@IPiduxService pidux: IPiduxService,
+		@ICommandService private readonly commandService: ICommandService,
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService, pidux);
 	}
@@ -775,6 +779,14 @@ export class PresencePane extends PiduxPane {
 					for (const entry of group.actors) {
 						const chip = text(el, 'pidux-actor', entry.actor.name);
 						chip.setAttribute('data-actor-id', entry.actor.id);
+						// The chip is the follow button: clicking it sends the same command the
+						// camera listens on, so the pane stays a pure read-model and every
+						// follow state lives in `follow.ts` behind the controller.
+						chip.tabIndex = 0;
+						chip.addEventListener('click', e => {
+							e.stopPropagation();
+							void this.commandService.executeCommand(PIDUX_FOLLOW_COMMAND, { actorId: entry.actor.id });
+						});
 						const color = session.presence.colorOf[entry.actor.id];
 						if (color) {
 							chip.style.color = color;
@@ -2067,6 +2079,10 @@ class PiduxPresenceOverlayController extends Disposable implements IEditorContri
 
 	private collection: IEditorDecorationsCollection | undefined;
 	private readonly beatScheduler: RunOnceScheduler;
+	/** Whose camera this window is locked onto, and when the person last moved
+	 *  the mouse. All decisions over this state are `follow.ts`'s — this class
+	 *  only holds it and applies the answer. */
+	private follow: FollowState = initialFollow();
 	/** State-driven repaints coalesce. The fold fires `onDidChange` per hub frame —
 	 *  a streaming agent turn is dozens a second — and repainting the same
 	 *  decorations that many times per editor is work nobody sees. */
@@ -2090,6 +2106,7 @@ class PiduxPresenceOverlayController extends Disposable implements IEditorContri
 		@IPiduxService private readonly pidux: IPiduxService,
 		@IEditorService private readonly editorService: IEditorService,
 		@IProductService product: IProductService,
+		@ICommandService commands: ICommandService,
 	) {
 		super();
 		this.actor = { id: `ide:${generateUuid()}`, name: product.nameShort || 'pidux-ide', kind: 'human' };
@@ -2119,6 +2136,37 @@ class PiduxPresenceOverlayController extends Disposable implements IEditorContri
 		// the tab that closed was someone else's, this editor's peers must stay on
 		// screen, and when it was this one, `repaint` finds no model and clears.
 		this._register(this.editorService.onDidCloseEditor(() => this.repaint()));
+		// The human always wins: clicking into, scrolling, moving the mouse over or
+		// typing in this document suspends the camera for `follow.ts`'s breakMs (it
+		// re-engages when the person stops touching things, which is that module's
+		// design, not a second opinion here). Deliberately DOM input events and not
+		// `onDidChangeModelContent` — an agent applying a hunk is an edit, but not
+		// one the person made, and must not steal the camera from the peer they are
+		// watching. The follow's own scroll only reaches onDidScrollChange, which
+		// notes nothing — a camera that broke itself by moving would never come back.
+		const breakFollow = () => { this.follow = notePointerMove(this.follow, Date.now()); };
+		const domNode = this.editor.getDomNode();
+		if (domNode) {
+			for (const type of ['mousedown', 'wheel', 'mousemove', 'keydown'] as const) {
+				this._register(addDisposableListener(domNode, type, breakFollow));
+			}
+		}
+		// The Who-is-here chip runs this command; every visible editor's controller
+		// hears it, so a split follows the same peer. Second click, same chip,
+		// lets go.
+		this._register(commands.onDidExecuteCommand(e => {
+			if (e.commandId !== PIDUX_FOLLOW_COMMAND) {
+				return;
+			}
+			const actorId = (e.args as { actorId?: unknown } | undefined)?.actorId;
+			if (typeof actorId === 'string' && actorId) {
+				this.follow = this.follow.following === actorId
+					? stopFollowing(this.follow)
+					: startFollowing(this.follow, actorId, Date.now());
+				this.repaint();
+				this.beatScheduler.schedule();
+			}
+		}));
 		repaint();
 	}
 
@@ -2157,13 +2205,18 @@ class PiduxPresenceOverlayController extends Disposable implements IEditorContri
 		const visible = this.editor.getVisibleRanges();
 		const firstVisibleLine = visible[0]?.startLineNumber ?? 1;
 		const lastVisibleLine = visible[visible.length - 1]?.endLineNumber ?? firstVisibleLine;
+		const followed = this.follow.following
+			? aimed.session.presence.actors[this.follow.following]
+			: undefined;
 		const plan = planPresenceOverlay({
 			book: aimed.session.presence,
-			// Follow mode is not wired yet (`follow.ts` and its test are waiting for
-			// it); the paint takes the state, so an unfollowed editor is the honest
-			// input rather than a null the drawer would have to interpret.
-			follow: initialFollow(),
-			followedCursor: null,
+			// The camera is `follow.ts`'s decision; the controller's only input is
+			// which cursor to hand it — the followed peer's, and only while that
+			// peer is in this document. A peer reading another file has no line to
+			// reveal here, so the camera holds rather than teleporting to a number
+			// that means something else in this model.
+			follow: this.follow,
+			followedCursor: followed && followed.file === file ? followed.cursor : null,
 			file,
 			selfActorId: this.actor.id,
 			editor: {
@@ -2185,6 +2238,12 @@ class PiduxPresenceOverlayController extends Disposable implements IEditorContri
 		}
 		this.collection ??= this.editor.createDecorationsCollection();
 		this.collection.set(plan.decorations.map(toPresenceDecoration));
+		if (plan.scroll && plan.scroll.reason === 'follow') {
+			// The one line that moves the camera. `computeFollowScroll` already held
+			// the comfort band, the hysteresis and the pointer break; any other
+			// reason ('keep', 'mouse-break', …) means hands off.
+			this.editor.revealLineNearTop(plan.scroll.topLine);
+		}
 	}
 
 	/**
@@ -2238,7 +2297,7 @@ class PiduxPresenceOverlayController extends Disposable implements IEditorContri
 					end: { line: selected.positionLineNumber, character: Math.max(0, selected.positionColumn - 1) },
 				}
 				: null,
-			following: null,
+			following: this.follow.following,
 			viewport: viewportFromVisibleLines(
 				visible[0]?.startLineNumber ?? 1,
 				visible[visible.length - 1]?.endLineNumber ?? 1,
@@ -2296,6 +2355,23 @@ function toPresenceDecoration(decoration: PlannedDecoration): IModelDeltaDecorat
 registerEditorContribution(PiduxPresenceOverlayController.ID, PiduxPresenceOverlayController, EditorContributionInstantiation.AfterFirstRender);
 
 /**
+ * The follow door. `run()` is deliberately empty: the camera lives in each
+ * editor's `PiduxPresenceOverlayController`, which listens on the command
+ * service, so the chip, the palette and any future keybinding are one code
+ * path and every visible editor (splits included) follows the same peer.
+ */
+class FollowPeerCommand extends Action2 {
+	constructor() {
+		super({ id: PIDUX_FOLLOW_COMMAND, title: localize2('piduxFollowPeer', 'pidux: Follow or unfollow a peer') });
+	}
+	run(_accessor: ServicesAccessor, _args: { actorId?: string } | undefined): void {
+		// The decision is `follow.ts`'s, the camera is the controller's; a
+		// non-empty run() here would be a second place to decide either.
+	}
+}
+registerAction2(FollowPeerCommand);
+
+/**
  * The rules the overlay's decoration classes need.
  *
  * A decoration is styled by a class and nothing else — no inline style reaches
@@ -2313,6 +2389,10 @@ registerThemingParticipant((_theme, collector) => {
 		// Whole-line blocks are see-through on purpose: the code under a colleague's
 		// reading position is still the thing the user is trying to read.
 		collector.addRule(`.monaco-editor .${PRESENCE_RECT_CLASS}-${slot} { background-color: ${color.transparent(0.14)}; }`);
+		// A selection band is deliberate at 0.28 — denser than the see-through
+		// reading rect, so "they dragged something" reads differently from
+		// "they are looking at this region".
+		collector.addRule(`.monaco-editor .${PRESENCE_SELECTION_CLASS}-${slot} { background-color: ${color.transparent(0.28)}; }`);
 		collector.addRule(`.monaco-editor .${PRESENCE_CARET_CLASS}-${slot} { background-color: ${color.transparent(0.28)}; border-left: 2px solid ${color}; box-sizing: border-box; }`);
 	}
 });

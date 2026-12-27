@@ -21,14 +21,20 @@
  * The controller in `pidux.contribution.ts` is deliberately a mapper.
  */
 import { PRESENCE_PALETTE, type PresenceBook } from './actorMap.js';
+import type { FollowTarget } from './follow.js';
 import { paintPresence, type PaintInput } from './presenceOverlayView.js';
 
 /** The class prefixes the theme participant styles, one rule per palette slot:
- *  `.pidux-presence-rect-3`, `.pidux-presence-caret-3`. Kept here so the rules
+ *  `.pidux-presence-rect-3`, `.pidux-presence-caret-3`,
+ *  `.pidux-presence-selection-3`. Kept here so the rules
  *  and the decorations cannot drift apart — a decoration whose class nobody
  *  registered is invisible, which is the same symptom as not drawing at all. */
 export const PRESENCE_RECT_CLASS = 'pidux-presence-rect';
 export const PRESENCE_CARET_CLASS = 'pidux-presence-caret';
+/** The peer's selection band — deliberately its own class rather than a reuse
+ *  of the rect's, so the e2e can count a band separately from the reading
+ *  rect the same peer publishes. */
+export const PRESENCE_SELECTION_CLASS = 'pidux-presence-selection';
 
 /** One decoration, in Monaco's own vocabulary (1-based line, 1-based column),
  *  so the controller's only job is to wrap it in `IModelDeltaDecoration`. */
@@ -48,6 +54,12 @@ export interface PresencePlan {
 	/** the file the plan describes, or '' when nothing may be drawn */
 	readonly file: string;
 	readonly decorations: readonly PlannedDecoration[];
+	/** `follow.ts`'s untouched decision for where the camera belongs, handed to
+	 *  the controller to apply (or refuse). Null when nobody is followed. The
+	 *  planner does not clamp or second-guess it — that arithmetic is
+	 *  follow.ts's, and a controller that redid it would be a second, untested
+	 *  implementation of the camera. */
+	readonly scroll: FollowTarget | null;
 }
 
 export interface PresencePlanInput extends PaintInput {
@@ -58,7 +70,7 @@ export interface PresencePlanInput extends PaintInput {
 	readonly lineCount?: number;
 }
 
-const EMPTY_PLAN: PresencePlan = { file: '', decorations: [] };
+const EMPTY_PLAN: PresencePlan = { file: '', decorations: [], scroll: null };
 
 /**
  * Which palette slot a peer is drawn in.
@@ -220,24 +232,54 @@ export function planPresenceOverlay(input: PresencePlanInput): PresencePlan {
 			continue;
 		}
 		const lineNumber = Math.max(1, Math.trunc(cursor.line));
-		if (lineCount !== undefined && lineNumber > lineCount) {
-			continue;
-		}
 		// The wire's `character` is a 0-based UTF-16 offset (protocol.ts); Monaco's
 		// column is 1-based, so this conversion belongs on this edge and nowhere else.
 		const startColumn = Math.max(1, Math.trunc(cursor.character) + 1);
+		if (lineCount === undefined || lineNumber <= lineCount) {
+			decorations.push({
+				startLineNumber: lineNumber,
+				startColumn,
+				endLineNumber: lineNumber,
+				endColumn: startColumn + 1,
+				className: `${PRESENCE_CARET_CLASS}-${presenceColorSlot(cursor.color, cursor.actorId)}`,
+				hoverText: `${cursor.name}${cursor.isEmptySelection ? ' is here' : ' is selecting here'}`,
+				isWholeLine: false,
+			});
+		}
+
+		// The selection band. `isEmptySelection` is the whole decision, and this
+		// is the line that reads it: a peer who put a caret down without dragging
+		// paints a caret and nothing else, because a zero-width band would only
+		// blur the line under it.
+		if (!cursor.selection || cursor.isEmptySelection) {
+			continue;
+		}
+		const bandStartLine = Math.max(1, Math.trunc(cursor.selection.start.line));
+		if (lineCount !== undefined && bandStartLine > lineCount) {
+			continue; // a selection entirely below a document that has since shrunk
+		}
+		const bandRawEnd = Math.max(bandStartLine, Math.trunc(cursor.selection.end.line));
+		const bandEndLine = lineCount === undefined ? bandRawEnd : Math.min(bandRawEnd, lineCount);
+		const bandStartColumn = Math.max(1, Math.trunc(cursor.selection.start.character) + 1);
+		let bandEndColumn = Math.max(1, Math.trunc(cursor.selection.end.character) + 1);
+		if (bandEndLine === bandStartLine) {
+			// Same line (or clamped onto it): the range must stay forward and at
+			// least one column wide, or Monaco refuses the decoration entirely.
+			bandEndColumn = Math.max(bandStartColumn + 1, bandEndColumn);
+		}
 		decorations.push({
-			startLineNumber: lineNumber,
-			startColumn,
-			endLineNumber: lineNumber,
-			endColumn: startColumn + 1,
-			className: `${PRESENCE_CARET_CLASS}-${presenceColorSlot(cursor.color, cursor.actorId)}`,
-			hoverText: `${cursor.name}${cursor.selection ? ' is selecting here' : ' is here'}`,
+			startLineNumber: bandStartLine,
+			startColumn: bandStartColumn,
+			endLineNumber: bandEndLine,
+			endColumn: bandEndColumn,
+			className: `${PRESENCE_SELECTION_CLASS}-${presenceColorSlot(cursor.color, cursor.actorId)}`,
+			hoverText: `${cursor.name} is selecting here`,
 			isWholeLine: false,
 		});
 	}
 
-	return { file, decorations };
+	// The follow decision passes through untouched — see PresencePlan.scroll.
+	return { file, decorations, scroll: paint.scroll };
 }
 
 function isStillInFile(book: PresenceBook, actorId: string, file: string): boolean {
