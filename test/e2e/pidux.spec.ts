@@ -1804,13 +1804,17 @@ test('a peer who is reading a file has a rect, a caret, a selection band and a f
 		// The arbiter that the click reached the controller at all: the toggle
 		// publishes `following` on the spot and the daemon is the one holding the
 		// truth. Without it, "the click never landed" and "the camera is unwired"
-		// fail with the same message. The pane repaints every beat, so a click can
-		// race a re-render — say the chip again while the daemon still says nobody
-		// is following.
+		// fail with the same message. The pane re-renders on every beat, so a click
+		// can race a re-render and be worth saying again — but not on the next
+		// poll: a second click while the first is still in flight toggles follow
+		// back OFF and the camera assertions below then fail for the wrong reason.
+		// Re-say the chip only after four silent polls, by which time a beat from a
+		// click that landed would have reached the daemon.
+		let followPolls = 0;
 		await expect.poll(async () => {
 			const snap = await api(a, 'GET', `/api/presence?session=${encodeURIComponent(sessionId)}`);
 			const me = (snap.json?.actors ?? []).find((x: any) => x?.following === 'peer-1');
-			if (!me) {
+			if (!me && ++followPolls % 4 === 0) {
 				void wb.window.locator('.pidux-actor[data-actor-id="peer-1"]').first().click({ timeout: 2_000 }).catch(() => { });
 			}
 			return me ? 'following' : 'nobody follows peer-1 yet';
@@ -1831,9 +1835,13 @@ test('a peer who is reading a file has a rect, a caret, a selection band and a f
 		// the top of the window must not budge across three beats of the publish
 		// loop — `stopFollowing` must have a caller, not just a unit test.
 		await wb.window.locator('.pidux-actor[data-actor-id="peer-1"]').first().click();
+		let unfollowPolls = 0;
 		await expect.poll(async () => {
 			const snap = await api(a, 'GET', `/api/presence?session=${encodeURIComponent(sessionId)}`);
 			const me = (snap.json?.actors ?? []).find((x: any) => x?.following === 'peer-1');
+			if (me && ++unfollowPolls % 4 === 0) {
+				void wb.window.locator('.pidux-actor[data-actor-id="peer-1"]').first().click({ timeout: 2_000 }).catch(() => { });
+			}
 			return me ? 'still following peer-1' : 'let go';
 		}, { timeout: 30_000, interval: 1_000, message: 'the daemon still says this window follows peer-1 — the unfollow click never reached the controller' })
 			.toBe('let go');
