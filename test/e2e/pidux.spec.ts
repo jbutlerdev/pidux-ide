@@ -1793,18 +1793,47 @@ test('a peer who is reading a file has a rect and a caret drawn in the editor', 
 		// below passes for the wrong reason.
 		await expect(viewLines.filter({ hasText: 'row53' }), 'the window already shows line 55, so the follow camera has nothing to chase — the window must be shorter than the 61-line document').toHaveCount(0);
 		await wb.window.locator('.pidux-actor[data-actor-id="peer-1"]').first().click();
+		// The arbiter that the click reached the controller at all: the toggle
+		// publishes `following` on the spot and the daemon is the one holding the
+		// truth. Without it, "the click never landed" and "the camera is unwired"
+		// fail with the same message. The pane repaints every beat, so a click can
+		// race a re-render — say the chip again while the daemon still says nobody
+		// is following.
+		await expect.poll(async () => {
+			const snap = await api(a, 'GET', `/api/presence?session=${encodeURIComponent(sessionId)}`);
+			const me = (snap.json?.actors ?? []).find((x: any) => x?.following === 'peer-1');
+			if (!me) {
+				void wb.window.locator('.pidux-actor[data-actor-id="peer-1"]').first().click({ timeout: 2_000 }).catch(() => { });
+			}
+			return me ? 'following' : 'nobody follows peer-1 yet';
+		}, { timeout: 30_000, interval: 1_000, message: 'no beat ever said this window follows peer-1 — the chip click never reached PiduxPresenceOverlayController' })
+			.toBe('following');
 		peerCursor = { line: 55, character: 0 };
 		publish();
 		await expect(viewLines.filter({ hasText: 'row53' }), 'the followed peer moved to line 55 and the camera stayed put — computeFollowScroll has no caller').toHaveCount(1, { timeout: 30_000 });
+		// > 0 and not "≈ target": the target is follow.ts's arithmetic on a
+		// viewport height the test cannot know, and the preconditions above
+		// (row53 off screen, row53 now visible) already pin the camera actually
+		// moved. This line only rules out "row53 was reached by luck".
 		await expect
 			.poll(topRow, { timeout: 30_000, message: 'the camera never moved: the top line is still the top of the document' })
-			.toBeGreaterThanOrEqual(20);
+			.toBeGreaterThan(0);
 		// Second click, same chip: let go. The peer now walks to the last line and
 		// the top of the window must not budge across three beats of the publish
 		// loop — `stopFollowing` must have a caller, not just a unit test.
 		await wb.window.locator('.pidux-actor[data-actor-id="peer-1"]').first().click();
+		await expect.poll(async () => {
+			const snap = await api(a, 'GET', `/api/presence?session=${encodeURIComponent(sessionId)}`);
+			const me = (snap.json?.actors ?? []).find((x: any) => x?.following === 'peer-1');
+			return me ? 'still following peer-1' : 'let go';
+		}, { timeout: 30_000, interval: 1_000, message: 'the daemon still says this window follows peer-1 — the unfollow click never reached the controller' })
+			.toBe('let go');
 		const parked = await topRow();
-		peerCursor = { line: 61, character: 0 };
+		// The peer walks to the TOP of the document, not the bottom: still-following
+		// would scroll to line 1 from here no matter the window height, whereas a
+		// second move to the bottom would hit follow.ts's EOF clamp and look
+		// identical to a parked camera whether or not `stopFollowing` ran.
+		peerCursor = { line: 2, character: 0 };
 		publish();
 		await wb.window.waitForTimeout(6_000);
 		expect(await topRow(), 'the camera kept following after the unfollow click').toBe(parked);
