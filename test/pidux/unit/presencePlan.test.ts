@@ -172,7 +172,10 @@ test('a beat the local actor publishes carries the viewport as the wire spells i
 		following: blind.following,
 		viewport: blind.viewport,
 	});
-	assert.equal('viewport' in blindFrame ? blindFrame.viewport : undefined, null, 'an explicit null clears, and only an explicit null clears');
+	// Present-and-null, not absent: `hasOwn` rather than `in`, which the fork's lint
+	// refuses, and an absent key would mean "keep the previous rect" instead.
+	assert.ok(Object.hasOwn(blindFrame, 'viewport'), 'the beat carries the viewport key at all');
+	assert.equal(blindFrame.viewport, null, 'an explicit null clears, and only an explicit null clears');
 });
 
 test('the wire file is the path under the session cwd, and nothing when it is not', () => {
