@@ -235,7 +235,12 @@ zone.js/dist/**
 @github/copilot-win32-arm64/**
 @github/copilot-win32-x64/**
 
-# The selected SDK platform package is re-added during packaging.
+# The selected SDK platform package used to be re-added during packaging.
+# pidux residue rule: nothing in this product loads the copilot SDK at all. The plain-tree
+# rsync in scripts/pidux-package-linux.sh drops it, so node_modules.asar must match — otherwise
+# its header carries 60 MB of Microsoft code that the app cannot even resolve, and the
+# pre-flight grep in that script fails the build. Delete the importer, not this rule.
+@microsoft/copilot-sdk/**
 @microsoft/copilot-sdk-darwin-arm64/**
 @microsoft/copilot-sdk-darwin-x64/**
 @microsoft/copilot-sdk-linux-arm64/**
