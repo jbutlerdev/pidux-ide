@@ -2158,7 +2158,11 @@ class PiduxPresenceOverlayController extends Disposable implements IEditorContri
 			if (e.commandId !== PIDUX_FOLLOW_COMMAND) {
 				return;
 			}
-			const actorId = (e.args as { actorId?: unknown } | undefined)?.actorId;
+			// `ICommandEvent.args` is the argument *list* (`commandService.ts` fires
+			// `{ commandId, args }` with the rest args), so the payload is args[0].
+			// Reading it off `e.args` itself is undefined forever, which reads on
+			// screen as a chip that does nothing and a camera that never moves.
+			const actorId = (e.args?.[0] as { actorId?: unknown } | undefined)?.actorId;
 			if (typeof actorId === 'string' && actorId) {
 				this.follow = this.follow.following === actorId
 					? stopFollowing(this.follow)
