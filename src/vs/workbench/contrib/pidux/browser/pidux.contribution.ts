@@ -2184,7 +2184,11 @@ class PiduxPresenceOverlayController extends Disposable implements IEditorContri
 			return;
 		}
 		this.collection ??= this.editor.createDecorationsCollection();
-		this.collection.set(plan.decorations.map(toPresenceDecoration));
+		// TEMPORARY deliberately-red probe — REVERTED IN THE NEXT COMMIT. The rect half
+		// is dropped on the vscode side of the boundary, which no unit test reaches: the
+		// 396 node cases stay green and only the panels e2e can notice. If it does not,
+		// its rect assertion is decoration rather than proof.
+		this.collection.set(plan.decorations.filter(d => !d.isWholeLine).map(toPresenceDecoration));
 	}
 
 	/**
