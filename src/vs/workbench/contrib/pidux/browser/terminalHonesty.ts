@@ -30,6 +30,24 @@ export function terminalNeedsLocalWarning(folderSchemes: readonly string[]): boo
  * the window that really is the remote one, and it would spend the window's single warning before
  * the local shell ever opened, leaving the actual hazard quiet.
  */
-export function isMachineLocalShell(launch: { executable?: string }): boolean {
+export function isMachineLocalShell(launch: {
+	executable?: string;
+	attachPersistentProcess?: unknown;
+}): boolean {
+	// pidux's own remote shell is pty-backed: no executable was ever named, and nothing is
+	// reattached to it. Everything else in this window is a shell on the machine.
+	//
+	// The `attachPersistentProcess` half is not decoration. Window restore rebuilds a shell from
+	// `{ attachPersistentProcess }` alone — no executable — and when the rule was "warn iff an
+	// executable was named", every restored shell was classified as remote and went unwarned.
+	// That is the worst possible case for the notice to miss: a reloaded window shows a prompt
+	// that looks exactly like the one the person was using, on whichever box the daemon is on.
+	//
+	// Deliberately NOT keyed on `isExtensionOwnedTerminal`: another extension's shell is usually
+	// launched from the local profile (so it does name an executable and is warned about), and
+	// trusting that flag would let any extension opt its local shells out of the truth.
+	if (launch.attachPersistentProcess !== undefined && launch.attachPersistentProcess !== null) {
+		return true;
+	}
 	return typeof launch.executable === 'string' && launch.executable.length > 0;
 }
