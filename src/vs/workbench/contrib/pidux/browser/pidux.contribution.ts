@@ -2164,7 +2164,11 @@ class PiduxPresenceOverlayController extends Disposable implements IEditorContri
 					? stopFollowing(this.follow)
 					: startFollowing(this.follow, actorId, Date.now());
 				this.repaint();
-				this.beatScheduler.schedule();
+				// Say it on the spot rather than through the focus-gated beat: the
+				// click happened in a sidebar pane, so the editor has no focus to wait
+				// for, and `following` is the window's own state — the one fact the
+				// click just changed, and the one peers cannot infer any other way.
+				this.publish();
 			}
 		}));
 		repaint();
@@ -2241,8 +2245,15 @@ class PiduxPresenceOverlayController extends Disposable implements IEditorContri
 		if (plan.scroll && plan.scroll.reason === 'follow') {
 			// The one line that moves the camera. `computeFollowScroll` already held
 			// the comfort band, the hysteresis and the pointer break; any other
-			// reason ('keep', 'mouse-break', …) means hands off.
-			this.editor.revealLineNearTop(plan.scroll.topLine);
+			// reason ('keep', 'mouse-break', …) means hands off. Not `revealLine*`:
+			// those no-op when the line is already visible, and the follow's whole
+			// point can be "bring this line to the top" about a line that is visible
+			// at the bottom of a tall window — the camera then does not move and the
+			// peer is still half off screen.
+			const target = this.editor.getScrolledVisiblePosition({ lineNumber: plan.scroll.topLine, column: 1 });
+			if (target) {
+				this.editor.setScrollPosition({ scrollTop: this.editor.getScrollTop() + target.top });
+			}
 		}
 	}
 
@@ -2274,6 +2285,11 @@ class PiduxPresenceOverlayController extends Disposable implements IEditorContri
 		if (!this.editor.hasTextFocus()) {
 			return; // only the document the person is actually in speaks for them
 		}
+		this.publish();
+	}
+
+	/** The beat body, focus gate left at the door — see the toggle above. */
+	private publish(): void {
 		const aimed = this.aimed();
 		const model = this.editor.getModel();
 		if (!aimed || !model || !aimed.session.id) {
