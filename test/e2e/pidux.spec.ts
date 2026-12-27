@@ -1606,13 +1606,20 @@ test('a peer that publishes a cursor shows up in the presence pane', async () =>
  * It also asserts the two things that make a drawn peer *visible* rather than merely
  * present: the class carries a theme rule (an unstyled decoration is an invisible
  * peer, the same symptom as no wiring), and only the peers of the file being painted
- * are drawn (the file-scoped rule on the drawing edge).
+ * are drawn (the file-scoped rule on the drawing edge). And it asserts the camera:
+ * following a peer must move THIS window's scroll position, an observable no unit
+ * test with a fake editor can reach, with the daemon's own `following` field as the
+ * arbiter that the click landed at all.
  */
-test('a peer who is reading a file has a rect and a caret drawn in the editor', async () => {
-	// 60 lines so the peer's rect is a band inside the document rather than all of it,
-	// and every line has content: an empty line renders no decoration element, so a
-	// rect that landed on one would be invisible for a reason nobody meant to test.
-	const body = Array.from({ length: 60 }, (_, i) => `export const row${i} = ${i};`).join('\n');
+test('a peer who is reading a file has a rect, a caret, a selection band and a follow camera', async () => {
+	// 200 lines. Long enough for two things at once: the peer's rect is a band inside
+	// the document rather than all of it, and the follow camera has a line no runner
+	// window can already see from the top (the camera must have somewhere to go, and a
+	// 60-line document was fully visible on a tall CI screen — where the follow
+	// assertions would pass without the camera ever moving). Every line has content:
+	// an empty line renders no decoration element, so a rect that landed on one would
+	// be invisible for a reason nobody meant to test.
+	const body = Array.from({ length: 200 }, (_, i) => `export const row${i} = ${i};`).join('\n');
 	const other = Array.from({ length: 35 }, (_, i) => `export const other${i} = ${i};`).join('\n');
 	const a = await startServer('presence-overlay', {
 		files: {
@@ -1788,10 +1795,11 @@ test('a peer who is reading a file has a rect and a caret drawn in the editor', 
 			const m = /row(\d+)/.exec((await viewLines.first().innerText()).trim());
 			return m ? Number(m[1]) : -1;
 		};
-		// Precondition with a name: line 55 (row53) is off screen while the camera
+		// Precondition with a name: line 150 (row148) is off screen while the camera
 		// sits at the top, or a follow scroll has nothing to do and every assertion
-		// below passes for the wrong reason.
-		await expect(viewLines.filter({ hasText: 'row53' }), 'the window already shows line 55, so the follow camera has nothing to chase — the window must be shorter than the 61-line document').toHaveCount(0);
+		// below passes for the wrong reason. At 200 lines this can only fail if the
+		// runner's editor is ~2800 px tall.
+		await expect(viewLines.filter({ hasText: 'row148' }), 'the window already shows line 150, so the follow camera has nothing to chase — the window must be shorter than the 201-line document').toHaveCount(0);
 		await wb.window.locator('.pidux-actor[data-actor-id="peer-1"]').first().click();
 		// The arbiter that the click reached the controller at all: the toggle
 		// publishes `following` on the spot and the daemon is the one holding the
@@ -1808,16 +1816,17 @@ test('a peer who is reading a file has a rect and a caret drawn in the editor', 
 			return me ? 'following' : 'nobody follows peer-1 yet';
 		}, { timeout: 30_000, interval: 1_000, message: 'no beat ever said this window follows peer-1 — the chip click never reached PiduxPresenceOverlayController' })
 			.toBe('following');
-		peerCursor = { line: 55, character: 0 };
+		peerCursor = { line: 150, character: 0 };
 		publish();
-		await expect(viewLines.filter({ hasText: 'row53' }), 'the followed peer moved to line 55 and the camera stayed put — computeFollowScroll has no caller').toHaveCount(1, { timeout: 30_000 });
-		// > 0 and not "≈ target": the target is follow.ts's arithmetic on a
-		// viewport height the test cannot know, and the preconditions above
-		// (row53 off screen, row53 now visible) already pin the camera actually
-		// moved. This line only rules out "row53 was reached by luck".
+		await expect(viewLines.filter({ hasText: 'row148' }), 'the followed peer moved to line 150 and the camera stayed put — computeFollowScroll has no caller').toHaveCount(1, { timeout: 30_000 });
+		// > 50 and not "≈ target": the exact target is follow.ts's arithmetic on a
+		// viewport height the test cannot know (150 − 0.4·height, clamped at EOF), but
+		// any camera that followed the peer to line 150 has the top of the window at
+		// row ~130 on a normal screen and no lower than row ~90 even on a 100-line
+		// one. A no-op, or a one-line nudge from something unrelated, stays at row 0.
 		await expect
-			.poll(topRow, { timeout: 30_000, message: 'the camera never moved: the top line is still the top of the document' })
-			.toBeGreaterThan(0);
+			.poll(topRow, { timeout: 30_000, message: 'the camera never moved to the followed peer: the top line is still the top of the document' })
+			.toBeGreaterThan(50);
 		// Second click, same chip: let go. The peer now walks to the last line and
 		// the top of the window must not budge across three beats of the publish
 		// loop — `stopFollowing` must have a caller, not just a unit test.
