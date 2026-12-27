@@ -2245,20 +2245,8 @@ class PiduxPresenceOverlayController extends Disposable implements IEditorContri
 			return;
 		}
 		this.collection ??= this.editor.createDecorationsCollection();
-		this.collection.set(plan.decorations.filter(d => !d.className.startsWith(`${PRESENCE_SELECTION_CLASS}-`)).map(toPresenceDecoration)); // TEMPORARY deliberately-red probe
-		if (plan.scroll && plan.scroll.reason === 'follow') {
-			// The one line that moves the camera. `computeFollowScroll` already held
-			// the comfort band, the hysteresis and the pointer break; any other
-			// reason ('keep', 'mouse-break', …) means hands off. Not `revealLine*`:
-			// those no-op when the line is already visible, and the follow's whole
-			// point can be "bring this line to the top" about a line that is visible
-			// at the bottom of a tall window — the camera then does not move and the
-			// peer is still half off screen.
-			const target = this.editor.getScrolledVisiblePosition({ lineNumber: plan.scroll.topLine, column: 1 });
-			if (target) {
-				this.editor.setScrollPosition({ scrollTop: this.editor.getScrollTop() + target.top });
-			}
-		}
+		this.collection.set(plan.decorations.map(toPresenceDecoration));
+		// TEMPORARY deliberately-red probe: the camera decision exists and is discarded.
 	}
 
 	/**
