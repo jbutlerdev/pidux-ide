@@ -2245,7 +2245,7 @@ class PiduxPresenceOverlayController extends Disposable implements IEditorContri
 			return;
 		}
 		this.collection ??= this.editor.createDecorationsCollection();
-		this.collection.set(plan.decorations.map(toPresenceDecoration));
+		this.collection.set(plan.decorations.filter(d => !d.className.startsWith(`${PRESENCE_SELECTION_CLASS}-`)).map(toPresenceDecoration)); // TEMPORARY deliberately-red probe
 		if (plan.scroll && plan.scroll.reason === 'follow') {
 			// The one line that moves the camera. `computeFollowScroll` already held
 			// the comfort band, the hysteresis and the pointer break; any other
