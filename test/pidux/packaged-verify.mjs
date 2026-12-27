@@ -283,17 +283,43 @@ await check('the published artifact can render a terminal (xterm really mounted)
 	// notice. A dev tree has no commit and always takes the plain node_modules branch, so no dev
 	// test can see the artifact ship without the archive. This check runs against the artifact.
 	//
-	// The accelerator, not the palette: driving the command palette under xvfb has its own problems,
-	// and a harness that cannot open a terminal must not report that xterm is broken. Both answers
-	// are stated separately below.
+	// Trigger it, then assert on it — and only these two answers may be told apart. The accelerator on
+	// its own opened nothing in run 52111894386 step 20 (`no terminal panel opened at all`): the frame
+	// shows why — a fresh profile hands focus to the chat pane's composer, whose webview swallows the
+	// keydown before the workbench keybinding service ever sees it. So: wait for the shell to be up,
+	// try the accelerator, and fall back to the command palette, which is exactly how
+	// test/pidux/real-agent.mjs has always opened a terminal against this same packaged tree. Neither
+	// route loosens what is asserted below — xterm must mount and the pty must echo.
+	await visible('.part.sidebar', 90_000);
+	// Focus, not luck. A key only becomes a command if the workbench document hears it, and on a fresh
+	// profile the chat pane's composer holds focus — a keydown sent there never reaches the keybinding
+	// service, which is the difference between "xterm is broken" and "the harness never asked".
+	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().at(-1)?.webContents.focus()).catch(() => { });
+	await win.evaluate(() => { const el = document.activeElement; if (el instanceof HTMLElement) { el.blur(); } }).catch(() => { });
+	await win.keyboard.press('Escape');
 	await win.keyboard.press('Control+Backquote');
+	let panels = await win.locator('.terminal-wrapper').count().catch(() => 0);
+	for (let i = 0; panels === 0 && i < 12; i++) {
+		await new Promise(r => setTimeout(r, 500));
+		panels = await win.locator('.terminal-wrapper').count().catch(() => 0);
+	}
+	if (panels === 0) {
+		await win.keyboard.press('Control+Shift+p');
+		const palette = win.locator('.quick-input-widget:visible .monaco-inputbox input').first();
+		await palette.waitFor({ state: 'visible', timeout: 20_000 });
+		await palette.fill('>Terminal: Create New Terminal', { timeout: 15_000 });
+		const row = win.locator('.quick-input-widget:visible .monaco-list-row', { hasText: 'Create New Terminal' }).first();
+		await row.waitFor({ state: 'visible', timeout: 15_000 });
+		await win.keyboard.press('Enter');
+		await win.locator('.quick-input-widget:visible').first().waitFor({ state: 'hidden', timeout: 15_000 }).catch(() => { });
+	}
 	const view = win.locator('.terminal-wrapper .xterm').first();
 	try {
 		await view.waitFor({ state: 'visible', timeout: 30_000 });
 	} catch {
-		const panels = await win.locator('.terminal-wrapper').count().catch(() => 0);
+		panels = await win.locator('.terminal-wrapper').count().catch(() => 0);
 		if (panels === 0) {
-			throw new Error('no terminal panel opened at all — the harness could not trigger one, which says nothing about xterm and should be fixed here rather than trusted');
+			throw new Error('no terminal panel opened at all — neither the accelerator nor the command palette could trigger one, which says nothing about xterm and should be fixed here rather than trusted');
 		}
 		throw new Error(`a terminal panel opened and stayed empty (${String(panels)} panel(s), no .xterm): the built app cannot load its runtime node modules — check that resources/app/node_modules.asar exists and contains @xterm/xterm/lib/xterm.js`);
 	}
