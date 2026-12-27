@@ -158,6 +158,35 @@ export class HubManager {
   }
 
   /**
+   * Put one frame on a server's socket, as the client's own words.
+   *
+   * Inbound frames arrive on their own; this is the only way anything says
+   * something back, and it exists for presence beats — a peer's overlay can only
+   * show this window's viewport if this window publishes it.
+   *
+   * Returns false rather than queueing when the socket is not open. Presence is
+   * level-triggered (the next beat is the whole truth), so a queue would hold a
+   * stale "I am reading lines 10-50" and deliver it after the person has moved on
+   * — which is a peer drawing a rect nobody is looking at, the exact bug the
+   * viewport rules exist to prevent.
+   */
+  publish(serverId: string, frame: unknown): boolean {
+    const entry = this.states.get(serverId);
+    const ws = entry?.ws;
+    if (!ws || entry?.state !== 'connected' || typeof ws.send !== 'function') {
+      return false;
+    }
+    try {
+      ws.send(JSON.stringify(frame));
+    } catch {
+      // A socket that throws on send is on its way to closing; the next beat (or the
+      // reconnect) covers it, and nothing here may take the caller down with it.
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * REST helper: sends an authenticated request to a server.
    */
   async rest(serverId: string, method: string, path: string, body?: unknown): Promise<any> {

@@ -501,4 +501,30 @@ describe('HubManager arms one reconnect per server', () => {
       (globalThis as Record<string, unknown>).clearTimeout = realClearTimeout;
     }
   });
+
+  // The only outbound frame the product has: a presence beat. Refusing rather than
+  // queueing while the socket is down is the point — a stored "reading lines 10-50"
+  // delivered after a reconnect paints a rect nobody is looking at any more, which
+  // is the bug the viewport rules exist to prevent.
+  it('publishes to the socket only while it is open', async () => {
+    const mgr = makeManager();
+    mgr.start();
+    await tick();
+    assert.equal(mgr.publish('srv1', { type: 'presence', session_id: 's1', viewport: { start_line: 10, end_line: 50 } }), true);
+    assert.deepEqual(JSON.parse(FakeWS.instances[0].sent[0]), { type: 'presence', session_id: 's1', viewport: { start_line: 10, end_line: 50 } });
+
+    mgr.stop();
+    assert.equal(mgr.publish('srv1', { type: 'presence' }), false, 'no socket: refused, not queued');
+    assert.equal(mgr.publish('unknown-server', { type: 'presence' }), false, 'a server this manager does not have');
+    assert.equal(FakeWS.instances[0].sent.length, 1, 'nothing went out after stop()');
+  });
+
+  it('a socket that throws on send reports failure instead of throwing', async () => {
+    const mgr = makeManager();
+    mgr.start();
+    await tick();
+    FakeWS.instances[0].send = () => { throw new Error('socket is closing'); };
+    assert.equal(mgr.publish('srv1', { type: 'presence' }), false);
+    mgr.stop();
+  });
 });
