@@ -271,6 +271,43 @@ async function check(name, fn) {
 }
 const visible = (selector, timeout = 60000) => win.locator(selector).first().waitFor({ state: 'visible', timeout });
 
+await check('the published artifact can render a terminal (xterm really mounted)', async () => {
+	// Every other check here looks at panels the fork draws itself, and all of them stayed green
+	// while the published app could not render a single terminal. Nothing had ever asserted that
+	// xterm mounts — and the failure is silent by construction: the loader's rejection is swallowed
+	// inside Promises.withAsyncBody, resolve never fires, and the pending promise is cached in a
+	// static, so every later terminal inherits the hang with no log and no toast.
+	//
+	// xterm arrives at runtime out of node_modules.asar, which `src/vs/amdX.ts` only reaches for
+	// when product.json carries a commit — which pidux-build-info.mjs stamps in for the update
+	// notice. A dev tree has no commit and always takes the plain node_modules branch, so no dev
+	// test can see the artifact ship without the archive. This check runs against the artifact.
+	//
+	// The accelerator, not the palette: driving the command palette under xvfb has its own problems,
+	// and a harness that cannot open a terminal must not report that xterm is broken. Both answers
+	// are stated separately below.
+	await win.keyboard.press('Control+Backquote');
+	const view = win.locator('.terminal-wrapper .xterm').first();
+	try {
+		await view.waitFor({ state: 'visible', timeout: 30_000 });
+	} catch {
+		const panels = await win.locator('.terminal-wrapper').count().catch(() => 0);
+		if (panels === 0) {
+			throw new Error('no terminal panel opened at all — the harness could not trigger one, which says nothing about xterm and should be fixed here rather than trusted');
+		}
+		throw new Error(`a terminal panel opened and stayed empty (${String(panels)} panel(s), no .xterm): the built app cannot load its runtime node modules — check that resources/app/node_modules.asar exists and contains @xterm/xterm/lib/xterm.js`);
+	}
+	const box = win.locator('.xterm-helper-textarea').first();
+	await box.click({ timeout: 15_000 });
+	await win.keyboard.type('echo pidux-$((6*7))\n', { delay: 20 });
+	for (let i = 0; i < 40; i++) {
+		const seen = (await win.locator('.xterm-rows').first().innerText().catch(() => '')) ?? '';
+		if (seen.includes('pidux-42')) { return; }
+		await new Promise(r => setTimeout(r, 500));
+	}
+	throw new Error('the terminal mounted but never echoed its own command, so the pty is not live in the published artifact');
+});
+
 await check('the packaged workbench boots (not a blank body)', () => visible('.part.sidebar'));
 await check('the explorer lists a file over the daemon (packaged FileSystemProvider)', () => visible('.monaco-list-row', 90000));
 await check('the pidux panel draws the session (fleet rail)', async () => {

@@ -101,6 +101,44 @@ for want in vscode-sqlite3.node keymapping.node; do
 	fi
 done
 
+# The archive the built app actually resolves AMD node modules from.
+#
+# `src/vs/amdX.ts` decides with `isBuilt = Boolean(product.commit)`. pidux-build-info.mjs stamps a
+# commit (the update notice needs it), so in the published artifact EVERY `importAMDNodeModule`
+# resolves out of `node_modules.asar` and the plain `node_modules/` rsynced above is never
+# consulted. A dev tree has no commit, so it always takes the working branch — which is why no dev
+# test, however thorough, could ever have seen this. The symptom was total and silent: no xterm, so
+# no terminal ever rendered, our remote shell's `open()` never ran and the daemon was never asked;
+# the same missing archive also takes down tree-sitter, oniguruma syntax highlighting, katex and
+# sandboxed terminals.
+#
+# `npm run gulp vscode-linux-x64` already builds this archive — with the *.node/.wasm unpack list
+# node-pty and the wasm grammars need — into ../VSCode-linux-x64/resources/app/. It was being
+# thrown away. Take it from there; do not hand-roll a second unpack list that silently drifts.
+ASAR_SRC="../VSCode-linux-x64/resources/app"
+for archive in node_modules.asar node_modules.asar.unpacked; do
+	if [ ! -e "$ASAR_SRC/$archive" ]; then
+		echo "pidux-package: $ASAR_SRC/$archive is missing — package only after 'npm run gulp vscode-linux-x64'" >&2
+		exit 1
+	fi
+	cp -a "$ASAR_SRC/$archive" "$APP/resources/app/"
+done
+
+# An asar's header is plain JSON, so a path inside it is greppable without the asar CLI. Crude on
+# purpose: this is the check that decides whether the published app can show a terminal at all, and
+# nothing else in the build will ever say so.
+if ! grep -a -q '@xterm/xterm/lib/xterm.js' "$APP/resources/app/node_modules.asar"; then
+	echo "pidux-package: @xterm/xterm is not inside node_modules.asar — the packaged app cannot render a terminal" >&2
+	exit 1
+fi
+# The plain tree excludes the copilot SDK; an archive built from that same tree must not smuggle it
+# back in as 60 MB of Microsoft code inside a pidux artifact. Fails the build rather than shipping
+# it — the residue rule survives the packaging change.
+if grep -a -q '@microsoft/copilot-sdk' "$APP/resources/app/node_modules.asar"; then
+	echo "pidux-package: node_modules.asar carries @microsoft/copilot-sdk — exclude it in the gulp packageTask, not here" >&2
+	exit 1
+fi
+
 # A separate name on purpose. The launcher used to be written *over* the
 # Electron binary (same name, same directory) and produced a shell script that
 # exec'd itself — the app never started and nothing said why.
