@@ -4,47 +4,45 @@
  *--------------------------------------------------------------------------------------------*/
 
 /**
- * NOT YET A CONTRIBUTION — nothing here registers anything.
+ * The shape of the presence overlay's host, and the list of what is still not
+ * wired.
  *
- * This file is a work list, not wiring: it exports three interfaces
- * (`IPresenceHost`, `EditorSnapshot`, `PresencePaint`) and no code, and nothing in
- * `src/vs` calls `paintPresence()` — the only caller of `cursorDecorations()` and
- * `viewportRects()`. So no remote cursor, selection or viewport rect reaches the screen
- * yet; the tested logic is in `actorMap.ts` / `presenceViewport.ts` / `presenceOverlayView.ts`
- * and the pane (mission control) is the only live presence surface. Requirements H2, H5
- * and H6 are blocked on exactly the API list below.
+ * `paintPresence()` used to have zero callers: the paint logic was complete and
+ * green while nothing drew a peer, which no test could see. It has one now —
+ * `planPresenceOverlay` in `./presencePlan.ts` calls it, and
+ * `PiduxPresenceOverlayController` in `../pidux.contribution.ts` applies that
+ * plan to an `IEditorDecorationsCollection` and publishes this window's own
+ * beat. The pure chain is covered by `test/pidux/unit/presencePlan.test.ts`;
+ * on-screen behaviour is not covered by anything yet (see the PR note on
+ * `test/e2e/pidux.spec.ts`, which only asserts the presence *pane*).
  *
- * APIs the vendored `piduxPresence.contribution.ts` must wire:
- *   - `registerEditorContribution(PiduxPresenceController, EditorContributionInstantiation.AfterFirstRender)`
- *     (vs/editor/browser/editorExtensions.js) — the controller owns the
- *     `IEditorDecorationsCollection` for remote cursors/selections and reads
- *     `onDidChangeCursorPosition` / `onDidChangeModel` to build the outbound
- *     `buildPresenceFrame(...)`
- *   - decoration options: `IModelDecorationOptions` via `ModelDecorationOptions`
- *     (vs/editor/common/models/textModelDecorationOptions.js) — `className`
- *     from a theme rule registered with `IStyleSheetService`/a css rule in the
- *     workbench theme, `beforeContentClassName` for the name label,
- *     `stickiness: NEVER` and `ZIndex` from `EditorOption`'s decoration z-index
- *   - `IEditorService.onDidActiveEditorChange` + `onDidChangeVisibleEditors` to
- *     refresh tab badges; `ITabHeader`/`IEditorGroupsService` groups'
- *     `title` overlays for the actor badges
- *   - explorer badges: `IExplorerService` + `registerFileDecorations` from
- *     vs/workbench/contrib/files/browser/fileActions.ts (or
- *     `IResourceContextProvider` for a context key per resource)
+ * Still unwired, with the APIs each one needs:
  *   - follow mode: `editor.revealLineInCenter` / `IStandaloneEditorService`?
  *     use `ICodeEditorService.listCodeEditors()` + `editor.revealLineNearTop`
  *     / `editor.setScrollPosition({ scrollTop })`, gated by the result of
  *     `computeFollowScroll(...)`; bind mouse via `addStandardListener`
  *     (`DomEvent.addMouseWheelListener`, `addMouseMoveListener`) on
  *     `editor.getDomNode()` and keyboard via `addStandardKeyboardListener`
+ *   - tab/explorer badges: `IEditorService.onDidActiveEditorChange` +
+ *     `onDidChangeVisibleEditors` to refresh tab badges; `ITabHeader`/
+ *     `IEditorGroupsService` groups' `title` overlays for the actor badges;
+ *     `IExplorerService` + `registerFileDecorations` from
+ *     vs/workbench/contrib/files/browser/fileActions.ts (or
+ *     `IResourceContextProvider` for a context key per resource)
  *   - `IContextKeyService` keys `pidux.presence.following`,
  *     `pidux.presence.peerCount` for the status bar entry
  *     (`IStatusbarService.addEntry`, `StatusBarAlignment.LEFT`)
- *   - the socket is Mission Control's (`IMissionControlHost.connect`); presence
- *     frames are sent on the same hub connection, so this contribution must
- *     reuse it rather than open a second `/ws`
  *   - `IThemeService.onThemeChange` → repaint (colours come from the actor map,
  *     not the theme, so this only refreshes the label chip background)
+ *
+ * APIs the vendored `piduxPresence.contribution.ts` would need for those:
+ *   - `registerEditorContribution(PiduxPresenceController, EditorContributionInstantiation.AfterFirstRender)`
+ *     (vs/editor/browser/editorExtensions.js) — done for the paint, in
+ *     `../pidux.contribution.ts`, including the `IModelDecorationOptions` (via
+ *     `ModelDecorationOptions`) and the `stickiness: NEVER` the rects need
+ *   - the socket is Mission Control's (`IMissionControlHost.connect`); presence
+ *     frames are sent on the same hub connection, so the paint side reuses it
+ *     through `IPiduxService.publishPresence` rather than opening a second `/ws`
  */
 
 import type { PeerViewport, RemoteCursor } from './actorMap.js';

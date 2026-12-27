@@ -183,13 +183,14 @@ export function activate(context: vscode.ExtensionContext): void {
   // ── the workbench bridge ─────────────────────────────────────────────────
   // The renderer cannot reach a daemon itself: its CSP is `default-src 'none'`
   // with no `connect-src`, so a WebSocket or fetch from that process is blocked
-  // — which is why extensions own network access here. Four command ids meet the
+  // — which is why extensions own network access here. These command ids meet the
   // panels in src/vs/workbench/contrib/pidux/browser/piduxService.ts; none of
   // them is in package.json or the palette, they are an internal seam.
   const BRIDGE_FRAMES = 'pidux._bridge.frames';
   const BRIDGE_STATUS = 'pidux._bridge.status';
   const BRIDGE_REQUEST = 'pidux._bridge.request';
   const BRIDGE_HYDRATE = 'pidux._bridge.hydrate';
+  const BRIDGE_SEND = 'pidux._bridge.send';
   const BRIDGE_UPDATE_CHECK = 'pidux._update.ideCheck';
 
   let bridgeWarned = false;
@@ -485,6 +486,23 @@ export function activate(context: vscode.ExtensionContext): void {
         body: failed ? (reply.body ?? { error: 'the daemon did not answer' }) : undefined,
         link: bridgeLink(serverId),
       };
+    }),
+    // workbench → extension: say something back. Presence beats are the only frame
+    // a window has to send — the other windows cannot draw this person's viewport
+    // otherwise — and the socket is the hub's, never a second one the panels opened.
+    // Configured-server-only, same rule as every other bridge command: the socket
+    // carries that server's token, and any extension can executeCommand.
+    vscode.commands.registerCommand(BRIDGE_SEND, (args: { serverId?: unknown; frame?: unknown }) => {
+      const serverId = String(args?.serverId ?? '');
+      const frame = args?.frame as { type?: unknown; session_id?: unknown } | undefined;
+      // Only a presence beat, and only one that can be routed. Any extension can
+      // executeCommand, and this command writes to a socket carrying the user's
+      // bearer token, so the shape is checked rather than trusted — the same reason
+      // pidux._bridge.request has a route whitelist instead of a proxy.
+      if (!servers.has(serverId) || frame?.type !== 'presence' || typeof frame.session_id !== 'string') {
+        return false;
+      }
+      return hub?.publish(serverId, frame) ?? false;
     }),
   );
 

@@ -45,6 +45,16 @@ export const BRIDGE_FRAMES_COMMAND = 'pidux._bridge.frames';
 export const BRIDGE_STATUS_COMMAND = 'pidux._bridge.status';
 /** workbench → extension: perform a request (or hydrate) against a server. */
 export const BRIDGE_REQUEST_COMMAND = 'pidux._bridge.request';
+/**
+ * workbench → extension: put one frame on a server's hub socket.
+ *
+ * The renderer cannot open a WebSocket — its CSP is `default-src 'none'` with no
+ * `connect-src` — so a client that wants to *say* something (a presence beat) has
+ * to hand the frame to the extension that owns the socket. Nothing else may open a
+ * second `/ws`: the daemon lists clients per connection, and a window with two
+ * sockets shows up as two people.
+ */
+export const BRIDGE_SEND_COMMAND = 'pidux._bridge.send';
 /** workbench → extension: GET /api/sessions, returning the rows. */
 export const BRIDGE_HYDRATE_COMMAND = 'pidux._bridge.hydrate';
 
@@ -121,6 +131,17 @@ export interface IPiduxService {
 
 	/** Perform one of the pure builders' requests through the extension host. */
 	perform(serverId: string, request: HttpRequest): Promise<PiduxReply>;
+	/**
+	 * Put one frame on a server's hub socket, through the extension that owns it.
+	 *
+	 * Fire-and-forget by design: a presence beat is level-triggered state, so the
+	 * next one repairs anything this one lost and a retry queue would only add a
+	 * second definition of "where am I looking". Frames naming a server the user
+	 * never configured are refused here, on the same rule the inbound bridge uses —
+	 * `executeCommand` is open to any extension, and this one now writes to a
+	 * socket carrying a real token.
+	 */
+	publishPresence(serverId: string, frame: unknown): void;
 	/**
 	 * Is this id one the user actually configured? Every inbound bridge payload
 	 * is checked against it: `executeCommand` is open to any extension, and a
@@ -563,6 +584,21 @@ export class PiduxService extends Disposable implements IPiduxService {
 		} catch (err) {
 			return { status: 0, body: { error: err instanceof Error ? err.message : String(err) } };
 		}
+	}
+
+	publishPresence(serverId: string, frame: unknown): void {
+		if (!this.knowsServer(serverId) || !frame) {
+			return; // see the interface note: any extension can reach this command
+		}
+		// Not awaited and not surfaced: a beat nobody heard is corrected by the next
+		// one, and a window whose daemon is down would otherwise log a rejection per
+		// keystroke. The extension says whether the socket took it.
+		void this.commandService.executeCommand<boolean>(BRIDGE_SEND_COMMAND, { serverId, frame })
+			.then(taken => {
+				if (taken === false) {
+					this.logService.debug(`pidux: ${serverId} did not take a presence frame (no open socket)`);
+				}
+			}, err => this.logService.debug(`pidux: presence frame not sent to ${serverId}: ${err instanceof Error ? err.message : String(err)}`));
 	}
 
 	async hydrateTranscript(serverId: string, sessionId: string): Promise<void> {

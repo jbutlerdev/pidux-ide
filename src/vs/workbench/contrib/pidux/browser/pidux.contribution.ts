@@ -20,7 +20,16 @@
 import { $, append } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { Color } from '../../../../base/common/color.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
+import { EditorContributionInstantiation, registerEditorContribution } from '../../../../editor/browser/editorExtensions.js';
+import { IEditorContribution, IEditorDecorationsCollection } from '../../../../editor/common/editorCommon.js';
+import { IModelDeltaDecoration, TrackedRangeStickiness } from '../../../../editor/common/model.js';
+import { ModelDecorationOptions } from '../../../../editor/common/model/textModel.js';
+import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ITerminalService } from '../../terminal/browser/terminal.js';
 import { terminalNeedsLocalWarning, isMachineLocalShell } from './terminalHonesty.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -55,10 +64,14 @@ import { openProposedChange, openReviewForPath, PIDUX_OPEN_REVIEW_COMMAND } from
 import { hunkArgsFrom, reviewChange, HUNK_TOOLBAR_ITEMS, isHunkDecline, type HunkActionArgs, type HunkDecline, type HunkDeclineReason } from './diffWorkbench/hunkActions.js';
 import { diffInserted, editorErrorForeground, editorWarningForeground } from '../../../../platform/theme/common/colors/editorColors.js';
 import { buildApplyRequest, buildRejectRequest, buildSteerRequest } from './diffWorkbench/steer.js';
-import { groupByFile } from './presenceOverlay/actorMap.js';
+import { buildPresenceFrame, groupByFile, PRESENCE_PALETTE } from './presenceOverlay/actorMap.js';
+import { initialFollow } from './presenceOverlay/follow.js';
+import { localCursorFields } from './presenceOverlay/presenceOverlayView.js';
+import { planPresenceOverlay, PRESENCE_CARET_CLASS, PRESENCE_RECT_CLASS, wireFileForPath, type PlannedDecoration } from './presenceOverlay/presencePlan.js';
+import { viewportFromVisibleLines } from './presenceOverlay/presenceViewport.js';
 import { renderMissionStrip, repoName } from './missionControl/missionControlView.js';
 import { workspaceTabs, workspaceTabKey } from './missionControl/workspaceTabs.js';
-import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink } from './missionControl/reducer.js';
+import { getSession, orderServers, orderSessions, pendingChanges, type MissionState, type ServerLink, type SessionState } from './missionControl/reducer.js';
 import { connectionItem, modeItem, peersItem, type ClusterAimed, type ClusterItem, type ClusterServer } from './missionControl/statusCluster.js';
 import { transcriptLines, transcriptEmptyCause } from './missionControl/transcriptLines.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
@@ -69,7 +82,7 @@ import { IPiduxService } from './piduxService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { updateDecision, type IDEBuildInfo } from './missionControl/updateNotice.js';
-import type { ExecutionMode, InvolvedStrategy, ProposedChange } from './protocol.js';
+import type { ExecutionMode, InvolvedStrategy, PresenceActor, ProposedChange } from './protocol.js';
 
 export const PIDUX_CONTAINER_ID = 'pidux.container';
 export const MISSION_CONTROL_ID = 'pidux.missionControl';
@@ -2019,3 +2032,287 @@ registerAction2(CheckForUpdatesCommand);
 
 // ─── Per-hunk decisions inside the review ───────────────────────────────────
 
+
+// ─── the presence overlay ───────────────────────────────────────────────────
+
+/**
+ * Other people's viewports, in the editor.
+ *
+ * Everything the overlay does — folding peers, clamping their rects to this
+ * document, deciding what to paint — was written, reviewed and green. What it
+ * never had was a caller: `paintPresence()` was imported by nobody, so peers
+ * named in the presence pane had no cursor, no selection and no reading rect in
+ * the file everyone was looking at, and no test noticed, because every test
+ * that existed stopped at the pure functions. This class is that caller.
+ *
+ * It is deliberately a mapper — it reads the editor, asks `presencePlan.ts` for
+ * decorations, hands them to one `IEditorDecorationsCollection`, and publishes
+ * this window's own beat with `localCursorFields`. Any decision added here is a
+ * decision no test reaches, which is exactly how the feature stayed invisible;
+ * the chain from a peer frame to a decoration descriptor lives in
+ * `presencePlan.ts` with a test that fails when it is cut
+ * (`test/pidux/unit/presencePlan.test.ts`).
+ *
+ * Decorations rather than DOM overlays, so a peer's rect scrolls, wraps and
+ * folds with the text it is describing instead of floating over whatever happens
+ * to be under it.
+ */
+class PiduxPresenceOverlayController extends Disposable implements IEditorContribution {
+	static readonly ID = 'pidux.presenceOverlay';
+
+	/** How often one editor may publish a beat while the person scrolls. Presence
+	 *  is level-triggered state — the last beat is the whole truth — so dropping
+	 *  the intermediate scroll positions loses nothing. */
+	private static readonly BEAT_COALESCE_MS = 150;
+
+	private collection: IEditorDecorationsCollection | undefined;
+	private readonly beatScheduler: RunOnceScheduler;
+	/** State-driven repaints coalesce. The fold fires `onDidChange` per hub frame —
+	 *  a streaming agent turn is dozens a second — and repainting the same
+	 *  decorations that many times per editor is work nobody sees. */
+	private readonly repaintScheduler: RunOnceScheduler;
+	/**
+	 * This window's actor. Per window, not persisted: two windows of one person
+	 * are two actors, and an id from profile storage would have them overwrite
+	 * each other's cursor on the daemon.
+	 *
+	 * shortcut: the name is the product, not the person, because nothing on this
+	 * side has a display name to offer and the daemon takes whatever a client
+	 * claims. Upgrade when `pidux.servers` (or the daemon) supplies an identity.
+	 */
+	private readonly actor: PresenceActor;
+
+	constructor(
+		// The editor is the contribution's first positional argument (see
+		// `registerEditorContribution`); only the services after it come from the
+		// instantiation service, so this one carries no decorator.
+		private readonly editor: ICodeEditor,
+		@IPiduxService private readonly pidux: IPiduxService,
+		@IEditorService private readonly editorService: IEditorService,
+		@IProductService product: IProductService,
+	) {
+		super();
+		this.actor = { id: `ide:${generateUuid()}`, name: product.nameShort || 'pidux-ide', kind: 'human' };
+		this.beatScheduler = this._register(new RunOnceScheduler(() => this.publishBeat(), PiduxPresenceOverlayController.BEAT_COALESCE_MS));
+		this.repaintScheduler = this._register(new RunOnceScheduler(() => this.repaint(), 50));
+
+		const repaint = () => this.repaint();
+		const repaintSoon = () => this.repaintScheduler.schedule();
+		this._register(this.editor.onDidChangeModel(() => {
+			// A new document is a different file. Clear before anything can be painted
+			// over it, so a peer cannot survive a tab switch by one frame.
+			this.clear();
+			repaint();
+		}));
+		this._register(this.editor.onDidChangeCursorPosition(() => { repaint(); this.beatScheduler.schedule(); }));
+		this._register(this.editor.onDidChangeCursorSelection(() => this.beatScheduler.schedule()));
+		this._register(this.editor.onDidScrollChange(() => this.beatScheduler.schedule()));
+		this._register(this.editor.onDidFocusEditorText(() => this.publishBeat()));
+		// The same event the panes repaint on: a peer arriving, moving or leaving
+		// reaches the editor on the tick it reaches the strip, or the two surfaces
+		// tell the user different things about who is in the room.
+		this._register(this.pidux.onDidChange(repaintSoon));
+		// The editor service, not only the editor: focusing another tab changes which
+		// document is *the* active one without this editor's model changing at all.
+		this._register(this.editorService.onDidActiveEditorChange(repaintSoon));
+		// Closing an editor takes its paint with it. Repaint rather than clear: when
+		// the tab that closed was someone else's, this editor's peers must stay on
+		// screen, and when it was this one, `repaint` finds no model and clears.
+		this._register(this.editorService.onDidCloseEditor(() => this.repaint()));
+		repaint();
+	}
+
+	override dispose(): void {
+		// The collection itself is owned by the editor, but its decorations are in the
+		// shared text model: a model kept alive by another editor (a split, a diff
+		// side, history) would otherwise keep showing peers who left with the tab.
+		this.collection?.clear();
+		this.collection = undefined;
+		super.dispose();
+	}
+
+	private clear(): void {
+		this.collection?.clear();
+	}
+
+	private repaint(): void {
+		const model = this.editor.getModel();
+		const aimed = this.aimed();
+		if (!model || !aimed) {
+			// Nothing to key on: no document, no session aimed, or the daemon behind the
+			// session is not connected. Painting peers here would put people in a file
+			// and on a machine nobody is talking to.
+			this.clear();
+			return;
+		}
+		const file = wireFileForPath(aimed.cwd, model.uri.path);
+		if (!file) {
+			// A document this session does not own (a chat input, a settings resource, a
+			// file of another folder): drawing peers here would put them in a file nobody
+			// named.
+			this.clear();
+			return;
+		}
+		const lineCount = model.getLineCount();
+		const visible = this.editor.getVisibleRanges();
+		const firstVisibleLine = visible[0]?.startLineNumber ?? 1;
+		const lastVisibleLine = visible[visible.length - 1]?.endLineNumber ?? firstVisibleLine;
+		const plan = planPresenceOverlay({
+			book: aimed.session.presence,
+			// Follow mode is not wired yet (`follow.ts` and its test are waiting for
+			// it); the paint takes the state, so an unfollowed editor is the honest
+			// input rather than a null the drawer would have to interpret.
+			follow: initialFollow(),
+			followedCursor: null,
+			file,
+			selfActorId: this.actor.id,
+			editor: {
+				editorId: this.editor.getId(),
+				firstVisibleLine,
+				lastVisibleLine,
+				maxLine: lineCount,
+				topLine: firstVisibleLine,
+				now: Date.now(),
+			},
+			lineCount,
+		});
+		if (plan.file !== file) {
+			// The plan says which file it was computed for. A repaint that raced a tab
+			// switch or a close describes a document that is no longer here, and the
+			// file-scoped rule holds on this edge too: nothing is applied.
+			this.clear();
+			return;
+		}
+		this.collection ??= this.editor.createDecorationsCollection();
+		this.collection.set(plan.decorations.map(toPresenceDecoration));
+	}
+
+	/**
+	 * The session the panels are aimed at — and only while its daemon is actually
+	 * connected. A presence book kept through a dropped socket is a photograph of a
+	 * room people have left, and painting it tells the user colleagues are reading.
+	 */
+	private aimed(): { readonly session: SessionState; readonly serverId: string; readonly cwd: string } | undefined {
+		const aim = this.pidux.getSelectedSession();
+		if (!aim) {
+			return undefined;
+		}
+		const mission = this.pidux.getState()?.getState();
+		if (!mission || (mission.servers[aim.serverId]?.link ?? 'down') !== 'connected') {
+			return undefined;
+		}
+		const session = getSession(mission, aim.serverId, aim.sessionId);
+		return session ? { session, serverId: aim.serverId, cwd: session.cwd } : undefined;
+	}
+
+	/**
+	 * Say where this window is looking. Reuses `localCursorFields` and
+	 * `buildPresenceFrame` rather than shaping a frame here: the wire spelling of a
+	 * viewport (snake_case, absent rather than zeroed) is decided in
+	 * `presenceViewport.ts` and must not have a second definition.
+	 */
+	private publishBeat(): void {
+		if (!this.editor.hasTextFocus()) {
+			return; // only the document the person is actually in speaks for them
+		}
+		const aimed = this.aimed();
+		const model = this.editor.getModel();
+		if (!aimed || !model || !aimed.session.id) {
+			return; // `buildPresenceFrame` refuses a frame with no session to route on
+		}
+		const file = wireFileForPath(aimed.cwd, model.uri.path);
+		if (!file) {
+			return;
+		}
+		const position = this.editor.getPosition();
+		const selection = this.editor.getSelection();
+		const selected = selection && !selection.isEmpty() ? selection : undefined;
+		const visible = this.editor.getVisibleRanges();
+		const fields = localCursorFields({
+			sessionId: aimed.session.id,
+			file,
+			cursor: position ? { line: position.lineNumber, character: Math.max(0, position.column - 1) } : null,
+			selection: selected
+				? {
+					start: { line: selected.selectionStartLineNumber, character: Math.max(0, selected.selectionStartColumn - 1) },
+					end: { line: selected.positionLineNumber, character: Math.max(0, selected.positionColumn - 1) },
+				}
+				: null,
+			following: null,
+			viewport: viewportFromVisibleLines(
+				visible[0]?.startLineNumber ?? 1,
+				visible[visible.length - 1]?.endLineNumber ?? 1,
+			),
+		});
+		this.pidux.publishPresence(aimed.serverId, buildPresenceFrame({
+			sessionId: fields.sessionId,
+			actor: this.actor,
+			file: fields.file,
+			cursor: fields.cursor,
+			selection: fields.selection,
+			following: fields.following,
+			viewport: fields.viewport,
+		}));
+	}
+}
+
+/**
+ * Options are interned per (class, whole-line, who): `ModelDecorationOptions`
+ * allocates, and Monaco compares them by identity, so building one per
+ * decoration per repaint would throw away that comparison every frame.
+ *
+ * shortcut: the cache is keyed by the hover text too, so it grows with the
+ * number of distinct peer names this window has painted — one entry per person,
+ * not per frame. Upgrade to a bounded LRU if a session ever shows thousands.
+ */
+const PRESENCE_DECORATION_OPTIONS = new Map<string, ModelDecorationOptions>();
+
+function toPresenceDecoration(decoration: PlannedDecoration): IModelDeltaDecoration {
+	const key = `${decoration.className}|${decoration.isWholeLine}|${decoration.hoverText}`;
+	let options = PRESENCE_DECORATION_OPTIONS.get(key);
+	if (!options) {
+		options = ModelDecorationOptions.createDynamic({
+			description: 'pidux presence',
+			className: decoration.className,
+			isWholeLine: decoration.isWholeLine,
+			hoverMessage: { value: decoration.hoverText },
+			// Somebody else typing must not stretch a rect we were handed, and the
+			// rect has to die with the lines it was measured on.
+			stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+		});
+		PRESENCE_DECORATION_OPTIONS.set(key, options);
+	}
+	return {
+		range: {
+			startLineNumber: decoration.startLineNumber,
+			startColumn: decoration.startColumn,
+			endLineNumber: decoration.endLineNumber,
+			endColumn: decoration.endColumn,
+		},
+		options,
+	};
+}
+
+registerEditorContribution(PiduxPresenceOverlayController.ID, PiduxPresenceOverlayController, EditorContributionInstantiation.AfterFirstRender);
+
+/**
+ * The rules the overlay's decoration classes need.
+ *
+ * A decoration is styled by a class and nothing else — no inline style reaches
+ * a Monaco decoration — so a colour with no rule here is an invisible peer,
+ * which is the same symptom as the wiring that was missing. The classes are
+ * generated from `PRESENCE_PALETTE` so the rules and the slots
+ * `presencePlan.ts` picks cannot drift apart.
+ */
+registerThemingParticipant((_theme, collector) => {
+	// The palette comes from the actors, not the theme, so the theme argument is
+	// unused: a peer's colour is theirs, and the only theme-independent thing here
+	// is how translucent a rect has to be to still read the code under it.
+	for (let slot = 0; slot < PRESENCE_PALETTE.length; slot++) {
+		const color = Color.fromHex(PRESENCE_PALETTE[slot]);
+		// Whole-line blocks are see-through on purpose: the code under a colleague's
+		// reading position is still the thing the user is trying to read.
+		collector.addRule(`.monaco-editor .${PRESENCE_RECT_CLASS}-${slot} { background-color: ${color.transparent(0.14)}; }`);
+		collector.addRule(`.monaco-editor .${PRESENCE_CARET_CLASS}-${slot} { background-color: ${color.transparent(0.28)}; border-left: 2px solid ${color}; box-sizing: border-box; }`);
+	}
+});
