@@ -1673,10 +1673,17 @@ test('a peer who is reading a file has a rect and a caret drawn in the editor', 
 		});
 		// Lines 4..7 — inside what the editor renders, because Monaco only puts visible
 		// lines in the DOM and a rect nobody can scroll to is not a visible peer.
+		// `peerCursor` is mutable because the follow half of this test has to walk
+		// the peer somewhere the camera must chase: the beat loop below keeps
+		// republishing whatever the peer's position is right now.
+		let peerCursor = { line: 5, character: 2 };
 		const publish = () => peer.send(JSON.stringify({
 			type: 'presence', session_id: sessionId,
 			actor: { id: 'peer-1', name: 'Remote Amy', kind: 'human', color: '#ff0000' },
-			file: 'src/a.ts', cursor: { line: 5, character: 2 },
+			file: 'src/a.ts', cursor: peerCursor,
+			// A real dragged range, not a caret: the selection band is the other
+			// half of the overlay, and this peer already proves the rect half.
+			selection: { start: { line: 5, character: 2 }, end: { line: 5, character: 12 } },
 			viewport: { start_line: 4, end_line: 7 },
 		}));
 		publish();
@@ -1712,8 +1719,33 @@ test('a peer who is reading a file has a rect and a caret drawn in the editor', 
 		});
 		expect(rectPaint.background, 'the rect class has no theme rule, so the peer is drawn invisibly').not.toBe('rgba(0, 0, 0, 0)');
 		expect(rectPaint.height, 'the rect element has no height to see').toBeGreaterThan(0);
-		const caretPaint = await caret.first().evaluate(el => getComputedStyle(el).borderLeftWidth);
-		expect(caretPaint, 'the caret class has no border rule, so the peer is drawn invisibly').not.toBe('0px');
+		const caretPaint = await caret.first().evaluate(el => {
+			const s = getComputedStyle(el);
+			return { border: s.borderLeftWidth, color: s.borderLeftColor };
+		});
+		expect(caretPaint.border, 'the caret class has no border rule, so the peer is drawn invisibly').not.toBe('0px');
+		// The 8-slot snap, on screen rather than only in a unit test: this peer
+		// advertised #ff0000, and the nearest entry of PRESENCE_PALETTE by channel
+		// distance is #f7768e. A drawn colour that is neither the advertised one nor
+		// a palette colour means presenceColorSlot picked something nobody registered.
+		expect(caretPaint.color, 'the peer was not drawn in the palette slot nearest to its advertised #ff0000 (#f7768e)').toBe('rgb(247, 118, 142)');
+
+		// The selection band (H2). The fold has carried `selection` for as long as
+		// the viewport has, and the pane read it, and the overlay still painted a
+		// caret and nothing else — `isEmptySelection` was computed and never read on
+		// the drawing path. So the band gets the same three-part treatment the rect
+		// got: the node exists, one per peer, and its class has a real rule behind
+		// it (an unstyled band is an invisible selection — the same symptom as no
+		// drawing at all, which is the trap this scenario was built to catch).
+		const band = overlays.locator('[class*="pidux-presence-selection-"]');
+		await expect(band.first(), 'a peer who selected text has no band in the editor — the fold knows about the selection and nothing paints it').toBeVisible({ timeout: 30_000 });
+		await expect(band, 'one band for the one peer with a selection').toHaveCount(1);
+		const bandPaint = await band.first().evaluate(el => {
+			const s = getComputedStyle(el);
+			return { background: s.backgroundColor, height: el.getBoundingClientRect().height };
+		});
+		expect(bandPaint.background, 'the selection class has no theme rule, so the band is drawn invisibly').not.toBe('rgba(0, 0, 0, 0)');
+		expect(bandPaint.height, 'the band element has no height to see').toBeGreaterThan(0);
 
 		// The file-scoped rule on the drawing edge: a second peer, on another file, in
 		// the same session, must add nothing to this editor. Without this, "paint every
@@ -1744,6 +1776,38 @@ test('a peer who is reading a file has a rect and a caret drawn in the editor', 
 		// every frame, so one lost frame is not an excuse for an unchanged count.
 		await wb.window.waitForTimeout(6_000);
 		await expect(painted, 'a peer who is in another file was painted in this one').toHaveCount(before);
+
+		// The follow camera (H5). `follow.ts` did the arithmetic and had no caller:
+		// the controller handed the paint `initialFollow()` and `followedCursor:
+		// null`, so the camera could not move no matter what the peer did. Clicking
+		// the peer's chip is the door; the observable consequence is this window's
+		// own scroll position — the same DOM (`view-line`) whether the camera moved
+		// or did not, and unreadable by any unit test with a fake editor.
+		const viewLines = wb.window.locator('.part.editor .view-lines .view-line');
+		const topRow = async (): Promise<number> => {
+			const m = /row(\d+)/.exec((await viewLines.first().innerText()).trim());
+			return m ? Number(m[1]) : -1;
+		};
+		// Precondition with a name: line 55 (row53) is off screen while the camera
+		// sits at the top, or a follow scroll has nothing to do and every assertion
+		// below passes for the wrong reason.
+		await expect(viewLines.filter({ hasText: 'row53' }), 'the window already shows line 55, so the follow camera has nothing to chase — the window must be shorter than the 61-line document').toHaveCount(0);
+		await wb.window.locator('.pidux-actor[data-actor-id="peer-1"]').first().click();
+		peerCursor = { line: 55, character: 0 };
+		publish();
+		await expect(viewLines.filter({ hasText: 'row53' }), 'the followed peer moved to line 55 and the camera stayed put — computeFollowScroll has no caller').toHaveCount(1, { timeout: 30_000 });
+		await expect
+			.poll(topRow, { timeout: 30_000, message: 'the camera never moved: the top line is still the top of the document' })
+			.toBeGreaterThanOrEqual(20);
+		// Second click, same chip: let go. The peer now walks to the last line and
+		// the top of the window must not budge across three beats of the publish
+		// loop — `stopFollowing` must have a caller, not just a unit test.
+		await wb.window.locator('.pidux-actor[data-actor-id="peer-1"]').first().click();
+		const parked = await topRow();
+		peerCursor = { line: 61, character: 0 };
+		publish();
+		await wb.window.waitForTimeout(6_000);
+		expect(await topRow(), 'the camera kept following after the unfollow click').toBe(parked);
 
 		// And the positive control for that rule: open the file the second peer says it
 		// is reading, and it must be drawn THERE. "Draws nothing, anywhere" satisfies every

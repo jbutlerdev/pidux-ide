@@ -25,10 +25,11 @@ import {
 	buildPresenceFrame,
 	type PresenceBook,
 } from '../../../src/vs/workbench/contrib/pidux/browser/presenceOverlay/actorMap.js';
-import { initialFollow } from '../../../src/vs/workbench/contrib/pidux/browser/presenceOverlay/follow.js';
+import { initialFollow, notePointerMove, startFollowing } from '../../../src/vs/workbench/contrib/pidux/browser/presenceOverlay/follow.js';
 import {
 	PRESENCE_CARET_CLASS,
 	PRESENCE_RECT_CLASS,
+	PRESENCE_SELECTION_CLASS,
 	planPresenceOverlay,
 	presenceColorSlot,
 	wireFileForPath,
@@ -206,4 +207,152 @@ test('a drawn colour is always one of the palette slots the theme registers', ()
 	assert.equal(presenceColorSlot('#9ece6a', 'amy'), PRESENCE_PALETTE.indexOf('#9ece6a'), 'an advertised palette colour keeps its own slot');
 	assert.equal(presenceColorSlot('#ff0000', 'amy'), presenceColorSlot('#ff0000', 'amy'), 'stable: the same peer keeps the colour it was assigned');
 	assert.equal(presenceColorSlot('nonsense', 'amy'), presenceColorSlot('nonsense', 'amy'), 'a junk colour still gets a stable slot from the id');
+});
+
+// ─── the selection band (H2) ─────────────────────────────────────────────────
+//
+// `planPresenceOverlay` used to read a peer's `selection` for nothing but the
+// hover string, so a peer who dragged a range painted a caret and no band —
+// and `RemoteCursor.isEmptySelection` was computed by the fold and never read
+// on the drawing path. Delete the band block in `presencePlan.ts` and the first
+// two tests here go red; flip `isEmptySelection` into a constant `false` and
+// the second one does.
+
+function withSelection(id: string, cursor: { line: number; character: number }, start: { line: number; character: number }, end: { line: number; character: number }, color?: string): PresenceBook {
+	return reducePresence(emptyPresence(), {
+		type: 'presence_update',
+		data: {
+			actor: { id, name: id.charAt(0).toUpperCase() + id.slice(1), kind: 'human', color },
+			file: 'src/a.ts',
+			cursor,
+			selection: { start, end },
+		},
+	}, T0);
+}
+
+test('a peer who dragged a selection gets a band in the selection class, not only a caret', () => {
+	const book = withSelection('amy', { line: 12, character: 4 }, { line: 12, character: 4 }, { line: 12, character: 18 }, '#9ece6a');
+	const plan = planPresenceOverlay({ ...editorSnapshot({ maxLine: 200, lineCount: 200 }), book });
+
+	const band = plan.decorations.find(d => d.className.startsWith(`${PRESENCE_SELECTION_CLASS}-`));
+	assert.ok(band, `the peer's selection never became a band (got ${JSON.stringify(plan.decorations)})`);
+	assert.equal(band!.startLineNumber, 12);
+	assert.equal(band!.startColumn, 5, 'the wire is 0-based, Monaco is 1-based');
+	assert.equal(band!.endColumn, 19, 'the band ends where the selection ends, not one short');
+	assert.equal(band!.isWholeLine, false, 'a band is the dragged columns, not the whole line');
+	assert.match(band!.className, /^pidux-presence-selection-\d+$/, 'a class the theme participant registers');
+	assert.equal(band!.className, `${PRESENCE_SELECTION_CLASS}-${PRESENCE_PALETTE.indexOf('#9ece6a')}`, 'the same palette slot as the peer caret');
+	assert.match(band!.hoverText, /amy is selecting here/i);
+
+	const caret = plan.decorations.find(d => d.className.startsWith(`${PRESENCE_CARET_CLASS}-`));
+	assert.ok(caret, 'the caret stays — the band adds, it does not replace');
+	assert.match(caret!.hoverText, / is selecting here$/, 'and it knows the peer is selecting');
+});
+
+test('an empty selection paints no band — this is where isEmptySelection finally gets read', () => {
+	const book = withSelection('amy', { line: 12, character: 4 }, { line: 12, character: 4 }, { line: 12, character: 4 });
+	const plan = planPresenceOverlay({ ...editorSnapshot({ maxLine: 200, lineCount: 200 }), book });
+
+	assert.ok(
+		!plan.decorations.some(d => d.className.startsWith(`${PRESENCE_SELECTION_CLASS}-`)),
+		'a peer who put a caret down without dragging must not blur the line under it',
+	);
+	const caret = plan.decorations.find(d => d.className.startsWith(`${PRESENCE_CARET_CLASS}-`));
+	assert.ok(caret);
+	assert.match(caret!.hoverText, / is here$/, 'and the hover stops claiming a selection that is not there');
+});
+
+test('a multi-line band spans the lines and clamps to the document actually open', () => {
+	const book = withSelection('amy', { line: 9, character: 6 }, { line: 4, character: 10 }, { line: 9, character: 6 });
+	const plan = planPresenceOverlay({ ...editorSnapshot({ maxLine: 200, lineCount: 200 }), book });
+	const band = plan.decorations.find(d => d.className.startsWith(`${PRESENCE_SELECTION_CLASS}-`));
+	assert.ok(band);
+	assert.equal(band!.startLineNumber, 4);
+	assert.equal(band!.startColumn, 11);
+	assert.equal(band!.endLineNumber, 9);
+	assert.equal(band!.endColumn, 7);
+
+	// A document that has since shrunk: the band is clamped, not refused…
+	const clipped = planPresenceOverlay({ ...editorSnapshot({ maxLine: 200, lineCount: 6 }), book });
+	const clamped = clipped.decorations.find(d => d.className.startsWith(`${PRESENCE_SELECTION_CLASS}-`));
+	assert.ok(clamped, 'some of the selection is still on screen');
+	assert.equal(clamped!.endLineNumber, 6, 'clamped to model.getLineCount()');
+
+	// …and a selection entirely below the end paints nothing.
+	const below = withSelection('amy', { line: 400, character: 0 }, { line: 400, character: 2 }, { line: 405, character: 4 });
+	const stale = planPresenceOverlay({ ...editorSnapshot({ maxLine: 200, lineCount: 200 }), book: below });
+	assert.ok(
+		!stale.decorations.some(d => d.className.startsWith(`${PRESENCE_SELECTION_CLASS}-`)),
+		'a band for lines this document no longer has is the leak that reads as a ghost peer',
+	);
+});
+
+test('a band follows the file-scoped rule: a peer who left the file is not banded here', () => {
+	const inB = reducePresence(withSelection('amy', { line: 12, character: 2 }, { line: 12, character: 2 }, { line: 12, character: 9 }), {
+		type: 'presence_update',
+		data: { actor: { id: 'amy', name: 'Amy', kind: 'human' }, file: 'src/b.ts' },
+	}, T0);
+	const plan = planPresenceOverlay({ ...editorSnapshot({ maxLine: 200, lineCount: 200 }), book: inB });
+	assert.deepEqual(plan.decorations, [], 'the fold moved them; the planner must not paint them anyway');
+});
+
+// ─── the follow camera (H5) ──────────────────────────────────────────────────
+//
+// `follow.ts` was green for months with no caller because the controller handed
+// the paint `initialFollow()` and `followedCursor: null`. These cases drive the
+// whole decision through the planner the controller actually calls: delete the
+// `scroll: paint.scroll` pass-through (or hardcode it to null, the original
+// bug) and the 'follow' case here goes red.
+
+test('following a peer hands the controller follow.ts scroll decision, untouched', () => {
+	const book = withPeer(emptyPresence(), 'amy', 'src/a.ts', null, { line: 50, character: 0 });
+	const plan = planPresenceOverlay({
+		...editorSnapshot({ maxLine: 200, lineCount: 200 }),
+		book,
+		follow: startFollowing(initialFollow(), 'amy', T0),
+		followedCursor: { line: 50, character: 0 },
+	});
+
+	assert.ok(plan.scroll, 'the peer is far outside the comfort band, so there is a scroll to apply');
+	assert.equal(plan.scroll!.reason, 'follow');
+	assert.equal(plan.scroll!.topLine, 34, '50 - round(41 * 0.4): the arithmetic is follow.ts DEFAULT_TARGET_FRACTION on the 10..50 viewport, not the planner re-deciding');
+});
+
+test('an unfollowed editor gets no scroll — the camera does not move on its own', () => {
+	const book = withPeer(emptyPresence(), 'amy', 'src/a.ts', null, { line: 50, character: 0 });
+	const plan = planPresenceOverlay({ ...editorSnapshot({ maxLine: 200, lineCount: 200 }), book });
+
+	assert.equal(plan.scroll, null, 'nobody is followed');
+});
+
+test('a followed peer comfortably on screen keeps the camera where it is', () => {
+	const plan = planPresenceOverlay({
+		...editorSnapshot({ maxLine: 200, lineCount: 200 }),
+		follow: startFollowing(initialFollow(), 'amy', T0),
+		followedCursor: { line: 25, character: 0 },
+	});
+
+	assert.equal(plan.scroll!.reason, 'keep', 'inside the comfort band, follow.ts holds and the controller must not scroll');
+	assert.equal(plan.scroll!.topLine, 10, 'the current top, not a target');
+});
+
+test('the person moving the mouse suspends the follow camera', () => {
+	const plan = planPresenceOverlay({
+		...editorSnapshot({ maxLine: 200, lineCount: 200 }),
+		follow: notePointerMove(startFollowing(initialFollow(), 'amy', T0), T0),
+		followedCursor: { line: 50, character: 0 },
+	});
+
+	assert.equal(plan.scroll!.reason, 'mouse-break', 'any explicit move by the person wins over the peer until breakMs passes');
+	assert.equal(plan.scroll!.topLine, 10, 'hands off means the top does not move');
+});
+
+test('follow without a cursor has nothing to chase', () => {
+	const plan = planPresenceOverlay({
+		...editorSnapshot({ maxLine: 200, lineCount: 200 }),
+		follow: startFollowing(initialFollow(), 'amy', T0),
+		followedCursor: null,
+	});
+
+	assert.equal(plan.scroll!.reason, 'no-cursor', 'the followed peer is in another file or has no caret; the camera holds');
 });
