@@ -34,3 +34,28 @@ test('the notice is only for a shell this machine started', () => {
 		assert.equal(isMachineLocalShell(c.launch), c.want, c.because);
 	}
 });
+
+test('a shell restored after a window reload is machine-local', () => {
+	// Window restore rebuilds a shell from `{ attachPersistentProcess }` alone — no executable —
+	// so the old rule ("warn iff an executable was named") classified it as remote and the notice
+	// never fired. That is the worst case for the notice to miss: a reloaded window shows a prompt
+	// that looks exactly like the one the person was using, on whichever box the daemon runs on.
+	assert.strictEqual(isMachineLocalShell({ attachPersistentProcess: { id: 4, pid: 900 } }), true);
+});
+
+test('a shell that names an executable and also reattaches is still one local shell', () => {
+	// Both reasons point the same way, and the caller spends its one notice per window on a
+	// boolean — so the two reasons must not be able to multiply into two warnings.
+	assert.strictEqual(isMachineLocalShell({ executable: '/bin/bash', attachPersistentProcess: {} }), true);
+});
+
+test('a pty-backed shell with neither field is the daemon box, not a local lie', () => {
+	// pidux's own remote terminal: no executable was ever named and nothing is reattached to it,
+	// and it is the one shell in the window that genuinely is the daemon's machine.
+	assert.strictEqual(isMachineLocalShell({}), false);
+});
+
+test('an empty executable is not a named shell', () => {
+	// Only pty-backed terminals look like this; an empty string must not read as "local".
+	assert.strictEqual(isMachineLocalShell({ executable: '' }), false);
+});
