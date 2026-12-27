@@ -1590,6 +1590,185 @@ test('a peer that publishes a cursor shows up in the presence pane', async () =>
 	}
 });
 
+/**
+ * The overlay, not the pane.
+ *
+ * The pane above this test is the reason it exists: `.pidux-actor[data-actor-id]` is
+ * drawn from the folded presence book by `groupByFile`, and it was green for a year
+ * while `paintPresence()` — the function that puts a peer's reading rect and caret
+ * *into the editor* — had no caller at all. A book can be perfectly folded and the
+ * screen still empty, so nothing that reads the pane can attest to the overlay. This
+ * asserts the nodes Monaco itself puts in the DOM: `DecorationsOverlay` renders every
+ * `IEditorDecorationsCollection` entry with a `className` as a `<div class="cdr …">`
+ * in `.view-overlays` (src/vs/editor/browser/viewParts/decorations/decorations.ts),
+ * one per covered line, which no unit test with a fake book can produce.
+ *
+ * It also asserts the two things that make a drawn peer *visible* rather than merely
+ * present: the class carries a theme rule (an unstyled decoration is an invisible
+ * peer, the same symptom as no wiring), and only the peers of the file being painted
+ * are drawn (the file-scoped rule on the drawing edge).
+ */
+test('a peer who is reading a file has a rect and a caret drawn in the editor', async () => {
+	// 60 lines so the peer's rect is a band inside the document rather than all of it,
+	// and every line has content: an empty line renders no decoration element, so a
+	// rect that landed on one would be invisible for a reason nobody meant to test.
+	const body = Array.from({ length: 60 }, (_, i) => `export const row${i} = ${i};`).join('\n');
+	const other = Array.from({ length: 35 }, (_, i) => `export const other${i} = ${i};`).join('\n');
+	const a = await startServer('presence-overlay', {
+		files: {
+			'src/a.ts': `export const openedFromTheDaemon = 0;\n${body}\n`,
+			// The other peer's document: it has to exist, because "a peer on another file
+			// is not painted here" is only a real rule if that peer IS painted there.
+			'src/other.ts': `export const theOtherFile = 0;\n${other}\n`,
+		},
+	});
+	let repeat: ReturnType<typeof setInterval> | undefined;
+	const created = await api(a, 'POST', '/api/sessions', { cwd: a.root, name: 'overlay session' });
+	const sessionId = created.json.id as string;
+	// The overlay keys a peer by the path under the SESSION cwd and the document by the
+	// workspace folder; the two strings have to agree or `wireFileForPath` says "no
+	// file" and nothing is drawn. Say which one moved if they do not.
+	const session = await api(a, 'GET', `/api/sessions/${sessionId}`);
+	expect(session.json.cwd, `the daemon resolved the session cwd to ${session.json.cwd}, not the folder the window opens ${a.root} from`).toBe(a.root);
+
+	const wb = await openWorkbench([a]);
+	try {
+		await waitForWorkbench(wb.window);
+		// Open the document the peer claims to be reading. Quick Open is the proven path
+		// in this file for a remote file, and it is done BEFORE the session row is
+		// clicked: clicking a row also opens the Chat view, and a quick input typed into
+		// a focused chat editor is a second way to lose the keystrokes.
+		await wb.window.keyboard.press('Control+P');
+		await wb.window.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 30_000 });
+		await wb.window.keyboard.type('a.ts');
+		const hits = wb.window.locator('.quick-input-widget .monaco-list-row');
+		// Enter decides on whichever row is highlighted, so wait for the list to hold
+		// exactly the one file — "a.ts somewhere in the results" would also accept a list
+		// that opened the wrong document.
+		await expect
+			.poll(async () => {
+				const shown = flat((await hits.allInnerTexts()).join('|'));
+				return shown.includes(flat('a.ts')) && !shown.includes(flat('other.ts')) ? 'ready' : shown.slice(0, 160);
+			}, { timeout: 60_000, message: 'Quick Open never listed src/a.ts on its own, so there is no document to paint' })
+			.toBe('ready');
+		await wb.window.keyboard.press('Enter');
+		await expect(editorText(wb.window)).toContainText('openedFromTheDaemon', { timeout: 90_000 });
+
+		await openPiduxPanel(wb.window);
+		// Aim the window at the session. The controller paints the aimed session and
+		// nothing else, so without this click the overlay is correctly empty — which is
+		// exactly the state a test must not mistake for a working overlay.
+		const row = wb.window.locator(`.pidux-row-session[data-session-id="${sessionId}"]`).first();
+		await expect(row, 'the session the peer publishes into is not in the pane to be aimed at').toBeVisible({ timeout: 60_000 });
+		await row.click();
+		await expect(row).toHaveAttribute('data-selected', 'true');
+		// The click above opens the Chat view; a hidden editor has its lines, and their
+		// decoration nodes, un-rendered. Prove the document is still the one on screen.
+		await expect(editorText(wb.window)).toContainText('openedFromTheDaemon', { timeout: 30_000 });
+
+		const peer = new WebSocket(`${a.url}/ws?token=${encodeURIComponent(a.token)}`);
+		await new Promise<void>((resolve, reject) => {
+			peer.addEventListener('open', () => resolve(), { once: true });
+			peer.addEventListener('error', e => reject(new Error(`peer socket: ${String(e)}`)), { once: true });
+		});
+		// Lines 4..7 — inside what the editor renders, because Monaco only puts visible
+		// lines in the DOM and a rect nobody can scroll to is not a visible peer.
+		const publish = () => peer.send(JSON.stringify({
+			type: 'presence', session_id: sessionId,
+			actor: { id: 'peer-1', name: 'Remote Amy', kind: 'human', color: '#ff0000' },
+			file: 'src/a.ts', cursor: { line: 5, character: 2 },
+			viewport: { start_line: 4, end_line: 7 },
+		}));
+		publish();
+		// Presence is level-triggered and the hub can recycle a dud socket: keep saying it.
+		repeat = setInterval(publish, 2_000);
+		// The control, read from the daemon rather than the screen: if the daemon's own
+		// table has the rect and the editor does not, the overlay is what failed. Without
+		// it, "the hub socket never attached" and "paintPresence is not called" look
+		// identical — which is exactly how the latter survived a year.
+		await expect.poll(async () => {
+			const snap = await api(a, 'GET', `/api/presence?session=${encodeURIComponent(sessionId)}`);
+			const me = (snap.json?.actors ?? []).find((x: any) => x?.actor?.id === 'peer-1');
+			return me?.file === 'src/a.ts' && me?.viewport?.start_line === 4 && me?.viewport?.end_line === 7
+				? 'there' : `${me ? `file=${me.file} viewport=${JSON.stringify(me.viewport)}` : 'absent'}`;
+		}, { timeout: 30_000, interval: 1_000, message: 'the daemon never held the peer\'s reading rect, so the editor could not draw it' })
+			.toBe('there');
+
+		const overlays = wb.window.locator('.part.editor .view-overlays');
+		const rect = overlays.locator('[class*="pidux-presence-rect-"]');
+		// The budget covers one dud-socket recycling (the hub's first-frame watchdog is
+		// at 40s), so a slow socket reads as slow rather than as an empty overlay.
+		await expect(rect.first(), 'a peer who published a viewport has no reading rect in the editor — the pane can be full while the overlay is empty').toBeVisible({ timeout: 150_000 });
+		await expect(rect, 'the rect is the four lines the peer said it was reading, one element per line').toHaveCount(4);
+		const caret = overlays.locator('[class*="pidux-presence-caret-"]');
+		await expect(caret.first(), 'a peer who published a cursor has no caret in the editor').toBeVisible({ timeout: 30_000 });
+		await expect(caret, 'one caret for one peer').toHaveCount(1);
+
+		// Present is not visible: a decoration class with no rule behind it is an
+		// invisible peer, which is the same symptom as `paintPresence` having no caller.
+		const rectPaint = await rect.first().evaluate(el => {
+			const s = getComputedStyle(el);
+			return { background: s.backgroundColor, height: el.getBoundingClientRect().height };
+		});
+		expect(rectPaint.background, 'the rect class has no theme rule, so the peer is drawn invisibly').not.toBe('rgba(0, 0, 0, 0)');
+		expect(rectPaint.height, 'the rect element has no height to see').toBeGreaterThan(0);
+		const caretPaint = await caret.first().evaluate(el => getComputedStyle(el).borderLeftWidth);
+		expect(caretPaint, 'the caret class has no border rule, so the peer is drawn invisibly').not.toBe('0px');
+
+		// The file-scoped rule on the drawing edge: a second peer, on another file, in
+		// the same session, must add nothing to this editor. Without this, "paint every
+		// actor in the book" passes every assertion above. The daemon is the arbiter that
+		// the stranger really arrived — an assertion about an absent frame passes
+		// vacuously, so "nothing was drawn" only means something once the daemon's own
+		// presence table says the frame is there to be drawn.
+		const stranger = () => peer.send(JSON.stringify({
+			type: 'presence', session_id: sessionId,
+			actor: { id: 'peer-2', name: 'Remote Bob', kind: 'human', color: '#00ff00' },
+			file: 'src/other.ts', cursor: { line: 2, character: 1 },
+			viewport: { start_line: 1, end_line: 30 },
+		}));
+		const keepPublishing = () => { publish(); stranger(); };
+		clearInterval(repeat);
+		repeat = setInterval(keepPublishing, 2_000);
+		stranger();
+		const painted = overlays.locator('[class*="pidux-presence-"]');
+		const before = await painted.count();
+		await expect.poll(async () => {
+			const snap = await api(a, 'GET', `/api/presence?session=${encodeURIComponent(sessionId)}`);
+			const actors: any[] = snap.json?.actors ?? [];
+			const me = actors.find(x => x?.actor?.id === 'peer-2');
+			return me && me.file === 'src/other.ts' && me.viewport?.start_line === 1 ? 'there' : `${me ? me.file : 'absent'}`;
+		}, { timeout: 30_000, interval: 1_000, message: 'the daemon never took the second peer\'s frame, so "nothing was drawn" would prove nothing' })
+			.toBe('there');
+		// Enough beats that a leak would have arrived: the fold repaints the editor on
+		// every frame, so one lost frame is not an excuse for an unchanged count.
+		await wb.window.waitForTimeout(6_000);
+		await expect(painted, 'a peer who is in another file was painted in this one').toHaveCount(before);
+
+		// And the positive control for that rule: open the file the second peer says it
+		// is reading, and it must be drawn THERE. "Draws nothing, anywhere" satisfies every
+		// negative assertion in this test and is the very defect the pane could not see.
+		// Focus belongs to the editor before the palette is summoned: the session-row
+		// click above left it in the Chat view's input, and a chord typed there is the
+		// keystroke that never reaches the workbench.
+		await wb.window.locator('.part.editor .monaco-editor').first().click({ position: { x: 120, y: 40 } });
+		await wb.window.keyboard.press('Control+P');
+		await wb.window.locator('.quick-input-widget').first().waitFor({ state: 'visible', timeout: 30_000 });
+		await wb.window.keyboard.type('other.ts');
+		await expect
+			.poll(async () => flat((await wb.window.locator('.quick-input-widget .monaco-list-row').allInnerTexts()).join('|')),
+				{ timeout: 60_000, message: 'Quick Open never listed src/other.ts, so the positive control has nothing to open' })
+			.toContain(flat('other.ts'));
+		await wb.window.keyboard.press('Enter');
+		await expect(editorText(wb.window)).toContainText('theOtherFile', { timeout: 90_000 });
+		await expect(rect.first(), 'the peer reading src/other.ts is not drawn in it — the file-scoped rule is really "draw nothing"').toBeVisible({ timeout: 60_000 });
+		await expect(caret.first(), 'the peer reading src/other.ts has no caret there').toBeVisible({ timeout: 30_000 });
+	} finally {
+		clearInterval(repeat);
+		await wb.close();
+	}
+});
+
 test('with no servers configured the panel names the setting to fix', async () => {
 	const a = await startServer('noserver');
 	const second = await openWorkbenchWithNoServers([a]);
