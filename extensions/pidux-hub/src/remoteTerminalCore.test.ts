@@ -10,6 +10,7 @@ import { test } from 'node:test';
 
 import {
   controlFrameFromText,
+  ioTicketUrl,
   pickTerminalTarget,
   terminalFailure,
   terminalSocketUrl,
@@ -121,10 +122,28 @@ test('output bytes are not confused with control frames', () => {
 
 test('the io socket speaks the scheme the daemon is served over', () => {
   const cases: Array<{ name: string; base: string; want: string }> = [
-    { name: 'plain http becomes ws', base: 'http://10.0.0.5:8790', want: 'ws://10.0.0.5:8790/api/terminals/abc/io?token=t%2B1' },
-    { name: 'https becomes wss, and a token with + survives', base: 'https://build.example:8791', want: 'wss://build.example:8791/api/terminals/abc/io?token=t%2B1' },
+    { name: 'plain http becomes ws', base: 'http://10.0.0.5:8790', want: 'ws://10.0.0.5:8790/api/terminals/abc/io?ticket=t%2B1' },
+    { name: 'https becomes wss, and a ticket with + survives', base: 'https://build.example:8791', want: 'wss://build.example:8791/api/terminals/abc/io?ticket=t%2B1' },
   ];
   for (const c of cases) {
     assert.equal(terminalSocketUrl(c.base, 'abc', 't+1'), c.want, c.name);
   }
+});
+
+// The guard this whole shape exists for: the daemon's bearer token must never appear in a URL.
+// Reintroducing `?token=` in terminalSocketUrl — or passing srv.token where the ticket goes —
+// turns these red, which is the point: a secret in a query string lands in every intermediary
+// access log between the window and the daemon.
+test('the io URL carries the ticket and never the token', () => {
+  const url = terminalSocketUrl('https://build.example:8791', 'abc/def', 'tick-et+2');
+  assert.ok(url.includes('?ticket=tick-et%2B2'), `ticket missing from ${url}`);
+  assert.ok(url.includes('/api/terminals/abc%2Fdef/io'), `id not encoded in ${url}`);
+  assert.ok(!url.includes('token'), `a token param crept into the io URL: ${url}`);
+});
+
+test('the ticket is minted over https with the id encoded, and carries no secret in its query', () => {
+  const url = ioTicketUrl('https://build.example:8791', 'abc/def');
+  assert.equal(url, 'https://build.example:8791/api/terminals/abc%2Fdef/io-ticket');
+  assert.ok(!url.includes('token'), `a token param crept into the mint URL: ${url}`);
+  assert.ok(!url.includes('?'), `the mint URL should carry no query at all: ${url}`);
 });

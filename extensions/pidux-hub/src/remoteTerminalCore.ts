@@ -137,25 +137,30 @@ export function controlFrameFromText(text: string): TerminalControl | undefined 
 }
 
 /**
- * The io socket for a terminal. Browser WebSockets cannot set an Authorization header, so the
- * token rides in the query — the same accommodation the hub socket makes (hubManager builds
- * `/ws?token=…`). http→ws and https→wss, because a daemon behind a reverse proxy is the normal
- * deployment and getting this wrong costs a shell that hangs instead of failing.
+ * The io socket for a terminal, opened with a one-shot ticket — never the bearer token.
  *
- * shortcut: this token is a full daemon credential (fs writes, exec, sessions) and it sits in the
- * request line, which every intermediary in that normal deployment — nginx on NPM, Cloudflare
- * Access — writes to its access log. The daemon's own journal is clean (it logs
- * `path.Clean(r.URL.Path)`, no query), so today the exposure is whoever can read the proxy logs.
- * Upgrade by ending the token's journey rather than hiding it: a one-shot, short-lived ticket
- * (`POST /api/terminals/{id}/io-ticket` → `?ticket=…`), or `vscode.window.createWebSocket`, whose
- * `connect(headers)` can carry Authorization properly. Do it for `/ws?token=…` in the same change —
- * the two share the reason and the fix.
+ * Browser WebSockets cannot set an Authorization header, which is how the token ended up in the
+ * query in the first place, sitting in the request line that every intermediary (nginx on NPM,
+ * Cloudflare Access) writes to its access log. The token's journey now ends at
+ * `POST /api/terminals/{id}/io-ticket`, a normal authenticated fetch that carries it in the
+ * header; this URL carries a random ticket that is scoped to one terminal, expires in seconds,
+ * and works once. A logged io URL therefore buys a reader nothing. (`/ws?token=…` still takes the
+ * token — see hubManager and the note on `authWS` in the daemon: packaged apps in the field dial
+ * it and cannot migrate in this change.)
+ *
+ * http→ws and https→wss, because a daemon behind a reverse proxy is the normal deployment and
+ * getting this wrong costs a shell that hangs instead of failing.
  */
-export function terminalSocketUrl(baseUrl: string, id: string, token: string): string {
+export function terminalSocketUrl(baseUrl: string, id: string, ticket: string): string {
   const wsBase = baseUrl.startsWith('https://')
     ? `wss://${baseUrl.slice('https://'.length)}`
     : baseUrl.startsWith('http://')
       ? `ws://${baseUrl.slice('http://'.length)}`
       : baseUrl;
-  return `${wsBase}/api/terminals/${encodeURIComponent(id)}/io?token=${encodeURIComponent(token)}`;
+  return `${wsBase}/api/terminals/${encodeURIComponent(id)}/io?ticket=${encodeURIComponent(ticket)}`;
+}
+
+/** Where the one-shot io ticket is minted — a plain fetch, so the bearer goes in the header. */
+export function ioTicketUrl(baseUrl: string, id: string): string {
+  return `${baseUrl}/api/terminals/${encodeURIComponent(id)}/io-ticket`;
 }
