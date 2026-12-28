@@ -13,13 +13,49 @@ rather than hidden.
 
    ```sh
    PIDUX_TOKEN="$(openssl rand -hex 16)" piduxd
-   # listens on 0.0.0.0:8790 by default (PIDUX_ADDR to change it); it serves the
-   # directories listed in ~/.config/pidux/config.json → { "fs_roots": ["/home/you/src/myrepo"] }
+   # listens on 0.0.0.0:8790 by default (PIDUX_ADDR to change it)
    ```
 
    Keep the token. It is the only thing between a stranger and your repositories, so
    treat it like a password and prefer `https://` (behind a reverse proxy or Cloudflare
    Access) over exposing the port.
+
+   **Then tell it which directories to serve.** This is the step that bites, because
+   `fs_roots` has **no environment variable** — every other setting above has a `PIDUX_*`
+   env override, this one does not. An env-only spawn gives you a daemon that answers
+   `/api/health`, logs you in, and lists sessions, while every `pidux://` folder in the
+   window stays dead. It is read from exactly one file: `$XDG_CONFIG_HOME/pidux/config.json`,
+   or `~/.config/pidux/config.json` when `XDG_CONFIG_HOME` is unset. A JSON object, with
+   the absolute directories as a string array under `fs_roots`:
+
+   ```sh
+   mkdir -p ~/.config/pidux
+   cat > ~/.config/pidux/config.json <<'EOF'
+   { "fs_roots": ["/home/you/src/myrepo"] }
+   EOF
+   ```
+
+   If the file already exists (the daemon writes one with a generated token on first
+   start), add the key to it. Either way **restart `piduxd` afterwards** — the config is
+   read once, at startup, and never re-read.
+
+   What a missing `fs_roots` looks like, so you recognise it instead of blaming the app:
+   the folder in the Explorer carries a `!` badge and lists nothing, `Ctrl+Shift+F` finds
+   nothing, and opening a file fails with `no configured root contains … (the daemon
+   exports: nothing)` in the developer console. The window never says "configure me" — the
+   daemon simply answers `{"roots":[]}` and every `/api/fs/*` read behind it is refused.
+   So confirm, on the daemon's own machine:
+
+   ```sh
+   curl -s -H "authorization: Bearer $PIDUX_TOKEN" http://127.0.0.1:8790/api/fs/roots
+   # {"roots":[]}                                          → config not read: wrong path, wrong key, or no restart
+   # {"roots":[{"path":"/home/you/src/myrepo","name":"myrepo"}]}  → the folder will mount
+   ```
+
+   Entries are absolute (a relative one resolves against the daemon's working directory,
+   which is a trap worth avoiding), `"/"` is refused — it would export the whole disk —
+   and a path is served by the longest root that contains it, so exporting both a project
+   and a subtree of it works.
 
 2. **This app.** One tarball, Linux x64, no installer and no Node needed:
 
