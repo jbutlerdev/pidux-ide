@@ -236,6 +236,8 @@ console.log('identity as shipped : commit=%s version=%s', String(shippedProduct.
 // artifact would have the update-notice check bless a real build against a fiction's
 // metadata. In CI the two are built by one job and this is free; run by hand against
 // a stale ~/pidux-beta it is the only thing that catches the mismatch.
+// shortcut: identity means commit only — a build-info.json with the same commit but a
+// different version is blessed; upgrade when a version-skew incident shows the notice can care.
 const identityMismatch = identityMismatchMessage({
 	publishedCommit: published.commit,
 	installedCommit: shippedProduct.commit,
