@@ -131,11 +131,11 @@ async function probe() {
 		PIDUX_ATTACHMENTS_DIR: path.join(run, 'attachments'), PIDUX_PI_BIN: '/bin/false',
 		XDG_CONFIG_HOME: path.join(run, 'config'),
 	} });
-	for (let i = 0; i < 60; i++) { if (await fetch(`http://127.0.0.1:${PORT}/api/health`).then(r => r.ok).catch(() => false)) break; await sleep(500); }
+	for (let i = 0; i < 60; i++) { if (await fetch(`http://127.0.0.1:${PORT}/api/health`).then(r => r.ok).catch(() => false)) { break; } await sleep(500); }
 	// Pin the launched build before any capture: images from an unidentified
 	// tree cannot be cited as evidence for any particular build.
 	const product = JSON.parse(fs.readFileSync(path.join(APP, 'resources', 'app', 'product.json'), 'utf8'));
-	if (!product.commit) fail('product.json of the launched app tree has no commit — not a pinned build');
+	if (!product.commit) { fail('product.json of the launched app tree has no commit — not a pinned build'); }
 	let daemonVer = 'unknown';
 	try { daemonVer = execFileSync(DAEMON, ['version'], { encoding: 'utf8', timeout: 10000 }).trim(); } catch (e) { daemonVer = `version subcommand failed: ${e?.message ?? e}`; }
 	console.log('IDENTITY app        :', product.commit, 'version', product.version, 'tree', APP);
@@ -148,7 +148,7 @@ async function probe() {
 	};
 	const TAG = path.basename(run).replace('probe-', '');
 	const created = await call('POST', '/api/sessions', { cwd: root, name: `probe run ${TAG}` });
-	if (created.status >= 300) throw new Error(`session create said ${created.status}`);
+	if (created.status >= 300) { throw new Error(`session create said ${created.status}`); }
 	const sessionId = created.json.id ?? created.json.session?.id;
 	console.log('daemon pid          :', daemon.pid, 'session', sessionId);
 
@@ -187,24 +187,24 @@ async function probe() {
 		let status = '';
 		for (let i = 0; i < 40; i++) {
 			status = await win.locator('.part.statusbar').innerText().catch(() => '');
-			if (status && !/no servers/i.test(status)) break;
+			if (status && !/no servers/i.test(status)) { break; }
 			await sleep(1000);
 		}
 		console.log('statusbar           :', JSON.stringify(status.replace(/\s+/g, ' ').slice(0, 120)));
 		// The hub's own words: which server count did it activate with?
-		const walk = (dir, depth) => { let out = []; if (depth > 6 || !fs.existsSync(dir)) return out;
-			for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, e.name); if (e.isDirectory()) out = out.concat(walk(p, depth + 1)); else if (/pidux/i.test(e.name)) out.push(p); } return out; };
+		const walk = (dir, depth) => { let out = []; if (depth > 6 || !fs.existsSync(dir)) { return out; }
+			for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, e.name); if (e.isDirectory()) { out = out.concat(walk(p, depth + 1)); } else if (/pidux/i.test(e.name)) { out.push(p); } } return out; };
 		for (const f of walk(path.join(run, 'logs'), 0)) {
 			console.log('HUBLOG', path.basename(f), ':', fs.readFileSync(f, 'utf8').split('\n').filter(l => /activate|server/i.test(l)).slice(0, 5).join(' || '));
 		}
-		if (/no servers/i.test(status)) throw new Error('the hub never connected to the daemon — statusbar still says "no servers"');
+		if (/no servers/i.test(status)) { throw new Error('the hub never connected to the daemon — statusbar still says "no servers"'); }
 	}
 
 	const revealPidux = async () => {
-		if (await win.locator('.pidux-list:not(:empty), .pidux-empty').first().isVisible().catch(() => false)) return;
+		if (await win.locator('.pidux-list:not(:empty), .pidux-empty').first().isVisible().catch(() => false)) { return; }
 		for (let i = 0; i < 4; i++) {
 			await win.locator('.part.activitybar a[aria-label*="pidux" i]').first().click().catch(() => { });
-			if (await win.locator('.pidux-list:not(:empty), .pidux-empty').first().waitFor({ state: 'visible', timeout: 4000 }).then(() => true, () => false)) break;
+			if (await win.locator('.pidux-list:not(:empty), .pidux-empty').first().waitFor({ state: 'visible', timeout: 4000 }).then(() => true, () => false)) { break; }
 		}
 	};
 	await revealPidux();
@@ -271,7 +271,7 @@ async function probe() {
 	} else {
 		await sleep(1500);
 		const seen = await win.locator('.monaco-editor').first().isVisible().catch(() => false);
-		if (!seen) throw new Error('quick-open said Enter but no editor appeared');
+		if (!seen) { throw new Error('quick-open said Enter but no editor appeared'); }
 	}
 	await win.locator('.monaco-editor').first().waitFor({ state: 'visible', timeout: 30000 });
 	await sleep(1500);
@@ -279,7 +279,7 @@ async function probe() {
 		.then(a => a.map(s => parseInt(s, 10)).filter(n => !Number.isNaN(n)));
 	const g0 = await gutter();
 	console.log('GUTTER open        :', JSON.stringify(g0.slice(0, 3)), '..', JSON.stringify(g0.slice(-2)));
-	if (!g0.includes(1)) fail('the tall file did not open at the top');
+	if (!g0.includes(1)) { fail('the tall file did not open at the top'); }
 	ok('TALL.md opened at line 1');
 
 	// ---- the peer ----
@@ -301,7 +301,7 @@ async function probe() {
 		for (let i = 0, n = await els.count(); i < n; i++) {
 			const b = await els.nth(i).boundingBox();
 			const num = parseInt((await els.nth(i).innerText()).trim(), 10);
-			if (b && !Number.isNaN(num)) out.set(num, b.y);
+			if (b && !Number.isNaN(num)) { out.set(num, b.y); }
 		}
 		return out;
 	};
@@ -323,7 +323,7 @@ async function probe() {
 		const out = [];
 		for (let i = 0, n = await els.count(); i < n; i++) {
 			const b = await els.nth(i).boundingBox();
-			if (!b) continue;
+			if (!b) { continue; }
 			// Monaco's ViewOverlays duplicates every decoration node into a second
 			// .view-overlays container for z-order (measured: 4 rect bands match 8
 			// nodes), so identity is the box itself, not the DOM node.
@@ -389,11 +389,11 @@ async function probe() {
 	}
 	ok('peer rect: bands tile gutter lines 4..7 exactly (wrap-aware)');
 	const carets = await overlayBoxes('caret');
-	if (carets.length !== 1) fail(`expected exactly one peer caret, saw ${carets.length}`);
+	if (carets.length !== 1) { fail(`expected exactly one peer caret, saw ${carets.length}`); }
 	{
 		const tops = await gutterLineTops();
 		const want = tops.get(5);
-		if (want === undefined || Math.abs(carets[0].y - want) > 1) fail(`the caret is not on the cursor's line 5: caret y ${carets[0].y}, gutter line 5 top ${want}`);
+		if (want === undefined || Math.abs(carets[0].y - want) > 1) { fail(`the caret is not on the cursor's line 5: caret y ${carets[0].y}, gutter line 5 top ${want}`); }
 	}
 	ok('peer caret: one caret on the gutter line 5');
 	await sleep(800);
@@ -416,9 +416,9 @@ async function probe() {
 	}
 	const tops1 = await gutterLineTops();
 	const bands = await overlayBoxes('selection');
-	if (bands.length !== 1) fail(`expected one selection band on line 5, saw ${bands.length}`);
-	if (tops1.get(5) === undefined || Math.abs(bands[0].y - tops1.get(5)) > 1) fail(`the selection band is not on the selected line 5: band y ${bands[0].y}, gutter line 5 top ${tops1.get(5)}`);
-	if (bands[0].width < carets[0].width * 3) fail(`the "selection band" is caret-thin (${bands[0].width}px vs caret ${carets[0].width}px) — a drag must read as a band`);
+	if (bands.length !== 1) { fail(`expected one selection band on line 5, saw ${bands.length}`); }
+	if (tops1.get(5) === undefined || Math.abs(bands[0].y - tops1.get(5)) > 1) { fail(`the selection band is not on the selected line 5: band y ${bands[0].y}, gutter line 5 top ${tops1.get(5)}`); }
+	if (bands[0].width < carets[0].width * 3) { fail(`the "selection band" is caret-thin (${bands[0].width}px vs caret ${carets[0].width}px) — a drag must read as a band`); }
 	ok(`selection band: one band on the gutter line 5, ${Math.round(bands[0].width)}px wide (≥3x the caret)`);
 	await sleep(800);
 	await grab('probe-peer-selection-band');
@@ -448,14 +448,14 @@ async function probe() {
 		}
 		await sleep(1000);
 	}
-	if (!following) fail('no beat ever said this window follows peer-1 — the chip click never reached the presence controller');
+	if (!following) { fail('no beat ever said this window follows peer-1 — the chip click never reached the presence controller'); }
 	ok('follow chip: the daemon says this window follows peer-1');
 	frame = { file: 'TALL.md', cursor: { line: 240, character: 6 }, viewport: { start_line: 235, end_line: 275 } };
 	beat();
 	let gAfter = gBefore;
 	const viewLineTop = async () => (await win.locator('.part.editor .view-lines .view-line').first().innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
 	let topLine = '';
-	for (let i = 0; i < 40; i++) { beat(); topLine = await viewLineTop(); gAfter = await gutter(); if (/line 2[0-9][0-9]/.test(topLine)) break; await sleep(700); }
+	for (let i = 0; i < 40; i++) { beat(); topLine = await viewLineTop(); gAfter = await gutter(); if (/line 2[0-9][0-9]/.test(topLine)) { break; } await sleep(700); }
 	console.log('GUTTER before      :', JSON.stringify(gBefore.slice(0, 3)), '..', JSON.stringify(gBefore.at(-1)));
 	console.log('GUTTER after follow:', JSON.stringify(gAfter.slice(0, 3)), '..', JSON.stringify(gAfter.at(-1)));
 	console.log('top view-line      :', JSON.stringify(topLine.slice(0, 60)));
@@ -464,8 +464,8 @@ async function probe() {
 	// > 50, not "≈ target": the exact target is follow.ts's arithmetic on a
 	// viewport height this probe cannot know; any camera that followed the peer
 	// to line 240 has the top well past line 50, and a no-op stays at 1.
-	if (!/line 2[0-9][0-9]/.test(topLine)) fail(`the follow camera never moved: top line still ${JSON.stringify(topLine)}`);
-	if (!(gAfter[0] > 50 && gAfter[0] > gBefore[0])) fail(`the top gutter line is ${gAfter[0]} after following to line 240 — expected > 50 and > the pre-follow ${gBefore[0]} (camera-moved vs everything-fits)`);
+	if (!/line 2[0-9][0-9]/.test(topLine)) { fail(`the follow camera never moved: top line still ${JSON.stringify(topLine)}`); }
+	if (!(gAfter[0] > 50 && gAfter[0] > gBefore[0])) { fail(`the top gutter line is ${gAfter[0]} after following to line 240 — expected > 50 and > the pre-follow ${gBefore[0]} (camera-moved vs everything-fits)`); }
 	ok(`follow camera: top row moved ${gBefore[0]} → ${gAfter[0]} (> 50) on the 300-line file`);
 	await sleep(800);
 	await grab('probe-follow-camera-tall');
@@ -473,22 +473,22 @@ async function probe() {
 	// (a) the remote terminal showing the ppid proof
 	await runPalette('>pidux: Open a terminal on the remote folder');
 	let termText = '';
-	for (let i = 0; i < 30; i++) { termText = (await win.locator('.xterm-rows').first().innerText().catch(() => '')).replace(/\s+/g, ' '); if (termText.trim().length > 0) break; await sleep(1000); }
-	if (!termText.trim()) fail('no terminal rows appeared');
+	for (let i = 0; i < 30; i++) { termText = (await win.locator('.xterm-rows').first().innerText().catch(() => '')).replace(/\s+/g, ' '); if (termText.trim().length > 0) { break; } await sleep(1000); }
+	if (!termText.trim()) { fail('no terminal rows appeared'); }
 	await win.locator('.xterm-helper-textarea').first().click({ timeout: 8000 }).catch(() => { });
 	await win.keyboard.type('echo ppid=$PPID\n', { delay: 12 });
 	for (let i = 0; i < 30; i++) {
 		termText = (await win.locator('.xterm-rows').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
-		if (termText.includes(`ppid=${String(daemon.pid)}`)) break;
+		if (termText.includes(`ppid=${String(daemon.pid)}`)) { break; }
 		await sleep(1000);
 	}
 	console.log('TERMINAL text      :', JSON.stringify(termText.slice(-200)));
-	if (!termText.includes(`ppid=${String(daemon.pid)}`)) fail(`terminal never echoed ppid=${daemon.pid}`);
+	if (!termText.includes(`ppid=${String(daemon.pid)}`)) { fail(`terminal never echoed ppid=${daemon.pid}`); }
 	ok(`remote terminal: echo ppid=$PPID → ${daemon.pid} (the daemon's own child)`);
 	await sleep(800);
 	await grab('probe-terminal-ppid');
 
-	if (shots.length !== 4) fail(`expected 4 screenshots, captured ${shots.length}`);
+	if (shots.length !== 4) { fail(`expected 4 screenshots, captured ${shots.length}`); }
 	console.log('work kept           :', run);
 }
 
@@ -501,7 +501,7 @@ try {
 
 // Teardown: best effort, every step on its own, never fatal — the verdict was
 // already decided by the asserts above.
-try { if (keepAlive) clearInterval(keepAlive); } catch { }
+try { if (keepAlive) { clearInterval(keepAlive); } } catch { }
 try { peer?.close(); } catch { }
 try {
 	const closing = app?.close().catch(() => { });
