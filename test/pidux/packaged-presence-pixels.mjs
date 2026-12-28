@@ -328,7 +328,7 @@ async function probe() {
 			// .view-overlays container for z-order (measured: 4 rect bands match 8
 			// nodes), so identity is the box itself, not the DOM node.
 			if (!out.some(u => Math.abs(u.y - b.y) <= 1 && Math.abs(u.x - b.x) <= 1
-				&& Math.abs(u.width - b.width) <= 1 && Math.abs(u.height - b.height) <= 1)) out.push(b);
+				&& Math.abs(u.width - b.width) <= 1 && Math.abs(u.height - b.height) <= 1)) { out.push(b); }
 		}
 		return out.sort((p, q) => p.y - q.y || p.x - q.x);
 	};
