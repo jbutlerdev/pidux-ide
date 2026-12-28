@@ -90,6 +90,9 @@ test('a peer who is reading a different file is never drawn in this one', () => 
 	const plan = planPresenceOverlay({ ...input, book });
 
 	assert.deepEqual(plan.decorations, [], "someone's reading position in another document must not be painted here");
+	// The fold must not have widened this either: same folder, same case, different file.
+	const nearMiss = withPeer(emptyPresence(), 'amy', 'src/a.ts.bak', { start_line: 1, end_line: 200 });
+	assert.deepEqual(planPresenceOverlay({ ...input, book: nearMiss }).decorations, [], 'a prefix of the file name is not the file');
 });
 
 test('an editor with no file draws nothing, rather than painting peers into whatever is open', () => {
@@ -187,9 +190,67 @@ test('the wire file is the path under the session cwd, and nothing when it is no
 		{ cwd: '/home/amy/code', path: '/home/amy/code', want: '', because: 'a folder is not a file' },
 		{ cwd: '', path: '/home/amy/code/src/a.ts', want: '', because: 'with no cwd there is nothing to be relative to, and guessing puts rects in a file nobody opened' },
 		{ cwd: '/home/amy/code', path: '/home/amy/code/src/../src/a.ts', want: 'src/a.ts', because: 'a .. must not escape the session cwd' },
+		// The Windows half. These are the rows this function never had, which is how
+		// the overlay stayed green while a remote window on Windows could not draw a
+		// single peer: the daemon reports the session cwd as `C:\Users\amy\code` and the
+		// editor reports its document as `model.uri.path`, which is `/`-separated with a
+		// drive letter. Compared as text, those two are unrelated strings.
+		{ cwd: 'C:\\Users\\amy\\code', path: '/C:/Users/amy/code/src/a.ts', want: 'src/a.ts', because: 'a Windows cwd with backslashes and a URI path with slashes name one file' },
+		{ cwd: 'c:\\users\\amy\\code\\', path: '/C:/Users/amy/Code/SRC/A.TS', want: 'src/a.ts', because: 'mixed case and mixed separators at once — a Windows filesystem cannot tell those two spellings apart' },
+		{ cwd: 'C:\\Users\\amy\\code', path: '/C:/users/AMY/code/src/../src/a.ts', want: 'src/a.ts', because: 'the .. rule survives the fold' },
+		{ cwd: 'C:\\Users\\amy\\code', path: '/C:/Users/amy/other/src/a.ts', want: '', because: 'a file of another folder is not this session\'s file on Windows either' },
+		{ cwd: '\\\\server\\share\\code', path: '/share/code/src/a.ts', want: '', because: 'a UNC cwd cannot be compared to a URI whose share lives in the authority — guessing would put rects in a file nobody opened' },
 	];
 	for (const c of cases) {
 		assert.equal(wireFileForPath(c.cwd, c.path), c.want, c.because);
+	}
+});
+
+test('the key is folded, which is the documented price of matching a Windows path', () => {
+	// Not an accident to discover later: a presence key is case-folded on every
+	// platform, because a Windows peer cannot be matched any other way and a Windows
+	// filesystem cannot hold the two names that would collide. On a case-sensitive
+	// filesystem that means `README.md` and `readme.md` share a key — and each other's
+	// peers. If a POSIX collision is ever reported, the fold becomes keyed on the
+	// cwd's shape instead (see the shortcut in `presenceFileSegments`); until then
+	// this assertion says so out loud rather than letting a test discover it.
+	assert.equal(wireFileForPath('/repo', '/repo/README.md'), 'readme.md');
+	assert.equal(
+		wireFileForPath('C:\\repo', '/C:/repo/README.md'),
+		wireFileForPath('C:\\repo', '/C:/repo/readme.md'),
+		'the two spellings of one Windows file agree',
+	);
+});
+
+test('a Windows session and a Windows peer still draw — the case the old shortcut gave up on', () => {
+	// Everything above is the key; this is the symptom. The peer's frame carries the
+	// path as a Windows client (or an agent echoing a model-typed path) writes it,
+	// and the document key comes from a backslash cwd. Folded at both edges they are
+	// one file, so the rect and the caret exist; unfolded, `isStillInFile` missed and
+	// the editor stayed empty beside a perfectly folded book.
+	const cwd = 'C:\\Users\\amy\\code';
+	const file = wireFileForPath(cwd, '/C:/Users/amy/code/src/a.ts');
+	const book = withPeer(emptyPresence(), 'amy', 'src\\a.TS', { start_line: 40, end_line: 45 }, { line: 41, character: 3 });
+	const plan = planPresenceOverlay({ ...editorSnapshot({ maxLine: 200, lineCount: 200 }), book, file });
+
+	assert.equal(plan.file, 'src/a.ts');
+	const rect = plan.decorations.find(d => d.className.startsWith(`${PRESENCE_RECT_CLASS}-`));
+	assert.ok(rect, `a backslash peer was not drawn in a slash document (got ${JSON.stringify(plan.decorations)})`);
+	assert.equal(rect!.startLineNumber, 40);
+	const caret = plan.decorations.find(d => d.className.startsWith(`${PRESENCE_CARET_CLASS}-`));
+	assert.ok(caret, 'the caret half survives the fold too');
+	assert.equal(caret!.startColumn, 4);
+});
+
+test('the file-scoped rule holds across separators: a Windows peer on another file draws nothing here', () => {
+	// The other half of the fix, and the half that must not regress: folding must not
+	// turn the file check into a shrug. Same directory with a different name, and a
+	// name that only differs by an extension — both have to draw nothing.
+	const file = wireFileForPath('C:\\Users\\amy\\code', '/C:/Users/amy/code/src/a.ts');
+	for (const other of ['src\\other.ts', 'src/OTHER.TS', 'src/a.tsx', 'src.ts']) {
+		const book = withPeer(emptyPresence(), 'amy', other, { start_line: 1, end_line: 200 }, { line: 3, character: 0 });
+		const plan = planPresenceOverlay({ ...editorSnapshot({ maxLine: 200, lineCount: 200 }), book, file });
+		assert.deepEqual(plan.decorations, [], `a peer on ${other} was painted into src/a.ts`);
 	}
 });
 
