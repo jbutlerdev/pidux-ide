@@ -132,6 +132,49 @@ function normalizeSel(s: TextSelection | null | undefined): TextSelection | null
 	return back ? { start: end, end: start } : { start, end };
 }
 
+/**
+ * The segments of a presence file key, in the one spelling every comparison uses.
+ *
+ * That key is what presence is grouped and scoped by: the daemon groups actors by
+ * it, `groupByFile` groups the pane by it, and the overlay only draws a peer whose
+ * key equals the document being painted. Two honest spellings of one file can
+ * disagree in the separator (a Windows session cwd and an agent-published path
+ * arrive with `\`, while `model.uri.path` and this client's own beats use `/`) and
+ * in case (the drive letter alone is `C:` on one side and `c:` on the other, and a
+ * path a model typed keeps whatever case its author used). Canonicalizing on only
+ * one edge is the bug that reads as "the overlay never shows anything": the book
+ * holds `src\a.ts`, the editor asks for `src/a.ts`, and every peer silently misses.
+ * So the fold happens once, at the edge where the text arrives — here for what
+ * comes off the wire, in `wireFileForPath` for the local document.
+ *
+ * shortcut: the case fold is unconditional and `\` always splits, so on a
+ * case-sensitive filesystem two files whose names differ only by case share one
+ * key (and each other's peers), and a filename containing a literal `\` splits into
+ * two segments. A Windows filesystem cannot hold the first pair at all, and the
+ * second name is rare on any platform. Upgrade to a fold keyed on the session cwd's
+ * shape (`X:\…` or contains `\`) if a POSIX collision is ever reported.
+ */
+export function presenceFileSegments(raw: string | null | undefined): string[] {
+	const out: string[] = [];
+	for (const part of (raw ?? '').split(/[\\/]/)) {
+		const segment = part.toLowerCase();
+		if (!segment.length || segment === '.') {
+			continue;
+		}
+		if (segment === '..') {
+			out.pop(); // text off the wire; a stray .. must not escape the session cwd
+			continue;
+		}
+		out.push(segment);
+	}
+	return out;
+}
+
+/** A presence file key: `/`-joined, as the wire and `groupByFile` spell it. '' = no claim. */
+export function presenceFileKey(raw: string | null | undefined): string {
+	return presenceFileSegments(raw).join('/');
+}
+
 interface PresenceFrameLike {
 	type: string;
 	data?: unknown;
@@ -176,7 +219,11 @@ function applyUpdate(book: PresenceBook, data: WithViewport<PresenceUpdateData> 
 		color: data?.actor?.color ?? prev?.actor.color,
 	};
 	const color = assignColor(book, id, actor.color);
-	const file = data?.file !== undefined ? data.file : prev?.file ?? null;
+	// Canonical at the door, once for the whole book: every later comparison
+	// (`cursorDecorations`, `viewportRects`, the viewport's file-scoped inheritance
+	// below, the planner's re-check) is a plain `===` against the key the editor
+	// computes for its own document.
+	const file = data?.file !== undefined ? (presenceFileKey(data.file) || null) : prev?.file ?? null;
 	const next: ActorState = {
 		actor,
 		file,
@@ -223,7 +270,7 @@ function applySnapshot(book: PresenceBook, data: WithViewport<PresenceStateData>
 			// omits it denies. `presence_state` marshals these with omitempty, and
 			// inheriting the previous value here kept a peer on the file they had just
 			// closed (and on a cursor they had cleared) until the TTL sweep.
-			file: entry?.file ?? null,
+			file: presenceFileKey(entry?.file) || null,
 			cursor: normalizePos(entry?.cursor),
 			selection: normalizeSel(entry?.selection),
 			following: entry?.following ?? null,

@@ -345,3 +345,37 @@ describe("viewport inheritance is scoped to the file it was measured in", () => 
 		);
 	});
 });
+
+describe("a file key is folded once, at the door", () => {
+	// The overlay used to compare a peer's `/`-joined key against whatever text the
+	// frame happened to carry, so a Windows peer (`src\a.ts`) or a path an agent
+	// echoed from a model (`SRC/A.TS`) matched nothing: a book full of peers and an
+	// empty editor, green suite included. Folding when the frame is folded — rather
+	// than at each comparison — is what lets `cursorDecorations`, `viewportRects`,
+	// `groupByFile` and the planner's re-check stay plain `===`.
+	const view = (actor: PresenceActor, file: string, startLine: number, endLine: number) => ({
+		type: "presence_update",
+		data: { actor, file, cursor: { line: 3, character: 0 }, viewport: { start_line: startLine, end_line: endLine } },
+	});
+
+	it("folds separators and case as the frame is folded", () => {
+		let b = reducePresence(emptyPresence(), update(human("amy"), "src\\a.TS", 4), T0);
+		assert.equal(b.actors.amy.file, "src/a.ts", "the book holds the canonical key, not the wire's spelling");
+		b = reducePresence(b, update(human("bo"), "src/A.ts", 6), T0 + 10);
+		assert.deepEqual(cursorDecorations(b, "src/a.ts").map(c => c.actorId), ["amy", "bo"], "the lookup needs no fold of its own");
+		assert.deepEqual(groupByFile(b).map(g => g.file), ["src/a.ts"], "two spellings of one file are one group, not two rows in the pane");
+	});
+
+	it("keeps the rect when a beat only re-spells the same file", () => {
+		// The inheritance rule is `prev.file === file`. Un-folded, `src\a.ts` →
+		// `src/A.TS` read as a file change and dropped a rect nobody had moved.
+		const c1 = human("c1");
+		let b = reducePresence(emptyPresence(), view(c1, "src\\a.ts", 100, 130), T0);
+		b = reducePresence(b, update(c1, "src/A.TS", 104), T0);
+		assert.deepEqual(
+			viewportRects(b, "src/a.ts").map(r => [r.actorId, r.startLine, r.endLine]),
+			[["c1", 100, 130]],
+			"a re-spelling is not a file change, so the reading rect stands",
+		);
+	});
+});
