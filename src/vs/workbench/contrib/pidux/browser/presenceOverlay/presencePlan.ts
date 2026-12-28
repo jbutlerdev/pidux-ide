@@ -20,7 +20,7 @@
  * `test/pidux/unit/presencePlan.test.ts` drives frames → plan in one assertion.
  * The controller in `pidux.contribution.ts` is deliberately a mapper.
  */
-import { PRESENCE_PALETTE, type PresenceBook } from './actorMap.js';
+import { PRESENCE_PALETTE, presenceFileSegments, type PresenceBook } from './actorMap.js';
 import type { FollowTarget } from './follow.js';
 import { paintPresence, type PaintInput } from './presenceOverlayView.js';
 
@@ -148,31 +148,22 @@ function hash32(s: string): number {
  * cwd returns '' (the caller then says nothing and draws nothing) rather than a
  * best guess.
  *
- * shortcut: `/`-separated, like the wire and `proposedFileUriText`. A Windows
- * session cwd arrives with backslashes and never matches a URI path, so a remote
- * window on Windows draws nothing. Upgrade by normalising separators on both
- * edges when a Windows daemon becomes a supported configuration, not before.
+ * The separators and the case are not the problem they were: the cwd arrives from a
+ * Windows daemon as `C:\Users\amy\code` while the document arrives as
+ * `model.uri.path` `/C:/Users/amy/code/src/a.ts`, and comparing those two as text
+ * says "not this session's file", which is the same empty editor as no wiring. Both
+ * sides go through `presenceFileSegments` — the same normalizer the fold of an
+ * incoming peer frame uses — so `\` and `/` and `C:` and `c:` are one file here and
+ * nowhere else. A UNC cwd (`\\server\share`) still resolves to nothing: the URI puts
+ * the share in its authority, not its path, and inventing a key is worse than saying
+ * nothing.
  */
 export function wireFileForPath(cwd: string | undefined, path: string | undefined): string {
-	const segments = (raw: string): string[] => {
-		const out: string[] = [];
-		for (const part of raw.split('/')) {
-			if (!part.length || part === '.') {
-				continue;
-			}
-			if (part === '..') {
-				out.pop(); // text off the wire; a stray .. must not escape the session cwd
-				continue;
-			}
-			out.push(part);
-		}
-		return out;
-	};
 	if (!cwd || !path) {
 		return '';
 	}
-	const root = segments(cwd);
-	const file = segments(path);
+	const root = presenceFileSegments(cwd);
+	const file = presenceFileSegments(path);
 	if (!root.length || file.length < root.length) {
 		return '';
 	}
@@ -284,5 +275,9 @@ export function planPresenceOverlay(input: PresencePlanInput): PresencePlan {
 
 function isStillInFile(book: PresenceBook, actorId: string, file: string): boolean {
 	const actor = book.actors[actorId];
+	// Both sides are canonical keys by the time they get here — `file` from
+	// `wireFileForPath`, `actor.file` folded by `presenceFileKey` — so this is a
+	// plain `===`. A caller that handed in something else can only ever miss (draw
+	// nothing), never draw a peer who is somewhere else.
 	return !!actor && actor.file === file;
 }
