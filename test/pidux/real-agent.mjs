@@ -309,6 +309,8 @@ console.log('identity as shipped : commit=%s version=%s', String(shippedProduct.
 // artifact against metadata for a build nobody is running and passes anyway. That is
 // how a stale Dec-26 build-info.json once blessed a laptop install of another commit.
 // So: die here, before the stamp, with both values and both files named.
+// shortcut: identity means commit only — a build-info.json with the same commit but a
+// different version is blessed; upgrade when a version-skew incident shows the notice can care.
 const identityMismatch = identityMismatchMessage({
 	publishedCommit: published.commit,
 	installedCommit: shippedProduct.commit,
