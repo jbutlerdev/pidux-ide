@@ -24,6 +24,7 @@ import * as vscode from 'vscode';
 import type { Server } from './types.js';
 import {
   controlFrameFromText,
+  ioTicketUrl,
   pickTerminalTarget,
   terminalFailure,
   terminalSocketUrl,
@@ -183,13 +184,40 @@ class RemotePty implements vscode.Pseudoterminal {
     const where = typeof created.cwd === 'string' ? created.cwd : target.cwd;
     const shell = typeof created.shell === 'string' ? created.shell : 'shell';
     this.write(`${shell} in ${where === '' ? '(the daemon chose the directory)' : where}\r\n`);
-    this.connect(srv, created.id);
+    // The io socket opens with a one-shot ticket, minted over plain HTTPS so the bearer token
+    // travels in a header and never reaches a URL — and therefore never a proxy access log.
+    // A refused mint lands in the tab with the daemon's own words, exactly like a refused create:
+    // an opened terminal that says nothing is the bug #65 was about.
+    let ticket: string;
+    try {
+      ticket = await this.fetchIOTicket(srv, created.id);
+    } catch (err) {
+      // The daemon answered the mint and said no, in words; terminalFailure(0, …) would overwrite
+      // them with "the daemon did not answer", which would be a lie. Quote it instead.
+      this.fail(err instanceof Error ? err.message : String(err));
+      return;
+    }
+    this.connect(srv, created.id, ticket);
   }
 
-  private connect(srv: Server, id: string): void {
+  private async fetchIOTicket(srv: Server, id: string): Promise<string> {
+    const res = await fetch(ioTicketUrl(srv.baseUrl, id), {
+      method: 'POST',
+      headers: authHeaders(srv),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const body = (await res.json().catch(() => undefined)) as { ticket?: unknown; error?: unknown } | undefined;
+    const said = typeof body?.error === 'string' ? body.error : undefined;
+    if (!res.ok || typeof body?.ticket !== 'string') {
+      throw new Error(said ?? `the daemon refused the io ticket (HTTP ${res.status}).`);
+    }
+    return body.ticket;
+  }
+
+  private connect(srv: Server, id: string, ticket: string): void {
     let ws: any;
     try {
-      ws = new (globalThis as { WebSocket: any }).WebSocket(terminalSocketUrl(srv.baseUrl, id, srv.token));
+      ws = new (globalThis as { WebSocket: any }).WebSocket(terminalSocketUrl(srv.baseUrl, id, ticket));
     } catch (err) {
       this.deps.log('terminal socket constructor threw', err);
       this.fail('the terminal could not open a socket to the daemon.');
