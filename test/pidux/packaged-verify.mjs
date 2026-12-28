@@ -32,6 +32,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { identityMismatchMessage } from './buildIdentity.mjs';
 
 const HOME = process.env.HOME;
 // Everything is overridable because this runs in two places: on a laptop, where the
@@ -87,12 +88,16 @@ fs.writeFileSync(path.join(root2, 'SECOND.md'), '# the second folder\n');
 
 const configDir = path.join(run, 'config', 'pidux');
 fs.mkdirSync(configDir, { recursive: true });
+// Load-bearing: fs_roots has NO environment override — the daemon reads it only from
+// $XDG_CONFIG_HOME/pidux/config.json (daemon/internal/config/config.go). Env-only spawn
+// means {"roots":[]} from /api/fs/roots, a dead pidux:// explorer and a ! badge. See BETA.md.
 fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({ fs_roots: [root, root2] }));
 
 // The published build-info, verbatim, except the commit: the notice is supposed to
 // fire on a *different commit at the same version*, which is the only comparison
 // that distinguishes "the identity works" from "the version never moves".
-const published = JSON.parse(fs.readFileSync(process.env.PIDUX_BUILD_INFO || path.join(BETA, 'build-info.json'), 'utf8'));
+const PUBLISHED_FILE = process.env.PIDUX_BUILD_INFO || path.join(BETA, 'build-info.json');
+const published = JSON.parse(fs.readFileSync(PUBLISHED_FILE, 'utf8'));
 const offered = { ...published, commit: STUB_COMMIT, publishedAt: new Date().toISOString() };
 const stub = http.createServer((req, res) => {
 	const base = `http://127.0.0.1:${stub.address().port}`;
@@ -226,6 +231,26 @@ const productPath = path.join(APP, 'resources/app/product.json');
 const shippedProduct = JSON.parse(fs.readFileSync(productPath, 'utf8'));
 const shippedPkg = JSON.parse(fs.readFileSync(path.join(APP, 'resources/app/package.json'), 'utf8'));
 console.log('identity as shipped : commit=%s version=%s', String(shippedProduct.commit).slice(0, 9), shippedProduct.version);
+// Same guard as real-agent.mjs: the stamp below writes build-info.json's commit into
+// the installed product.json, so a build-info.json that does not describe this
+// artifact would have the update-notice check bless a real build against a fiction's
+// metadata. In CI the two are built by one job and this is free; run by hand against
+// a stale ~/pidux-beta it is the only thing that catches the mismatch.
+const identityMismatch = identityMismatchMessage({
+	publishedCommit: published.commit,
+	installedCommit: shippedProduct.commit,
+	publishedFile: PUBLISHED_FILE,
+	productFile: productPath,
+});
+if (identityMismatch) {
+	if (process.env.PIDUX_ALLOW_COMMIT_MISMATCH === '1') {
+		console.warn('!! IDENTITY MISMATCH — continuing under PIDUX_ALLOW_COMMIT_MISMATCH=1:');
+		for (const line of identityMismatch.split('\n')) { console.warn('!! ' + line); }
+		console.warn('!! nothing below this line is proof about the published build — it is proof about two different builds.');
+	} else {
+		throw new Error(`IDENTITY MISMATCH — refusing to bless the artifact.\n${identityMismatch}`);
+	}
+}
 // Stamp it the way the build does — with the packaging script, not by hand — so this
 // run exercises the fix rather than a reproduction of it.
 if (process.env.PIDUX_NO_STAMP) {
