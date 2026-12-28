@@ -64,6 +64,15 @@ without binaries:
 test/e2e/pidux.spec.ts       # playwright; needs PIDUXD_BIN, PIDUX_FAKE_PI_BIN, CODE_OSS_BIN
 ```
 
+Every harness spawns its `piduxd` with a private `XDG_CONFIG_HOME` whose
+`pidux/config.json` carries `fs_roots` — there is **no environment variable for
+roots** (`daemon/internal/config/config.go` reads them only from that file), so an
+env-only spawn answers `{"roots":[]}` on `GET /api/fs/roots` and every `pidux://`
+folder draws a `!` badge while `/api/fs/list` never fires. That is a product fact a
+beta tester meets head-on; BETA.md, "tell it which directories to serve", is the
+exact procedure, and a harness that drops the config write reproduces the bug, not
+the product.
+
 ## Where the protocol lives
 
 `docs/protocol-v2.md` in **the pidux repo** — not here. It defines the fs,
